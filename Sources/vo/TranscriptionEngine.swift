@@ -40,12 +40,21 @@ enum EngineEvent: Sendable {
 /// not rely on end-of-input arriving and must stop when the returned stream is
 /// terminated by its consumer.
 protocol TranscriptionEngine: Sendable {
+    /// Written as `engine` on every finalized JSONL record.
+    var name: String { get }
     /// Make models available (download, availability checks). Called once per run,
     /// before any capture starts.
     func prepare() async throws
     /// The PCM format the pipeline resamples captured audio to before feeding it.
     func inputFormat() async throws -> AVAudioFormat
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
+}
+
+/// Engines selectable with `--engine`. The raw value is the flag value and the
+/// engine's `name`.
+enum EngineKind: String, CaseIterable, Sendable {
+    case apple
+    case parakeet
 }
 
 /// Per-channel PCM feed from the pipeline's resampler to an engine, already converted

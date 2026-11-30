@@ -13,6 +13,7 @@ private func renderJSONL(
     let pipe = Pipe()
     let renderer = StreamRenderer(
         mode: .jsonl,
+        engineName: "test-engine",
         sourceLang: "en-US",
         targetLang: translationEnabled ? "ja-JP" : "",
         translationEnabled: translationEnabled,
@@ -45,6 +46,7 @@ private func renderJSONLLines(
     let pipe = Pipe()
     let renderer = StreamRenderer(
         mode: .jsonl,
+        engineName: "test-engine",
         sourceLang: "en-US",
         targetLang: translationEnabled ? "ja-JP" : "",
         translationEnabled: translationEnabled,
@@ -92,6 +94,55 @@ struct RendererTests {
         #expect(dst(objs[0])?["text"] as? String == "こんにちは")
         #expect(src(objs[1])?["text"] as? String == "World")
         #expect(dst(objs[1])?["text"] as? String == "世界")
+    }
+
+    /// Every record names the engine the renderer was built with, whether it commits
+    /// source-only or as a translated pair.
+    @Test(arguments: [false, true])
+    func engineNamedOnEveryRecord(translationEnabled: Bool) async {
+        let objs = await renderJSONL(translationEnabled: translationEnabled) { r in
+            await r.handle(.finalized(channel: .mic, seq: 0, source: "one", timing: timing, confidence: nil))
+            await r.handle(.finalized(channel: .speaker, seq: 1, source: "two", timing: timing, confidence: nil))
+            if translationEnabled {
+                await r.handle(.translated(seq: 0, target: "一"))
+            }
+        }
+
+        #expect(objs.count == 2)
+        #expect(objs.map { $0["engine"] as? String } == ["test-engine", "test-engine"])
+    }
+
+    /// The transcript file gets the same records as stdout, `engine` included.
+    @Test func engineNamedInTranscriptFile() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-renderer-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("transcript.jsonl").path
+        let log = try SessionLog.open(explicitPath: path)
+
+        let pipe = Pipe()
+        let renderer = StreamRenderer(
+            mode: .tty,
+            engineName: "test-engine",
+            sourceLang: "en-US",
+            targetLang: "",
+            translationEnabled: false,
+            showChannelLabel: true,
+            out: pipe.fileHandleForWriting,
+            logSink: log
+        )
+        await renderer.handle(.finalized(channel: .mic, seq: 0, source: "logged", timing: timing, confidence: nil))
+        await renderer.handle(.eof)
+        await renderer.flush()
+        log.close()
+        try? pipe.fileHandleForWriting.close()
+
+        let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+        try #require(lines.count == 1)
+        let obj = try #require((try JSONSerialization.jsonObject(with: Data(lines[0].utf8))) as? [String: Any])
+        #expect(obj["engine"] as? String == "test-engine")
+        #expect(src(obj)?["text"] as? String == "logged")
     }
 
     /// Invariant: volatile (partial) updates never reach JSONL.

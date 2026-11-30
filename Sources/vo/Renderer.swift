@@ -72,6 +72,10 @@ actor StreamRenderer: Renderer {
 
     private let mode: Mode
     private let out: FileHandle
+    /// Name of the engine that produced every chunk of this run, for the JSONL
+    /// `engine` field. One engine serves the whole run, so it is set once here
+    /// rather than carried on each event.
+    private let engineName: String
     private let sourceLang: String
     private let targetLang: String
     private let translationEnabled: Bool
@@ -98,6 +102,7 @@ actor StreamRenderer: Renderer {
 
     init(
         mode: Mode,
+        engineName: String,
         sourceLang: String,
         targetLang: String,
         translationEnabled: Bool = true,
@@ -109,6 +114,7 @@ actor StreamRenderer: Renderer {
     ) {
         self.mode = mode
         self.out = out
+        self.engineName = engineName
         self.sourceLang = sourceLang
         self.targetLang = targetLang
         self.translationEnabled = translationEnabled
@@ -378,6 +384,7 @@ actor StreamRenderer: Renderer {
     private func jsonlBase(seq: Int, channel: AudioChannel, timing: ChunkTiming) -> [String: Any] {
         var obj: [String: Any] = [
             "seq": seq,
+            "engine": engineName,
             "channel": channel.rawValue,
             "timestamp": StreamRenderer.iso8601.string(from: timing.timestamp)
         ]

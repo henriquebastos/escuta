@@ -11,6 +11,9 @@ struct Vo: AsyncParsableCommand {
 
     // MARK: - Capture options
 
+    @Option(name: .long, help: "Transcription engine. apple uses the on-device SpeechTranscriber. parakeet is not available in this build yet.")
+    var engine: EngineKind = .apple
+
     @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. Defaults to your system locale.")
     var src: String = systemDefaultSourceLocale()
 
@@ -74,6 +77,7 @@ struct Vo: AsyncParsableCommand {
         }
 
         try await runListen(
+            engine: engine,
             src: src,
             dst: dst,
             json: json,
@@ -89,3 +93,5 @@ struct Vo: AsyncParsableCommand {
         )
     }
 }
+
+extension EngineKind: ExpressibleByArgument {}

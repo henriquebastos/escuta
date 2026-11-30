@@ -5,6 +5,7 @@ import Foundation
 /// When `input` is set, transcribe that file instead. Mic and speaker capture are
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
 func runListen(
+    engine engineKind: EngineKind,
     src: String,
     dst: String?,
     json: Bool,
@@ -18,6 +19,10 @@ func runListen(
     summaryOut: String? = nil,
     summaryPrompt: String? = nil
 ) async throws {
+    guard engineKind == .apple else {
+        throw ValidationError("--engine \(engineKind.rawValue) is not available in this build.")
+    }
+
     let inputURL: URL?
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
@@ -139,8 +144,11 @@ func runListen(
         targetLanguage: targetLanguageName
     ) : nil
 
+    let engine = AppleEngine(sourceLocales: sourceLocales)
+
     let renderer = StreamRenderer(
         mode: mode,
+        engineName: engine.name,
         sourceLang: primarySource.identifier(.bcp47),
         targetLang: primaryTarget?.identifier(.bcp47) ?? "",
         translationEnabled: targetLocales != nil,
@@ -157,7 +165,7 @@ func runListen(
     }
 
     let pipeline = Pipeline(
-        engine: AppleEngine(sourceLocales: sourceLocales),
+        engine: engine,
         sourceLocales: sourceLocales,
         targetLocales: targetLocales,
         renderer: renderer,

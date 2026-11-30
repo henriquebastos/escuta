@@ -10,6 +10,7 @@ import Speech
 /// `lang`, so the pipeline routes it to that locale's translation pair.
 struct AppleEngine: TranscriptionEngine {
     let sourceLocales: [Locale]
+    let name = EngineKind.apple.rawValue
 
     /// Resolve the speech model for every source locale before any channel starts. The
     /// asset can be fetched headlessly, so a first run downloads it with one progress

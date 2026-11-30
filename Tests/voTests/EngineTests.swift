@@ -41,6 +41,7 @@ private struct FakeEngine: TranscriptionEngine {
         let events: [EngineEvent]
     }
 
+    let name = "fake"
     var sendsReady = true
     var steps: [Step] = []
     var atEnd: [EngineEvent] = []
@@ -151,6 +152,7 @@ private func runFileMode(
     let pipe = Pipe()
     let renderer = StreamRenderer(
         mode: .jsonl,
+        engineName: engine.name,
         sourceLang: "en-US",
         targetLang: target ?? "",
         translationEnabled: target != nil,
@@ -233,7 +235,8 @@ private func audio(_ obj: [String: Any]) -> [String: Any]? { obj["audio"] as? [S
 @Suite("Transcription engine through Pipeline file mode")
 struct EngineTests {
     /// Segments become JSONL in the order the engine finalizes them, with seq assigned
-    /// by the pipeline, audio offsets taken from the segment, and text untouched.
+    /// by the pipeline, audio offsets taken from the segment, text untouched, and the
+    /// engine's name on every record.
     @Test func segmentsMapToJSONLInEngineOrder() async throws {
         let engine = FakeEngine(steps: [
             .init(afterSeconds: 0.5, events: [segment("first", start: 0.25, end: 0.75)]),
@@ -245,6 +248,7 @@ struct EngineTests {
 
         #expect(lines.map { $0["seq"] as? Int } == [0, 1])
         #expect(lines.map { $0["channel"] as? String } == ["file", "file"])
+        #expect(lines.map { $0["engine"] as? String } == ["fake", "fake"])
         #expect(lines.map { src($0)?["text"] as? String } == ["first", "second"])
         #expect(audio(lines[0])?["start"] as? Double == 0.25)
         #expect(audio(lines[0])?["end"] as? Double == 0.75)
