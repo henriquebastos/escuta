@@ -346,12 +346,13 @@ let sileroWindowSeconds = Double(SileroWindowModel.windowSize) / Double(VadManag
 ///
 /// Silero VAD v6.0 carries its recurrent state through silence, and the longer the
 /// silence the more that state damps the next onset. After 29 s of silence or room
-/// noise, the first second of moderate room-recorded speech scores 0.3 to 0.5 instead
-/// of 0.7, under `vad-threshold`, so the first words of the utterance were lost. The
-/// official ONNX v6.0 model does the same, and v6.2 does not, but no 32 ms v6.2 Core ML
-/// model exists. A fresh state after a short silence scores the onset as it scores
-/// one after a second of silence, the case the endpointing was calibrated on
-/// (docs/bench/parakeet-endpointing.md).
+/// noise, the first half second of moderate room-recorded speech scores 0.01 to 0.4
+/// instead of 0.7, under `vad-threshold`, so the first words of the utterance were
+/// lost. The official ONNX v6.0 model scores the same, so this is the model and not
+/// vo's state handling. v6.2 damps less, but no 32 ms Core ML model of it exists. A
+/// fresh state after a short silence scores the onset as one after a second of
+/// silence does, the case the endpointing was calibrated on, since no pause in the
+/// corpus reaches two seconds (docs/bench/parakeet-endpointing.md).
 struct SileroStateReset {
     /// Windows below `silenceThreshold` in a row that reset the state. Two seconds is
     /// longer than any default pause inside an utterance and short enough that no
