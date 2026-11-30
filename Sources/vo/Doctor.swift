@@ -22,6 +22,8 @@ struct DoctorReport: Sendable {
 struct EngineOptionsReport: Sendable {
     let engine: EngineKind
     let options: [ResolvedEngineOption]
+    /// For an engine that passes its options through, in the order its command gets them.
+    var passthrough: [PassthroughEngineOption] = []
     let error: String?
 }
 
@@ -95,7 +97,8 @@ func engineOptionsReports(
                 configFile: configFile,
                 assignments: engine == selected ? assignments : []
             )
-            return EngineOptionsReport(engine: engine, options: options.resolved, error: nil)
+            return EngineOptionsReport(
+                engine: engine, options: options.resolved, passthrough: options.passthrough, error: nil)
         } catch let error as ValidationError {
             return EngineOptionsReport(engine: engine, options: [], error: error.message)
         } catch {
@@ -148,6 +151,13 @@ private func printDoctorText(_ r: DoctorReport) {
         print("    \(engine.engine.rawValue)")
         if let error = engine.error {
             for line in error.split(separator: "\n") { info("    \(line)") }
+        } else if engine.engine.passesOptionsThrough {
+            info("  every option passes to the command as --key value")
+            let keyWidth = engine.passthrough.map(\.key.count).max() ?? 0
+            for option in engine.passthrough {
+                let key = option.key.padding(toLength: keyWidth, withPad: " ", startingAt: 0)
+                info("  \(key)  \(option.value) (\(option.source.rawValue))")
+            }
         } else if engine.options.isEmpty {
             info("  no options")
         } else {
@@ -247,6 +257,11 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
 
 private func enginePayload(_ report: EngineOptionsReport) -> [String: Any] {
     var payload: [String: Any] = ["options": report.options.map(optionPayload)]
+    if report.engine.passesOptionsThrough {
+        payload["passthrough"] = report.passthrough.map { option -> [String: Any] in
+            ["key": option.key, "value": option.value, "source": option.source.rawValue]
+        }
+    }
     if let error = report.error {
         payload["error"] = error
     }

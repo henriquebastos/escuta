@@ -345,6 +345,17 @@ struct EngineOptionsTests {
             == "Config file \(configPath): engine external must be an object of options, got 4.")
     }
 
+    /// The doctor lists the passthrough options of external, with CLI options only for
+    /// the selected engine.
+    @Test func doctorListsExternalPassthroughOptions() throws {
+        let file = try configFile(#"{"engines": {"external": {"model": "/m"}}}"#)
+        let reports = engineOptionsReports(configFile: file, selected: .external, assignments: ["beam=4"])
+        let external = try #require(reports.first { $0.engine == .external })
+        #expect(external.error == nil)
+        #expect(external.passthrough.map(\.key) == ["model", "beam"])
+        #expect(external.passthrough.map(\.source) == [.config, .cli])
+    }
+
     // MARK: Engines
 
     @Test func appleDeclaresNoOptions() throws {
