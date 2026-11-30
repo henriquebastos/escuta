@@ -189,6 +189,9 @@ struct Pipeline {
     /// Lets callers (notably the SIGINT handler in Listen.swift) stop every active
     /// audio source without having to wait for `run()` to unwind on its own.
     let stops: StopRegistry = StopRegistry()
+    /// Called each time a channel builds its translation lanes. Tests use it to check
+    /// that lanes wait for the engine's `.ready`, which no output reveals.
+    var onTranslationLanesStarted: (@Sendable () -> Void)? = nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -467,6 +470,7 @@ struct Pipeline {
 
     private func makeTranslationLanes() -> [String: TranslationLane] {
         guard let targetLocales else { return [:] }
+        onTranslationLanesStarted?()
         var m: [String: TranslationLane] = [:]
         for (i, src) in sourceLocales.enumerated() {
             let dst = targetLocales[i]

@@ -3,13 +3,33 @@ import Foundation
 import Testing
 @testable import vo
 
-/// Total seconds of PCM a `FakeEngine` session consumed before its input ended, and
-/// whether it is holding its stream open after stopping early.
-private actor ConsumedAudio {
+/// What a `FakeEngine` session saw: the input's capacity, the seconds of PCM it
+/// consumed before stopping, and whether it is holding its stream open afterwards.
+private actor EngineObservations {
+    private(set) var inputCapacity: Int?? = nil
     private(set) var seconds = 0.0
     private(set) var holdingStreamOpen = false
+    func recordInputCapacity(_ capacity: Int?) { inputCapacity = capacity }
     func record(_ s: Double) { seconds = s }
     func markHoldingStreamOpen() { holdingStreamOpen = true }
+}
+
+/// Set from the engine session right before it yields `.ready` and read from the
+/// pipeline's synchronous lane hook, hence a lock rather than an actor.
+private final class ReadyFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+    func raise() { lock.withLock { raised = true } }
+    var isRaised: Bool { lock.withLock { raised } }
+}
+
+/// Each translation-lane build the pipeline reported, as whether the engine had
+/// already yielded `.ready` at that moment.
+private final class LaneStarts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var afterReady: [Bool] = []
+    func append(_ value: Bool) { lock.withLock { afterReady.append(value) } }
+    var all: [Bool] { lock.withLock { afterReady } }
 }
 
 /// Engine with a scripted transcript. Each step's events are emitted once the session
@@ -31,7 +51,8 @@ private struct FakeEngine: TranscriptionEngine {
     /// After stopping early, keep the stream open until its consumer terminates it
     /// instead of finishing it.
     var holdsStreamOpen = false
-    let consumed = ConsumedAudio()
+    let observed = EngineObservations()
+    let ready = ReadyFlag()
 
     func prepare() async throws {}
 
@@ -42,7 +63,11 @@ private struct FakeEngine: TranscriptionEngine {
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
         AsyncThrowingStream { events in
             let session = Task {
-                if sendsReady { events.yield(.ready) }
+                await observed.recordInputCapacity(input.capacity)
+                if sendsReady {
+                    ready.raise()
+                    events.yield(.ready)
+                }
                 var seconds = 0.0
                 var pending = steps[...]
                 for await chunk in input {
@@ -53,9 +78,9 @@ private struct FakeEngine: TranscriptionEngine {
                     }
                     if let limit = stopsReadingAfterSeconds, seconds >= limit { break }
                 }
-                await consumed.record(seconds)
+                await observed.record(seconds)
                 if holdsStreamOpen {
-                    await consumed.markHoldingStreamOpen()
+                    await observed.markHoldingStreamOpen()
                     // Cancelled through onTermination when the consumer goes away.
                     try? await Task.sleep(for: .seconds(3600))
                 }
@@ -117,7 +142,8 @@ private func makeWAV(seconds: Double) throws -> URL {
 private func runFileMode(
     engine: FakeEngine,
     seconds: Double = 2.0,
-    translateTo target: String? = nil
+    translateTo target: String? = nil,
+    onTranslationLanesStarted: (@Sendable () -> Void)? = nil
 ) async throws -> (lines: [[String: Any]], error: Error?) {
     let url = try makeWAV(seconds: seconds)
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -141,7 +167,8 @@ private func runFileMode(
         voiceProcessing: false,
         micDeviceID: nil,
         speakerDeviceUID: nil,
-        inputURL: url
+        inputURL: url,
+        onTranslationLanesStarted: onTranslationLanesStarted
     )
 
     var thrown: Error?
@@ -251,7 +278,7 @@ struct EngineTests {
         #expect(error == nil)
         #expect(lines.map { src($0)?["text"] as? String } == ["middle", "tail"])
         #expect(lines.map { $0["seq"] as? Int } == [0, 1])
-        #expect(abs(await engine.consumed.seconds - 2.0) < 0.001)
+        #expect(abs(await engine.observed.seconds - 2.0) < 0.001)
     }
 
     /// `src.lang` comes from the segment when the engine sets it, and falls back to the
@@ -337,7 +364,7 @@ struct EngineTests {
         let finished = try #require(outcome, "run() did not return after the engine finished early")
         #expect(finished.error == nil)
         #expect(finished.texts == ["early"])
-        #expect(await engine.consumed.seconds < 1.0)
+        #expect(await engine.observed.seconds < 1.0)
     }
 
     /// Cancelling a file-mode run whose engine is still open makes `run()` throw
@@ -350,7 +377,7 @@ struct EngineTests {
                 let (lines, error) = try await runFileMode(engine: engine, seconds: 10.0)
                 return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
             }
-            while await !engine.consumed.holdingStreamOpen {
+            while await !engine.observed.holdingStreamOpen {
                 try await Task.sleep(for: .milliseconds(5))
             }
             run.cancel()
@@ -358,5 +385,49 @@ struct EngineTests {
         }
         let finished = try #require(outcome, "run() did not return after cancellation")
         #expect(finished.error is CancellationError)
+    }
+
+    /// File mode feeds the engine through a bounded input, which is what keeps memory
+    /// flat however long the file is.
+    @Test func fileInputIsBounded() async throws {
+        let engine = FakeEngine()
+        _ = try await runFileMode(engine: engine)
+        #expect(await engine.observed.inputCapacity == .some(8))
+    }
+
+    /// Translation lanes are built once the engine says `.ready`, not alongside its
+    /// warm-up, and only once per channel.
+    @Test func translationLanesWaitForReady() async throws {
+        let engine = FakeEngine(
+            steps: [.init(afterSeconds: 0.5, events: [segment("one", start: 0.1, end: 0.4)])]
+        )
+        let starts = LaneStarts()
+        let ready = engine.ready
+        let (lines, error) = try await runFileMode(
+            engine: engine,
+            translateTo: "en-US",
+            onTranslationLanesStarted: { starts.append(ready.isRaised) }
+        )
+        #expect(error == nil)
+        #expect(lines.map { dst($0)?["text"] as? String } == ["one"])
+        #expect(starts.all == [true])
+    }
+
+    /// A non-finite segment offset never reaches the renderer: `audio` is omitted and
+    /// the timestamp falls back to the anchor, exactly as for a missing offset.
+    @Test func nonFiniteOffsetsOmitAudio() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [
+                segment("infinite start", start: .infinity, end: 1.0),
+                segment("nan end", start: 0.5, end: .nan),
+            ]),
+        ])
+        let (lines, error) = try await runFileMode(engine: engine)
+        #expect(error == nil)
+        try #require(lines.count == 2)
+        #expect(audio(lines[0]) == nil)
+        #expect(audio(lines[1]) == nil)
+        #expect((lines[0]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:00.000") == true)
+        #expect((lines[1]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:00.500") == true)
     }
 }
