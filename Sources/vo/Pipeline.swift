@@ -416,6 +416,11 @@ struct Pipeline {
                 if let pacer, let end, let (latency, eof) = pacer.latency(segmentEnd: end) {
                     emitProgress(String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))
                 }
+                // With --dst set, a segment in a language that has no lane (an engine
+                // that reports a language other than --src) never gets a translation.
+                // Waiting for one would hold the ordered commit, and every later chunk,
+                // until EOF, so the renderer commits it untranslated instead.
+                let lane = lanes.lane(forSource: srcLang)
                 await renderer.handle(.finalized(
                     channel: channel,
                     seq: seq,
@@ -427,13 +432,10 @@ struct Pipeline {
                     ),
                     confidence: segment.confidence,
                     srcLangOverride: srcLang,
-                    dstLangOverride: dstLangByLocale[srcLang]
+                    dstLangOverride: dstLangByLocale[srcLang],
+                    awaitsTranslation: lane != nil
                 ))
-                // With --dst set, a segment lang that has no lane never gets a translation,
-                // so it would hold the ordered commit (and every later chunk) until EOF.
-                // AppleEngine only reports configured --src locales, so it cannot happen
-                // today. Engines that detect language have to resolve this.
-                lanes.lane(forSource: srcLang)?.builder.yield(TranslationItem(seq: seq, text: segment.text))
+                lane?.builder.yield(TranslationItem(seq: seq, text: segment.text))
             }
         }
     }

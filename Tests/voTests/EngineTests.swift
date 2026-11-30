@@ -166,6 +166,29 @@ private func segment(
     .finalized(TranscriptSegment(text: text, start: start, end: end, lang: lang, confidence: confidence))
 }
 
+/// Records what the pipeline hands the renderer, for checks no JSONL output reveals.
+private actor RecordingRenderer: Renderer {
+    struct Finalized: Sendable {
+        let source: String
+        let awaitsTranslation: Bool
+    }
+
+    private(set) var events: (finalized: [Finalized], translatedSeqs: [Int]) = ([], [])
+
+    func handle(_ event: RenderEvent) async {
+        switch event {
+        case .finalized(_, _, let source, _, _, _, _, let awaitsTranslation):
+            events.finalized.append(Finalized(source: source, awaitsTranslation: awaitsTranslation))
+        case .translated(let seq, _):
+            events.translatedSeqs.append(seq)
+        case .volatile, .eof:
+            break
+        }
+    }
+
+    func flush() async {}
+}
+
 /// Write `seconds` of a 440 Hz tone as 16-bit 16 kHz mono WAV into a fresh temp dir.
 private func makeWAV(seconds: Double) throws -> URL {
     let dir = FileManager.default.temporaryDirectory
@@ -397,6 +420,38 @@ struct EngineTests {
         #expect(error == nil)
         #expect(lines.map { dst($0)?["text"] as? String } == ["one", "two"])
         #expect(lines.map { dst($0)?["lang"] as? String } == ["en-US", "en-US"])
+    }
+
+    /// A segment in a language with no translation lane is handed to the renderer as
+    /// waiting for no translation, so it cannot hold the ordered commit until EOF, while
+    /// a segment in the `--src` language still goes through its lane.
+    @Test func segmentWithoutTranslationLaneDoesNotAwaitTranslation() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [
+                segment("bonjour", start: 0.1, end: 0.4, lang: "fr-FR"),
+                segment("hello", start: 0.5, end: 0.9),
+            ]),
+        ])
+        let url = try makeWAV(seconds: 1.0)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let renderer = RecordingRenderer()
+        let pipeline = Pipeline(
+            engine: engine,
+            sourceLocales: [Locale(identifier: "en-US")],
+            targetLocales: [Locale(identifier: "en-US")],
+            renderer: renderer,
+            enableMic: false,
+            enableSpeaker: false,
+            voiceProcessing: false,
+            micDeviceID: nil,
+            speakerDeviceUID: nil,
+            inputURL: url
+        )
+        try await pipeline.run()
+        let events = await renderer.events
+        #expect(events.finalized.map(\.source) == ["bonjour", "hello"])
+        #expect(events.finalized.map(\.awaitsTranslation) == [false, true])
+        #expect(events.translatedSeqs == [1])
     }
 
     /// An engine failure surfaces from `run()`, after the segments it finalized first.
