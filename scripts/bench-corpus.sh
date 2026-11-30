@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Bench parakeet's endpointing on the realistic corpus in docs/bench/corpus.json:
+# WER, segments, forced and mid-phrase cuts, and live latency per clip.
+#
+# Usage: scripts/bench-corpus.sh [--label NAME] [--no-paced] [--engine-option KEY=VALUE]...
+#   --label          name of this config, and of its output directory (default "default").
+#   --no-paced       skip the runs paced at real time, so no latency, about 10x faster.
+#   --engine-option  pass KEY=VALUE to every run. Repeatable.
+# Env: VO (binary, default .build/debug/vo), VO_CORPUS (the audio, default
+#      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
+#
+# Each clip runs once unpaced under VO_TRACE=1, for the text and the cuts, and once
+# under VO_TRACE=1 VO_TRACE_REALTIME=1, for latency. Outputs go to
+# $VO_BENCH_DIR/<label>/, never to the repository. The report covers this label. To
+# compare configs, pass several label directories to the helper:
+#   scripts/bench-corpus.py docs/bench/corpus.json /tmp/vo-bench-corpus/{a,b}
+# The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it.
+# VO_CONFIG points at a file that does not exist, so a user config never changes the
+# numbers.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VO="${VO:-$ROOT/.build/debug/vo}"
+CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
+WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
+MANIFEST="$ROOT/docs/bench/corpus.json"
+LABEL=default
+PACED=1
+OPTS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --label) LABEL="$2"; shift ;;
+        --no-paced) PACED=0 ;;
+        --engine-option) OPTS+=(--engine-option "$2"); shift ;;
+        *) echo "unknown argument: $1" >&2; exit 64 ;;
+    esac
+    shift
+done
+OUT="$WORK/$LABEL"
+mkdir -p "$OUT"
+export VO_CONFIG="$WORK/no-config.json"
+rm -f "$VO_CONFIG"
+
+# "<file id> <lang>" for every clip and every variant of a clip.
+clips() {
+    jq -r '.clips[] | "\(.id) \(.lang)"' "$MANIFEST"
+    jq -r '. as $m | .variants | to_entries[] | select(.key != "applied_to") | .key as $v
+        | $m.variants.applied_to[] as $id | $m.clips[] | select(.id == $id) | "\(.id).\($v) \(.lang)"' "$MANIFEST"
+}
+
+echo "- $LABEL: binary $VO, options: ${OPTS[*]+${OPTS[*]}}" >&2
+clips | while read -r clip lang; do
+    wav="$CORPUS/$clip.wav"
+    if [ ! -f "$wav" ]; then
+        echo "  missing $wav, skipped" >&2
+        continue
+    fi
+    echo "  $clip" >&2
+    # `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
+    env VO_TRACE=1 "$VO" --engine parakeet --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+        --input "$wav" --json > "$OUT/$clip.jsonl" 2> "$OUT/$clip.err" < /dev/null
+    if [ "$PACED" = 1 ]; then
+        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+            --input "$wav" --json > "$OUT/$clip.paced.jsonl" 2> "$OUT/$clip.paced.err" < /dev/null
+    fi
+done
+
+python3 "$ROOT/scripts/bench-corpus.py" "$MANIFEST" "$OUT"

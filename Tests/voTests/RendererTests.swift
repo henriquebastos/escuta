@@ -13,6 +13,7 @@ private func renderJSONL(
     let pipe = Pipe()
     let renderer = StreamRenderer(
         mode: .jsonl,
+        engineName: "test-engine",
         sourceLang: "en-US",
         targetLang: translationEnabled ? "ja-JP" : "",
         translationEnabled: translationEnabled,
@@ -45,6 +46,7 @@ private func renderJSONLLines(
     let pipe = Pipe()
     let renderer = StreamRenderer(
         mode: .jsonl,
+        engineName: "test-engine",
         sourceLang: "en-US",
         targetLang: translationEnabled ? "ja-JP" : "",
         translationEnabled: translationEnabled,
@@ -94,6 +96,55 @@ struct RendererTests {
         #expect(dst(objs[1])?["text"] as? String == "世界")
     }
 
+    /// Every record names the engine the renderer was built with, whether it commits
+    /// source-only or as a translated pair.
+    @Test(arguments: [false, true])
+    func engineNamedOnEveryRecord(translationEnabled: Bool) async {
+        let objs = await renderJSONL(translationEnabled: translationEnabled) { r in
+            await r.handle(.finalized(channel: .mic, seq: 0, source: "one", timing: timing, confidence: nil))
+            await r.handle(.finalized(channel: .speaker, seq: 1, source: "two", timing: timing, confidence: nil))
+            if translationEnabled {
+                await r.handle(.translated(seq: 0, target: "一"))
+            }
+        }
+
+        #expect(objs.count == 2)
+        #expect(objs.map { $0["engine"] as? String } == ["test-engine", "test-engine"])
+    }
+
+    /// The transcript file gets the same records as stdout, `engine` included.
+    @Test func engineNamedInTranscriptFile() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-renderer-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("transcript.jsonl").path
+        let log = try SessionLog.open(explicitPath: path)
+
+        let pipe = Pipe()
+        let renderer = StreamRenderer(
+            mode: .tty,
+            engineName: "test-engine",
+            sourceLang: "en-US",
+            targetLang: "",
+            translationEnabled: false,
+            showChannelLabel: true,
+            out: pipe.fileHandleForWriting,
+            logSink: log
+        )
+        await renderer.handle(.finalized(channel: .mic, seq: 0, source: "logged", timing: timing, confidence: nil))
+        await renderer.handle(.eof)
+        await renderer.flush()
+        log.close()
+        try? pipe.fileHandleForWriting.close()
+
+        let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+        try #require(lines.count == 1)
+        let obj = try #require((try JSONSerialization.jsonObject(with: Data(lines[0].utf8))) as? [String: Any])
+        #expect(obj["engine"] as? String == "test-engine")
+        #expect(src(obj)?["text"] as? String == "logged")
+    }
+
     /// Invariant: volatile (partial) updates never reach JSONL.
     @Test func volatileUpdatesAreNotEmitted() async {
         let objs = await renderJSONL(translationEnabled: true) { r in
@@ -128,6 +179,48 @@ struct RendererTests {
         #expect(objs.count == 1)
         #expect(dst(objs[0])?["lang"] as? String == "ja-JP")
         #expect(dst(objs[0])?["text"] is NSNull)
+    }
+
+    /// A chunk no translation will arrive for commits untranslated as soon as it heads
+    /// the queue, before EOF, so the translated chunk behind it is not held back either.
+    @Test func chunkWithoutTranslationCommitsWithoutWaitingForEOF() async throws {
+        let pipe = Pipe()
+        let renderer = StreamRenderer(
+            mode: .jsonl,
+            engineName: "test-engine",
+            sourceLang: "en-US",
+            targetLang: "ja-JP",
+            translationEnabled: true,
+            out: pipe.fileHandleForWriting
+        )
+        await renderer.handle(.finalized(channel: .mic, seq: 0, source: "bonjour", timing: timing, confidence: nil, srcLangOverride: "fr-FR", awaitsTranslation: false))
+        await renderer.handle(.finalized(channel: .mic, seq: 1, source: "hello", timing: timing, confidence: nil))
+        await renderer.handle(.translated(seq: 1, target: "こんにちは"))
+        await renderer.flush()
+
+        // No .eof, so only what committed on its own is in the pipe.
+        try pipe.fileHandleForWriting.close()
+        let objs = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n")
+            .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        try #require(objs.count == 2)
+        #expect(objs.map { $0["seq"] as? Int } == [0, 1])
+        #expect(src(objs[0])?["lang"] as? String == "fr-FR")
+        #expect(dst(objs[0])?["text"] is NSNull)
+        #expect(dst(objs[1])?["text"] as? String == "こんにちは")
+    }
+
+    /// A chunk that waits for no translation still keeps source order behind an earlier
+    /// chunk whose translation is pending.
+    @Test func chunkWithoutTranslationKeepsSourceOrder() async {
+        let objs = await renderJSONL(translationEnabled: true) { r in
+            await r.handle(.finalized(channel: .mic, seq: 0, source: "first", timing: timing, confidence: nil))
+            await r.handle(.finalized(channel: .mic, seq: 1, source: "second", timing: timing, confidence: nil, awaitsTranslation: false))
+            await r.handle(.translated(seq: 0, target: "一"))
+        }
+        #expect(objs.map { $0["seq"] as? Int } == [0, 1])
+        #expect(dst(objs[0])?["text"] as? String == "一")
+        #expect(dst(objs[1])?["text"] is NSNull)
     }
 
     /// Audio range from the transcriber is echoed into the JSONL `audio` object.

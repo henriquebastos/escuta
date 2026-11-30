@@ -11,8 +11,14 @@ struct Vo: AsyncParsableCommand {
 
     // MARK: - Capture options
 
-    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. Defaults to your system locale.")
-    var src: String = Locale.current.identifier(.bcp47)
+    @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout.", valueName: "apple|parakeet|external:<cmd>"))
+    var engine: EngineSelection = .apple
+
+    @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($VO_CONFIG or ~/.config/vo/config.json). `vo --doctor` lists every engine's options.", valueName: "key=value"))
+    var engineOption: [String] = []
+
+    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet or external:<cmd> it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it. An external engine gets it as --lang.")
+    var src: String?
 
     @Option(name: .long, help: "Target locale(s), BCP-47, comma-separated and position-paired with --src (e.g. --src en-US,ja-JP --dst ja-JP,en-US for bidirectional interpretation). Omit to skip translation.")
     var dst: String?
@@ -61,7 +67,7 @@ struct Vo: AsyncParsableCommand {
 
     func run() async throws {
         if doctor {
-            try await runDoctor(json: json)
+            try await runDoctor(json: json, engine: engine.kind, engineOptionAssignments: engineOption)
             return
         }
 
@@ -74,6 +80,8 @@ struct Vo: AsyncParsableCommand {
         }
 
         try await runListen(
+            engine: engine,
+            engineOptionAssignments: engineOption,
             src: src,
             dst: dst,
             json: json,
@@ -87,5 +95,30 @@ struct Vo: AsyncParsableCommand {
             summaryOut: resolvedSummaryOut,
             summaryPrompt: summaryPrompt
         )
+    }
+}
+
+extension EngineSelection: ExpressibleByArgument {
+    init?(argument: String) {
+        if argument.hasPrefix(Self.externalPrefix) {
+            let command = String(argument.dropFirst(Self.externalPrefix.count))
+            guard !command.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            self = .external(command: command)
+            return
+        }
+        switch EngineKind(rawValue: argument) {
+        case .apple: self = .apple
+        case .parakeet: self = .parakeet
+        case .external, nil: return nil
+        }
+    }
+
+    static var allValueStrings: [String] { ["apple", "parakeet", "\(externalPrefix)<cmd>"] }
+
+    var defaultValueDescription: String {
+        switch self {
+        case .apple, .parakeet: kind.rawValue
+        case .external(let command): Self.externalPrefix + command
+        }
     }
 }

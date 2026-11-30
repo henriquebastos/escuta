@@ -32,9 +32,14 @@ struct ChunkConfidence: Sendable {
 /// mode, where each finalized chunk's locale is decided per-utterance rather
 /// than fixed by the renderer's constructor. Single-locale callers leave them
 /// nil and the renderer's `sourceLang` / `targetLang` defaults apply.
+///
+/// `awaitsTranslation` is false for a chunk no translation will ever arrive for, such
+/// as one in a language that has no translation lane. With translation enabled it
+/// still commits in source order, but as soon as it reaches the head of the queue,
+/// so it never holds back the chunks behind it until EOF.
 enum RenderEvent: Sendable {
     case volatile(channel: AudioChannel, text: String)
-    case finalized(channel: AudioChannel, seq: Int, source: String, timing: ChunkTiming, confidence: ChunkConfidence?, srcLangOverride: String? = nil, dstLangOverride: String? = nil)
+    case finalized(channel: AudioChannel, seq: Int, source: String, timing: ChunkTiming, confidence: ChunkConfidence?, srcLangOverride: String? = nil, dstLangOverride: String? = nil, awaitsTranslation: Bool = true)
     case translated(seq: Int, target: String)
     case eof
 }
@@ -67,11 +72,16 @@ actor StreamRenderer: Renderer {
         let srcLangOverride: String?
         /// Per-chunk target-locale override. nil → renderer's `targetLang`.
         let dstLangOverride: String?
+        let awaitsTranslation: Bool
         var target: String?
     }
 
     private let mode: Mode
     private let out: FileHandle
+    /// Name of the engine that produced every chunk of this run, for the JSONL
+    /// `engine` field. One engine serves the whole run, so it is set once here
+    /// rather than carried on each event.
+    private let engineName: String
     private let sourceLang: String
     private let targetLang: String
     private let translationEnabled: Bool
@@ -98,6 +108,7 @@ actor StreamRenderer: Renderer {
 
     init(
         mode: Mode,
+        engineName: String,
         sourceLang: String,
         targetLang: String,
         translationEnabled: Bool = true,
@@ -109,6 +120,7 @@ actor StreamRenderer: Renderer {
     ) {
         self.mode = mode
         self.out = out
+        self.engineName = engineName
         self.sourceLang = sourceLang
         self.targetLang = targetLang
         self.translationEnabled = translationEnabled
@@ -129,11 +141,11 @@ actor StreamRenderer: Renderer {
             volatileTexts[channel] = text
             if mode == .tty { redrawLiveRegion() }
 
-        case .finalized(let channel, let seq, let source, let timing, let confidence, let srcLangOverride, let dstLangOverride):
+        case .finalized(let channel, let seq, let source, let timing, let confidence, let srcLangOverride, let dstLangOverride, let awaitsTranslation):
             volatileTexts[channel] = ""
             finalizedCount += 1
             if translationEnabled {
-                commitQueue.append(Pair(seq: seq, channel: channel, source: source, timing: timing, confidence: confidence, srcLangOverride: srcLangOverride, dstLangOverride: dstLangOverride, target: nil))
+                commitQueue.append(Pair(seq: seq, channel: channel, source: source, timing: timing, confidence: confidence, srcLangOverride: srcLangOverride, dstLangOverride: dstLangOverride, awaitsTranslation: awaitsTranslation, target: nil))
                 // Drain before redrawing. drainCommitQueue clears the live region
                 // as a side effect, so the reverse order would blank the pending
                 // "(translating…)" lines until the next event arrives.
@@ -179,7 +191,7 @@ actor StreamRenderer: Renderer {
             if let target = head.target {
                 emitCommittedPair(pair: head, target: target)
                 commitQueue.removeFirst()
-            } else if forceUntranslated {
+            } else if forceUntranslated || !head.awaitsTranslation {
                 emitCommittedPair(pair: head, target: nil)
                 commitQueue.removeFirst()
             } else {
@@ -378,6 +390,7 @@ actor StreamRenderer: Renderer {
     private func jsonlBase(seq: Int, channel: AudioChannel, timing: ChunkTiming) -> [String: Any] {
         var obj: [String: Any] = [
             "seq": seq,
+            "engine": engineName,
             "channel": channel.rawValue,
             "timestamp": StreamRenderer.iso8601.string(from: timing.timestamp)
         ]
@@ -429,8 +442,9 @@ actor StreamRenderer: Renderer {
         // Pending pairs (translation not yet arrived) plus per-channel volatile lines.
         var lines: [String] = []
         for pair in commitQueue where pair.target == nil {
+            let status = pair.awaitsTranslation ? "(translating…)" : "(no translation)"
             lines.append("\(ttyHeader(pair.timing.timestamp, pair.channel))\(pair.source)")
-            lines.append("\(sourceColumnPad)\u{001B}[38;5;240m(translating…)\u{001B}[0m")
+            lines.append("\(sourceColumnPad)\u{001B}[38;5;240m\(status)\u{001B}[0m")
         }
         for channel in AudioChannel.allCases {
             if let v = volatileTexts[channel], !v.isEmpty {

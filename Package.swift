@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
@@ -10,7 +10,11 @@ let package = Package(
         .executable(name: "vo", targets: ["vo"])
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0")
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
+        // No traits. The default TTS trait adds a SwiftPM resource bundle that a bare
+        // Mach-O cannot ship, NemoTextProcessing adds a Rust staticlib, and vo needs
+        // only ASR and VAD. FluidAudio honours the opt-out from tools 6.2 on.
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: [])
     ],
     targets: [
         // Objective-C only because Swift cannot catch an NSException, which AVFAudio
@@ -23,6 +27,7 @@ let package = Package(
             name: "vo",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "FluidAudio", package: "FluidAudio"),
                 "VoObjC"
             ],
             path: "Sources/vo"

@@ -310,6 +310,7 @@ struct SummarizerTests {
         let pipe = Pipe()
         let renderer = StreamRenderer(
             mode: .tty,
+            engineName: "test-engine",
             sourceLang: "en-US",
             targetLang: "",
             translationEnabled: false,

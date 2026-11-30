@@ -5,7 +5,9 @@ import Foundation
 /// When `input` is set, transcribe that file instead. Mic and speaker capture are
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
 func runListen(
-    src: String,
+    engine selection: EngineSelection,
+    engineOptionAssignments: [String],
+    src: String?,
     dst: String?,
     json: Bool,
     mic: Bool,
@@ -55,6 +57,13 @@ func runListen(
         }
     }
 
+    let engineKind = selection.kind
+    let engineOptions = try resolveEngineOptions(
+        engine: engineKind,
+        configFile: EngineConfigFile.load(path: EngineConfigFile.userPath),
+        assignments: engineOptionAssignments
+    )
+
     // Claim vo's own TCC identity before touching audio, so the Microphone / Speech
     // / Audio Recording grants attach to vo rather than the launching terminal. Done
     // after the flag combination is known valid so an invalid run errors without
@@ -66,17 +75,14 @@ func runListen(
     // still checks Speech Recognition).
     Responsibility.reexecAsResponsibleProcess()
 
-    let sourceLocales = try parseLocaleList(src, flag: "--src")
-    let targetLocales: [Locale]?
-    if let dst {
-        let parsed = try parseLocaleList(dst, flag: "--dst")
-        guard parsed.count == sourceLocales.count else {
-            throw ValidationError("--dst must have the same number of locales as --src (got \(sourceLocales.count) source, \(parsed.count) target).")
-        }
-        targetLocales = parsed
-    } else {
-        targetLocales = nil
-    }
+    let languages = try resolveSourceLanguages(
+        engine: engineKind,
+        src: src,
+        dst: dst,
+        systemDefaultSource: systemDefaultSourceLocale()
+    )
+    let sourceLocales = languages.sourceLocales
+    let targetLocales = languages.targetLocales
     // For multi-source mode the renderer carries dummy defaults; every finalized
     // chunk arrives with srcLang / dstLang overrides set by the reconciler. For
     // single-source mode the defaults are what JSONL uses, so pass the actual id.
@@ -139,8 +145,25 @@ func runListen(
         targetLanguage: targetLanguageName
     ) : nil
 
+    // SpeechTranscriber locale checks and the speech asset download live in
+    // AppleEngine.prepare(), so they run for apple only.
+    let engine: any TranscriptionEngine
+    switch selection {
+    case .apple:
+        engine = AppleEngine(sourceLocales: sourceLocales)
+    case .parakeet:
+        engine = ParakeetEngine(hint: languages.hint, options: engineOptions)
+    case .external(let command):
+        engine = ExternalEngine(
+            command: command,
+            language: languages.hint?.identifier(.bcp47) ?? undeterminedLanguage,
+            options: engineOptions.passthrough
+        )
+    }
+
     let renderer = StreamRenderer(
         mode: mode,
+        engineName: engine.name,
         sourceLang: primarySource.identifier(.bcp47),
         targetLang: primaryTarget?.identifier(.bcp47) ?? "",
         translationEnabled: targetLocales != nil,
@@ -157,6 +180,7 @@ func runListen(
     }
 
     let pipeline = Pipeline(
+        engine: engine,
         sourceLocales: sourceLocales,
         targetLocales: targetLocales,
         renderer: renderer,
@@ -407,6 +431,70 @@ private func bannerLanguagePair(sourceLocales: [Locale], targetLocales: [Locale]
         return "\(srcStr) → \(dstStr)"
     }
     return srcStr
+}
+
+/// Source and target languages of a run, resolved from `--engine`, `--src` and `--dst`.
+struct SourceLanguages {
+    /// Non-empty. The first entry labels `src.lang` when a segment carries no language
+    /// of its own, and each entry pairs with `targetLocales` by position. `apple` runs
+    /// one transcriber per entry and requires each to be a SpeechTranscriber locale.
+    let sourceLocales: [Locale]
+    let targetLocales: [Locale]?
+    /// Language suggested to an engine that does not require one. Nil for
+    /// `apple`, which takes `sourceLocales` as requirements instead.
+    let hint: Locale?
+}
+
+/// BCP-47 "undetermined", the `src.lang` label of an engine that does not require a
+/// language when the user named none.
+let undeterminedLanguage = "und"
+
+/// Apply the engine's `--src` / `--dst` rules. `src` is nil when `--src` was not given,
+/// in which case `apple` falls back to `systemDefaultSource`. Locales are not checked
+/// against any engine's supported list here. `AppleEngine.prepare()` does that for
+/// `apple`, and `parakeet` and `external` take `--src` only as a hint and a label.
+func resolveSourceLanguages(
+    engine: EngineKind,
+    src: String?,
+    dst: String?,
+    systemDefaultSource: String
+) throws -> SourceLanguages {
+    let sourceLocales: [Locale]
+    let hint: Locale?
+    switch engine {
+    case .apple:
+        sourceLocales = try parseLocaleList(src ?? systemDefaultSource, flag: "--src")
+        hint = nil
+    case .parakeet, .external:
+        if let src {
+            let parsed = try parseLocaleList(src, flag: "--src")
+            guard parsed.count == 1 else {
+                throw ValidationError("--engine \(engine.rawValue) takes one --src locale (got \(parsed.count)). It does not require a language, so --src is only a hint and the src.lang label.")
+            }
+            sourceLocales = parsed
+            hint = parsed[0]
+        } else {
+            // Translating needs a known source language for the pair, and these
+            // engines only learn one from --src.
+            if dst != nil {
+                throw ValidationError("--dst with --engine \(engine.rawValue) needs an explicit --src, the language to translate from.")
+            }
+            sourceLocales = [Locale(identifier: undeterminedLanguage)]
+            hint = nil
+        }
+    }
+
+    let targetLocales: [Locale]?
+    if let dst {
+        let parsed = try parseLocaleList(dst, flag: "--dst")
+        guard parsed.count == sourceLocales.count else {
+            throw ValidationError("--dst must have the same number of locales as --src (got \(sourceLocales.count) source, \(parsed.count) target).")
+        }
+        targetLocales = parsed
+    } else {
+        targetLocales = nil
+    }
+    return SourceLanguages(sourceLocales: sourceLocales, targetLocales: targetLocales, hint: hint)
 }
 
 /// Split a comma-separated locale list flag value into trimmed Locale instances.
