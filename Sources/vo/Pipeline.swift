@@ -1015,7 +1015,7 @@ enum VoError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .noCompatibleAudioFormat:
-            return "No audio format compatible with SpeechTranscriber is available on this device."
+            return "No audio format compatible with the transcription engine is available on this device."
 
         case .foundationModelNotAvailable(let reason):
             return """

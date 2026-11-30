@@ -105,6 +105,13 @@ struct VoErrorTests {
         #expect(msg.contains("Retry"))
     }
 
+    /// Every engine throws this from `inputFormat()`, so it must not name one engine's API.
+    @Test func noCompatibleAudioFormatNamesNoEngine() {
+        let msg = VoError.noCompatibleAudioFormat.description
+        #expect(msg.contains("transcription engine"))
+        #expect(!msg.contains("SpeechTranscriber"))
+    }
+
     /// The reason attached to a stderr notice has to be the error's own actionable text.
     /// VoError and CoreAudioError conform to no Foundation error protocol, so
     /// localizedDescription would replace it with NSError's generic wording.
