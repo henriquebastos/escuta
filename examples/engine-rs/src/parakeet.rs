@@ -31,7 +31,7 @@ impl ParakeetRecognizer {
         let params = ParakeetParams {
             // ParakeetParams.language is documented as unused, so it stays None.
             language: None,
-            timestamp_granularity: Some(TimestampGranularity::Segment),
+            timestamp_granularity: Some(TimestampGranularity::Token),
         };
         Ok(ParakeetRecognizer { model, params })
     }
@@ -48,16 +48,20 @@ impl Recognizer for ParakeetRecognizer {
     fn recognize(&mut self, samples: &[f32]) -> Result<Vec<Piece>, BoxError> {
         let result = self.model.transcribe_with(samples, &self.params)?;
         // The crate's word and segment granularities drop the stand-alone
-        // space token, so "at 9" comes out as "at9". result.text is decoded
-        // correctly, so the utterance becomes one piece spanning its tokens.
+        // space token ("at 9" becomes "at9"), and result.text removes every
+        // space before a symbol ("reaching $3.5" becomes "reaching$3.5").
+        // Joining the raw token pieces is plain SentencePiece decoding, the
+        // same as FluidAudio in vo's built-in parakeet engine, so each
+        // utterance becomes one piece spanning its tokens.
         let tokens = result.segments.unwrap_or_default();
         let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else {
             return Ok(Vec::new());
         };
+        let text: String = tokens.iter().map(|t| t.text.as_str()).collect();
         Ok(vec![Piece {
             start: first.start as f64,
             end: last.end as f64,
-            text: result.text,
+            text: text.trim().to_string(),
         }])
     }
 }

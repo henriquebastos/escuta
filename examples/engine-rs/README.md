@@ -66,5 +66,5 @@ vo adds `--channel` and `--lang` itself.
 
 ## Known limits
 
-- transcribe-rs's word and segment timestamp modes drop Parakeet's stand-alone space token, so "at 9" comes out as "at9". The engine uses the correctly decoded full text with the token-level span instead, which is why each utterance is one line.
+- transcribe-rs's word and segment timestamp modes drop Parakeet's stand-alone space token ("at 9" becomes "at9"), and its full text removes every space before a symbol ("reaching $3.5" becomes "reaching$3.5"). The engine asks for token timestamps and joins the raw token pieces instead, which is plain SentencePiece decoding as in FluidAudio. That is also why each utterance is one line.
 - The energy VAD has a fixed threshold. A noisy room can keep it in speech until the 14 s cut, and a very quiet voice can stay under it.
