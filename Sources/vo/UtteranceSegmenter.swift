@@ -63,10 +63,10 @@ struct UtteranceSegmenter {
         /// The pause that ends an utterance once its speech reaches `silenceDecayEndSeconds`.
         var minSilenceFloorSeconds = 0.15
         /// Speech length at which the required pause starts to shrink.
-        var silenceDecayStartSeconds = 3.0
+        var silenceDecayStartSeconds = 2.0
         /// Speech length at which the required pause reaches the floor. The pause
         /// shrinks linearly in between.
-        var silenceDecayEndSeconds = 10.0
+        var silenceDecayEndSeconds = 6.0
         /// How far back from the maximum length a forced cut looks for a pause or, failing
         /// that, the least speech-like frame. Zero cuts at the limit itself.
         var cutLookbackSeconds = 3.0

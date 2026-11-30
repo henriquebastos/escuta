@@ -43,12 +43,12 @@ struct ParakeetEngine: TranscriptionEngine {
         ),
         EngineOptionSpec(
             key: OptionKey.silenceDecayStart,
-            kind: .double(default: 3, range: 0...14),
+            kind: .double(default: 2, range: 0...14),
             summary: "Seconds of speech after which the pause that ends an utterance starts to shrink."
         ),
         EngineOptionSpec(
             key: OptionKey.silenceDecayEnd,
-            kind: .double(default: 10, range: 0...14),
+            kind: .double(default: 6, range: 0...14),
             summary: "Seconds of speech at which that pause reaches min-silence-floor, shrinking linearly from silence-decay-start."
         ),
         // Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.

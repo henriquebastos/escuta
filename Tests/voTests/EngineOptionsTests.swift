@@ -133,8 +133,8 @@ struct EngineOptionsTests {
         #expect(effective(options) == [
             "min-silence": "0.5 default",
             "min-silence-floor": "0.15 default",
-            "silence-decay-start": "3 default",
-            "silence-decay-end": "10 default",
+            "silence-decay-start": "2 default",
+            "silence-decay-end": "6 default",
             "max-utterance": "14 default",
             "cut-lookback": "3 default",
             "pre-roll": "0.5 default",
@@ -153,8 +153,8 @@ struct EngineOptionsTests {
         #expect(effective(options) == [
             "min-silence": "0.7 cli",
             "min-silence-floor": "0.15 default",
-            "silence-decay-start": "3 default",
-            "silence-decay-end": "10 default",
+            "silence-decay-start": "2 default",
+            "silence-decay-end": "6 default",
             "max-utterance": "14 default",
             "cut-lookback": "3 default",
             "pre-roll": "0.3 config",
