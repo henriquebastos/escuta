@@ -13,6 +13,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Mic and system speaker captured as separate channels
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Strict source-order output, even when translations arrive out of order
+- `Ctrl-C` finalizes the utterance in progress before exiting
 - TTY and JSONL output modes (auto-detected)
 - Wall-clock timestamps and audio time range per chunk
 - Transcription confidence per chunk (mean + min) in JSONL output
@@ -64,6 +65,8 @@ $ vo --doctor                         # Environment diagnostics
 ```
 
 `vo` opens the mic and system audio simultaneously, transcribes each channel with the selected engine (`SpeechTranscriber` by default), optionally translates each finalized chunk with `TranslationSession`, and prints results as you speak. Press `Ctrl-C` to stop and see a summary.
+
+On `Ctrl-C`, `vo` stops capture and lets the engine finalize the utterance in progress, so the last sentence still reaches the output and the transcript. It waits up to 3 s for that line and its translation, then finishes as usual. A second `Ctrl-C` exits at once, and an unsaved transcript stays in its temp file under `TMPDIR`.
 
 ### TTY output
 
