@@ -6,23 +6,66 @@ import FluidAudio
 /// FluidAudio's Silero VAD.
 ///
 /// Parakeet TDT is an offline model, so each channel runs VAD on its input, cuts an
-/// utterance when speech ends (or at 14 s), and transcribes each utterance whole. There
+/// utterance when speech ends (or at `max-utterance`), and transcribes each utterance whole. There
 /// are no volatile results. v3 does not identify the language, so segments carry no
 /// `lang` and the pipeline labels them with the resolved `--src` (or `und`). A `--src`
 /// hint only narrows the decoder to that language's script.
 struct ParakeetEngine: TranscriptionEngine {
+    enum OptionKey {
+        static let minSilence = "min-silence"
+        static let maxUtterance = "max-utterance"
+        static let preRoll = "pre-roll"
+        static let vadThreshold = "vad-threshold"
+    }
+
+    static let optionSchema: [EngineOptionSpec] = [
+        // The brief asks for under 1 s from end of speech to the finalized line, which
+        // leaves no room for FluidAudio's 0.75 s default. The floor is one VAD frame, so
+        // the one-frame compensation in fluidAudioMinSilence never goes below zero.
+        EngineOptionSpec(
+            key: OptionKey.minSilence,
+            kind: .double(default: 0.5, range: sileroFrameSeconds...5),
+            summary: "Seconds of silence after speech that end an utterance."
+        ),
+        // Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.
+        EngineOptionSpec(
+            key: OptionKey.maxUtterance,
+            kind: .double(default: 14, range: 1...14),
+            summary: "Seconds of unbroken speech before an utterance is cut anyway."
+        ),
+        EngineOptionSpec(
+            key: OptionKey.preRoll,
+            kind: .double(default: 0.5, range: 0...2),
+            summary: "Seconds of audio kept before the detected start of speech."
+        ),
+        // FluidAudio's own default. Silero's end-of-speech threshold sits 0.15 below it.
+        EngineOptionSpec(
+            key: OptionKey.vadThreshold,
+            kind: .double(default: 0.85, range: 0.1...0.99),
+            summary: "Silero speech probability that starts speech. Lower hears quieter speech."
+        ),
+    ]
+
     let name = EngineKind.parakeet.rawValue
     /// From `--src`. Passed to the decoder as a script filter when FluidAudio has one
     /// for its language.
     let hint: Locale?
-    /// Actual silence after speech before VAD closes an utterance. The brief asks for
-    /// under 1 s from end of speech to the finalized line, which leaves no room for
-    /// FluidAudio's 0.75 s default.
-    var minSilenceSeconds = 0.5
-    private let models = ParakeetModels()
+    /// Actual silence after speech before VAD closes an utterance.
+    let minSilenceSeconds: Double
+    let segmenterSettings: UtteranceSegmenter.Settings
+    let vadThreshold: Double
+    private let models: ParakeetModels
 
-    init(hint: Locale?) {
+    init(hint: Locale?, options: EngineOptions) {
+        precondition(options.engine == .parakeet)
         self.hint = hint
+        minSilenceSeconds = options.double(OptionKey.minSilence)
+        var settings = UtteranceSegmenter.Settings()
+        settings.maxUtteranceSeconds = options.double(OptionKey.maxUtterance)
+        settings.preRollSeconds = options.double(OptionKey.preRoll)
+        segmenterSettings = settings
+        vadThreshold = options.double(OptionKey.vadThreshold)
+        models = ParakeetModels(vadThreshold: vadThreshold)
     }
 
     /// Download (first run only), load and warm both models, so the first utterance of
@@ -46,6 +89,7 @@ struct ParakeetEngine: TranscriptionEngine {
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
         let language = hint.flatMap { $0.language.languageCode }.flatMap { Language(rawValue: $0.identifier) }
         let minSilenceSeconds = minSilenceSeconds
+        let segmenterSettings = segmenterSettings
         let models = models
         let name = name
         return AsyncThrowingStream { events in
@@ -57,6 +101,7 @@ struct ParakeetEngine: TranscriptionEngine {
                     try await runUtteranceSession(
                         input: input,
                         events: events,
+                        settings: segmenterSettings,
                         detect: { try await detector.detect($0) },
                         recognize: { try await recognizer.recognize($0) },
                         trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil
@@ -79,22 +124,31 @@ private actor ParakeetModels {
         let vad: VadManager
     }
 
+    private let vadThreshold: Double
     private var loading: Task<Loaded, Error>?
+
+    init(vadThreshold: Double) {
+        self.vadThreshold = vadThreshold
+    }
 
     func loaded() async throws -> Loaded {
         if let loading { return try await loading.value }
-        let task = Task { try await Self.load() }
+        let task = Task { [vadThreshold] in try await Self.load(vadThreshold: vadThreshold) }
         loading = task
         return try await task.value
     }
 
-    private static func load() async throws -> Loaded {
+    private static func load(vadThreshold: Double) async throws -> Loaded {
         // FluidAudio's debug builds mirror every log line, transcript text included, to
         // stderr. Warnings and errors are enough next to vo's own notices.
         AppLogger.minimumLevel = .warning
         let notice = DownloadNotice()
         let asr = try await AsrModels.downloadAndLoad(version: .v3, progressHandler: notice.handler)
-        let vad = try await VadManager(progressHandler: notice.handler)
+        // The threshold goes on the manager because the per-call override in
+        // VadSegmentationConfig derives it from a negative threshold, which FluidAudio
+        // asserts stays at or below silenceThresholdForSplit (0.3 by default).
+        let vad = try await VadManager(
+            config: VadConfig(defaultThreshold: Float(vadThreshold)), progressHandler: notice.handler)
 
         // CoreML pays a one-time cost on each model's first prediction. Paying it here,
         // before any capture, keeps it off the first utterance. The models are shared,

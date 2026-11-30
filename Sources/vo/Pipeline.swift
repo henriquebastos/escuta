@@ -1011,6 +1011,7 @@ enum VoError: Error, CustomStringConvertible {
     case audioTapInstallFailed(channel: AudioChannel, underlying: Error)
     case foundationModelNotAvailable(reason: String)
     case summarizationFailed(reason: String)
+    case invalidConfigFile(path: String, reason: String)
 
     var description: String {
         switch self {
@@ -1025,6 +1026,9 @@ enum VoError: Error, CustomStringConvertible {
 
         case .summarizationFailed(let reason):
             return "Failed to generate summary: \(reason)"
+
+        case .invalidConfigFile(let path, let reason):
+            return "Config file \(path): \(reason)"
 
         case .audioDeviceNotReady(let channel, let format):
             return """

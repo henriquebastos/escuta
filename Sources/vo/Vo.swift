@@ -14,6 +14,9 @@ struct Vo: AsyncParsableCommand {
     @Option(name: .long, help: "Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use.")
     var engine: EngineKind = .apple
 
+    @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($VO_CONFIG or ~/.config/vo/config.json). `vo --doctor` lists every engine's options.", valueName: "key=value"))
+    var engineOption: [String] = []
+
     @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it.")
     var src: String?
 
@@ -78,6 +81,7 @@ struct Vo: AsyncParsableCommand {
 
         try await runListen(
             engine: engine,
+            engineOptionAssignments: engineOption,
             src: src,
             dst: dst,
             json: json,

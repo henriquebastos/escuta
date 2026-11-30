@@ -9,6 +9,7 @@ import Speech
 /// (see ChunkReconciler for the algorithm). The winner's locale becomes the segment's
 /// `lang`, so the pipeline routes it to that locale's translation pair.
 struct AppleEngine: TranscriptionEngine {
+    static let optionSchema: [EngineOptionSpec] = []
     let sourceLocales: [Locale]
     let name = EngineKind.apple.rawValue
 

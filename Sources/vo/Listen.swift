@@ -6,6 +6,7 @@ import Foundation
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
 func runListen(
     engine engineKind: EngineKind,
+    engineOptionAssignments: [String],
     src: String?,
     dst: String?,
     json: Bool,
@@ -55,6 +56,12 @@ func runListen(
             }
         }
     }
+
+    let engineOptions = try resolveEngineOptions(
+        engine: engineKind,
+        configFile: EngineConfigFile.load(path: EngineConfigFile.userPath),
+        assignments: engineOptionAssignments
+    )
 
     // Claim vo's own TCC identity before touching audio, so the Microphone / Speech
     // / Audio Recording grants attach to vo rather than the launching terminal. Done
@@ -144,7 +151,7 @@ func runListen(
     case .apple:
         engine = AppleEngine(sourceLocales: sourceLocales)
     case .parakeet:
-        engine = ParakeetEngine(hint: languages.hint)
+        engine = ParakeetEngine(hint: languages.hint, options: engineOptions)
     }
 
     let renderer = StreamRenderer(

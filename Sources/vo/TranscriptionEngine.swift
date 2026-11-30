@@ -40,6 +40,10 @@ enum EngineEvent: Sendable {
 /// not rely on end-of-input arriving and must stop when the returned stream is
 /// terminated by its consumer.
 protocol TranscriptionEngine: Sendable {
+    /// The options a user can set for this engine. Static so `--doctor` and option
+    /// validation can read it without building an engine. The engine receives the
+    /// effective values when it is constructed.
+    static var optionSchema: [EngineOptionSpec] { get }
     /// Written as `engine` on every finalized JSONL record.
     var name: String { get }
     /// Make models available (download, availability checks). Called once per run,

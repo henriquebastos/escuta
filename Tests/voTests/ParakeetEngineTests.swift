@@ -35,11 +35,12 @@ struct ParakeetEngineTests {
     /// Parakeet takes 16 kHz mono Float32, the format Silero and Parakeet expect, so
     /// the pipeline's resampler does the conversion.
     @Test func inputFormatIs16kMonoFloat() async throws {
-        let format = try await ParakeetEngine(hint: nil).inputFormat()
+        let engine = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet))
+        let format = try await engine.inputFormat()
         #expect(format.sampleRate == 16000)
         #expect(format.channelCount == 1)
         #expect(format.commonFormat == .pcmFormatFloat32)
-        #expect(ParakeetEngine(hint: nil).name == "parakeet")
+        #expect(engine.name == "parakeet")
     }
 
     /// Token timings narrow the segment to the speech inside the utterance, offset to

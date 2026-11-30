@@ -41,6 +41,7 @@ private struct FakeEngine: TranscriptionEngine {
         let events: [EngineEvent]
     }
 
+    static let optionSchema: [EngineOptionSpec] = []
     let name = "fake"
     var sendsReady = true
     var steps: [Step] = []
@@ -103,6 +104,7 @@ private struct FakeEngineFailure: Error, Equatable {}
 /// recognizer in place of Silero and Parakeet. The detector reports `boundaries` by
 /// frame index and the recognizer answers utterances in order from `answers`.
 private struct ScriptedUtteranceEngine: TranscriptionEngine {
+    static let optionSchema: [EngineOptionSpec] = []
     let name = "parakeet"
     var boundaries: [Int: SpeechBoundary]
     var answers: [RecognizedUtterance]
@@ -111,7 +113,7 @@ private struct ScriptedUtteranceEngine: TranscriptionEngine {
     func prepare() async throws {}
 
     func inputFormat() async throws -> AVAudioFormat {
-        try await ParakeetEngine(hint: nil).inputFormat()
+        try await ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).inputFormat()
     }
 
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
