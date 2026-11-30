@@ -1,0 +1,17 @@
+[package]
+name = "engine-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Example external transcription engine for vo (Parakeet TDT v3 over transcribe-rs)"
+license = "MIT"
+publish = false
+
+[dependencies]
+transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# transcribe-rs 0.3.12 asks for ort ^2.0.0-rc.12, which Cargo resolves to a
+# later release candidate whose Session::builder signature no longer matches.
+# rc.12 is the version in transcribe-rs's own lockfile.
+ort = { version = "=2.0.0-rc.12", default-features = false }
+ort-sys = { version = "=2.0.0-rc.12", default-features = false }
