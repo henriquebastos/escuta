@@ -382,7 +382,8 @@ struct Pipeline {
         channel: AudioChannel,
         counter: SeqCounter,
         lanes: TranslationLanes,
-        timestampFor: (Double?) -> Date
+        timestampFor: (Double?) -> Date,
+        pacer: RealtimePacer? = nil
     ) async throws {
         let configuredSourceLang = sourceLocales[0].identifier(.bcp47)
         var dstLangByLocale: [String: String] = [:]
@@ -398,6 +399,7 @@ struct Pipeline {
             // compete at startup. An engine that never says `.ready` still gets its
             // lanes before the first segment needs one.
             lanes.start()
+            pacer?.engineReady()
             switch event {
             case .ready:
                 emitTrace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
@@ -411,6 +413,9 @@ struct Pipeline {
                 // non-finite value, so no engine's offset reaches it unguarded.
                 let start = segment.start.flatMap { $0.isFinite ? $0 : nil }
                 let end = segment.end.flatMap { $0.isFinite ? $0 : nil }
+                if let pacer, let end, let (latency, eof) = pacer.latency(segmentEnd: end) {
+                    emitProgress(String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))
+                }
                 await renderer.handle(.finalized(
                     channel: channel,
                     seq: seq,
@@ -636,6 +641,7 @@ struct Pipeline {
         // the engine's drain rate end-to-end. A read failure rethrows as
         // VoError.inputFileReadFailed; either way the input is finished, so the engine
         // has consumed everything before it finalizes.
+        let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
         let resampler: Task<Void, Error> = Task.detached { [inputURL] in
             var fedEndHostTime: Double? = nil
             while !Task.isCancelled {
@@ -653,12 +659,15 @@ struct Pipeline {
                     await input.send(PCMChunk(buffer: silence))
                 }
                 if let converted = convertBuffer(timed.buffer, to: inputFormat) {
+                    let bufferEnd = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
+                    await pacer?.waitToFeed(audioEnd: bufferEnd)
                     await input.send(PCMChunk(buffer: converted))
-                    fedEndHostTime = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
+                    fedEndHostTime = bufferEnd
                 } else {
                     fedEndHostTime = h
                 }
             }
+            pacer?.markInputEnded()
             await input.finish()
         }
 
@@ -691,7 +700,8 @@ struct Pipeline {
                 lanes: lanes,
                 // A missing audio.start (invalid range) falls back to the same anchor
                 // as audio.start = 0 (the local-TZ epoch), not Unix epoch 00:00Z.
-                timestampFor: { start in localEpoch.addingTimeInterval(start ?? 0) }
+                timestampFor: { start in localEpoch.addingTimeInterval(start ?? 0) },
+                pacer: pacer
             )
             // See runChannel for why a cancelled channel must throw here.
             try Task.checkCancellation()
@@ -842,6 +852,52 @@ let traceEnabled = ProcessInfo.processInfo.environment["VO_TRACE"] == "1"
 
 func emitTrace(_ line: String) {
     if traceEnabled { emitProgress(line) }
+}
+
+/// `VO_TRACE_REALTIME=1` feeds `--input` at real time and traces, per segment, the
+/// wall-clock time from end of speech to the finalized line. This is the same live
+/// latency for every engine, which the faster-than-real-time file mode cannot show.
+let realtimeTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_REALTIME"] == "1"
+
+/// Wall clock of a paced file run. The origin is taken when the first buffer is fed,
+/// after the engine is ready, so warm-up does not count as latency.
+final class RealtimePacer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ready = false
+    private var origin: ContinuousClock.Instant?
+    private var inputEnded = false
+
+    /// The engine said `.ready` (or sent its first event).
+    func engineReady() {
+        lock.withLock { ready = true }
+    }
+
+    /// Wait for the engine, then until the buffer ending at `audioEnd` would have been
+    /// captured live. Sleeping to an absolute instant keeps drift from accumulating.
+    func waitToFeed(audioEnd: Double) async {
+        while !lock.withLock({ ready }) {
+            do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+        }
+        let origin = lock.withLock {
+            if self.origin == nil { self.origin = .now }
+            return self.origin!
+        }
+        try? await Task.sleep(until: origin + .seconds(audioEnd), clock: .continuous)
+    }
+
+    func markInputEnded() {
+        lock.withLock { inputEnded = true }
+    }
+
+    /// Seconds from `segmentEnd` on the paced timeline to now, and whether the input
+    /// had already ended, in which case end of input rather than end of speech may
+    /// have finalized the segment. Nil before the first buffer.
+    func latency(segmentEnd: Double) -> (seconds: Double, eof: Bool)? {
+        lock.withLock {
+            guard let origin else { return nil }
+            return ((ContinuousClock.now - origin) / .seconds(1) - segmentEnd, inputEnded)
+        }
+    }
 }
 
 /// Two locales share the same underlying language. Used to detect the passthrough
