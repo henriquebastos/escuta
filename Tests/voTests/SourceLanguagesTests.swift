@@ -100,6 +100,22 @@ struct SourceLanguagesTests {
         #expect(message?.contains("same number of locales") == true)
     }
 
+    // MARK: external
+
+    /// external follows the parakeet rules, with its own name in the messages.
+    @Test func externalSrcIsAnOptionalSingleLocale() throws {
+        let explicit = try resolve(.external, src: "pt-BR", dst: "en-US")
+        #expect(explicit.hint?.identifier(.bcp47) == "pt-BR")
+        #expect(ids(explicit.targetLocales) == ["en-US"])
+        let undetermined = try resolve(.external, src: nil)
+        #expect(ids(undetermined.sourceLocales) == ["und"])
+        #expect(undetermined.hint == nil)
+        #expect(validationMessage { try resolve(.external, src: "en-US,pt-BR") }?
+            .hasPrefix("--engine external takes one --src locale (got 2).") == true)
+        #expect(validationMessage { try resolve(.external, src: nil, dst: "en-US") }
+            == "--dst with --engine external needs an explicit --src, the language to translate from.")
+    }
+
     // MARK: CLI
 
     /// Vo keeps --src nil when it is not given, so the rules can tell an explicit
@@ -109,5 +125,15 @@ struct SourceLanguagesTests {
         #expect(try Vo.parse(["--src", "pt-BR"]).src == "pt-BR")
         #expect(try Vo.parse([]).engine == .apple)
         #expect(try Vo.parse(["--engine", "parakeet"]).engine == .parakeet)
+    }
+
+    /// external:<cmd> keeps the command as typed. A bare external, or one with no
+    /// command, is refused by the parser.
+    @Test func externalEngineTakesItsCommandAfterTheColon() throws {
+        #expect(try Vo.parse(["--engine", "external:~/bin/engine-rs"]).engine == .external(command: "~/bin/engine-rs"))
+        #expect(try Vo.parse(["--engine", "external:engine-rs"]).engine.kind == .external)
+        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external"]) }
+        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external:"]) }
+        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "whisper"]) }
     }
 }

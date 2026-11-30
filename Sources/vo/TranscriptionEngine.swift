@@ -52,13 +52,43 @@ protocol TranscriptionEngine: Sendable {
     /// The PCM format the pipeline resamples captured audio to before feeding it.
     func inputFormat() async throws -> AVAudioFormat
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
+    /// Release what outlives the process's own exit, such as child processes. Called
+    /// once on Ctrl-C, after capture stops and before the process exits. A session
+    /// stopped this way leaves its stream open, because live shutdown belongs to the
+    /// SIGINT handler.
+    func shutdown() async
 }
 
-/// Engines selectable with `--engine`. The raw value is the flag value and the
-/// engine's `name`.
+extension TranscriptionEngine {
+    func shutdown() async {}
+}
+
+/// Engine families, keyed by the name a config file section and `--doctor` use. The
+/// raw value is also the `--engine` value and the engine's `name`, except for
+/// `external`, which takes its command as `external:<cmd>` (`EngineSelection`).
 enum EngineKind: String, CaseIterable, Sendable {
     case apple
     case parakeet
+    case external
+}
+
+/// The `--engine` value.
+enum EngineSelection: Sendable, Equatable {
+    case apple
+    case parakeet
+    /// `external:<cmd>`. The command is kept as typed; `ExternalEngine` expands `~` and
+    /// searches `PATH` when it is prepared.
+    case external(command: String)
+
+    static let externalPrefix = "external:"
+
+    var kind: EngineKind {
+        switch self {
+        case .apple: .apple
+        case .parakeet: .parakeet
+        case .external: .external
+        }
+    }
 }
 
 /// Per-channel PCM feed from the pipeline's resampler to an engine, already converted

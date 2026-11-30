@@ -182,7 +182,7 @@ struct EngineOptionsTests {
     @Test func unknownEngineInFileFailsWhicheverEngineRuns() {
         for engine in EngineKind.allCases {
             let message = configError { try resolve(engine, config: #"{"engines": {"whisperkit": {}}}"#) }
-            #expect(message == "Config file \(configPath): \"engines\" names unknown engine \"whisperkit\". Known engines: apple, parakeet.")
+            #expect(message == "Config file \(configPath): \"engines\" names unknown engine \"whisperkit\". Known engines: apple, parakeet, external.")
         }
     }
 
@@ -288,7 +288,7 @@ struct EngineOptionsTests {
     @Test func doctorAppliesFlagsToTheSelectedEngineOnly() throws {
         let file = try configFile(#"{"engines": {"parakeet": {"pre-roll": 0.3}}}"#)
         let reports = engineOptionsReports(configFile: file, selected: .apple, assignments: ["min-silence=0.4"])
-        #expect(reports.map(\.engine) == [.apple, .parakeet])
+        #expect(reports.map(\.engine) == [.apple, .parakeet, .external])
         #expect(reports[0].error == "--engine-option min-silence=0.4: engine apple has no options.")
         #expect(reports[1].error == nil)
         #expect(reports[1].options.first { $0.spec.key == "pre-roll" }?.source == .config)
@@ -301,6 +301,48 @@ struct EngineOptionsTests {
     @Test func doctorResolvesNoEngineWhenTheFileFailedToLoad() {
         let reports = engineOptionsReports(configFile: nil, selected: .parakeet, assignments: [])
         #expect(reports.allSatisfy { $0.options.isEmpty && $0.error != nil })
+    }
+
+    // MARK: external
+
+    /// Config keys come first in key order, then CLI keys in the order first given. A
+    /// key set in both takes its CLI value and position, and a repeated CLI key keeps
+    /// its first position with its last value. Every value is text.
+    @Test func externalPassesOptionsThroughInAStableOrder() throws {
+        let options = try resolve(
+            .external,
+            config: #"{"engines": {"external": {"model": "/m", "beam": 4, "fast": true, "temperature": 0.5}}}"#,
+            cli: ["threads=2", "beam=8", "threads=3", "empty="]
+        )
+        #expect(options.resolved.isEmpty)
+        #expect(options.passthrough == [
+            PassthroughEngineOption(key: "fast", value: "true", source: .config),
+            PassthroughEngineOption(key: "model", value: "/m", source: .config),
+            PassthroughEngineOption(key: "temperature", value: "0.5", source: .config),
+            PassthroughEngineOption(key: "threads", value: "3", source: .cli),
+            PassthroughEngineOption(key: "beam", value: "8", source: .cli),
+            PassthroughEngineOption(key: "empty", value: "", source: .cli),
+        ])
+    }
+
+    @Test func externalRejectsKeysItCannotPass() {
+        #expect(validationMessage { try resolve(.external, cli: ["beam"]) } == "--engine-option beam: expected key=value.")
+        #expect(validationMessage { try resolve(.external, cli: ["=4"]) }?.contains("the key is empty") == true)
+        #expect(validationMessage { try resolve(.external, cli: ["--beam=4"]) }?.contains("without leading dashes") == true)
+        #expect(validationMessage { try resolve(.external, cli: ["be am=4"]) }?.contains("contains a space") == true)
+        #expect(validationMessage { try resolve(.external, cli: ["lang=en"]) }
+            == "--engine-option lang=en: vo sets --lang itself, from the channel and --src.")
+        #expect(configError { try resolve(.external, config: #"{"engines": {"external": {"channel": "mic"}}}"#) }
+            == "Config file \(configPath): engine external: vo sets --channel itself, from the channel and --src.")
+    }
+
+    @Test func externalConfigValuesMustBeScalars() {
+        #expect(configError { try resolve(.external, config: #"{"engines": {"external": {"beam": [4]}}}"#) }
+            == "Config file \(configPath): engine external: beam takes a string, a number or a boolean, got an array.")
+        #expect(configError { try resolve(.external, config: #"{"engines": {"external": {"beam": null}}}"#) }?
+            .contains("got null") == true)
+        #expect(configError { try resolve(.external, config: #"{"engines": {"external": 4}}"#) }
+            == "Config file \(configPath): engine external must be an object of options, got 4.")
     }
 
     // MARK: Engines

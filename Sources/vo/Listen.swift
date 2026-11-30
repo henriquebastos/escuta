@@ -5,7 +5,7 @@ import Foundation
 /// When `input` is set, transcribe that file instead. Mic and speaker capture are
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
 func runListen(
-    engine engineKind: EngineKind,
+    engine selection: EngineSelection,
     engineOptionAssignments: [String],
     src: String?,
     dst: String?,
@@ -57,6 +57,7 @@ func runListen(
         }
     }
 
+    let engineKind = selection.kind
     let engineOptions = try resolveEngineOptions(
         engine: engineKind,
         configFile: EngineConfigFile.load(path: EngineConfigFile.userPath),
@@ -147,11 +148,17 @@ func runListen(
     // SpeechTranscriber locale checks and the speech asset download live in
     // AppleEngine.prepare(), so they run for apple only.
     let engine: any TranscriptionEngine
-    switch engineKind {
+    switch selection {
     case .apple:
         engine = AppleEngine(sourceLocales: sourceLocales)
     case .parakeet:
         engine = ParakeetEngine(hint: languages.hint, options: engineOptions)
+    case .external(let command):
+        engine = ExternalEngine(
+            command: command,
+            language: languages.hint?.identifier(.bcp47) ?? undeterminedLanguage,
+            options: engineOptions.passthrough
+        )
     }
 
     let renderer = StreamRenderer(
@@ -445,7 +452,7 @@ let undeterminedLanguage = "und"
 /// Apply the engine's `--src` / `--dst` rules. `src` is nil when `--src` was not given,
 /// in which case `apple` falls back to `systemDefaultSource`. Locales are not checked
 /// against any engine's supported list here. `AppleEngine.prepare()` does that for
-/// `apple`, and `parakeet` takes `--src` only as a hint and a label.
+/// `apple`, and `parakeet` and `external` take `--src` only as a hint and a label.
 func resolveSourceLanguages(
     engine: EngineKind,
     src: String?,
@@ -458,19 +465,19 @@ func resolveSourceLanguages(
     case .apple:
         sourceLocales = try parseLocaleList(src ?? systemDefaultSource, flag: "--src")
         hint = nil
-    case .parakeet:
+    case .parakeet, .external:
         if let src {
             let parsed = try parseLocaleList(src, flag: "--src")
             guard parsed.count == 1 else {
-                throw ValidationError("--engine parakeet takes one --src locale (got \(parsed.count)). It does not require a language, so --src is only a hint and the src.lang label.")
+                throw ValidationError("--engine \(engine.rawValue) takes one --src locale (got \(parsed.count)). It does not require a language, so --src is only a hint and the src.lang label.")
             }
             sourceLocales = parsed
             hint = parsed[0]
         } else {
-            // Translating needs a known source language for the pair, and parakeet
-            // only learns one from --src.
+            // Translating needs a known source language for the pair, and these
+            // engines only learn one from --src.
             if dst != nil {
-                throw ValidationError("--dst with --engine parakeet needs an explicit --src, the language to translate from.")
+                throw ValidationError("--dst with --engine \(engine.rawValue) needs an explicit --src, the language to translate from.")
             }
             sourceLocales = [Locale(identifier: undeterminedLanguage)]
             hint = nil

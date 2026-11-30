@@ -264,10 +264,13 @@ struct Pipeline {
         await renderer.flush()
     }
 
-    /// Stop every registered audio source. Idempotent. Use this to halt the mic and
-    /// speaker captures before the SIGINT handler blocks on an interactive prompt.
+    /// Stop every registered audio source, then let the engine release what would
+    /// outlive vo (an external engine's child processes). Idempotent. Use this to halt
+    /// the mic and speaker captures before the SIGINT handler blocks on an interactive
+    /// prompt.
     func cancel() async {
         await stops.stopAll()
+        await engine.shutdown()
     }
 
     // MARK: - Per-channel
@@ -1014,9 +1017,29 @@ enum VoError: Error, CustomStringConvertible {
     case foundationModelNotAvailable(reason: String)
     case summarizationFailed(reason: String)
     case invalidConfigFile(path: String, reason: String)
+    case externalEngineNotFound(command: String, searchedPATH: Bool)
+    case externalEngineNotExecutable(path: String)
+    case externalEngineStartFailed(path: String, reason: String)
+    case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
 
     var description: String {
         switch self {
+        case .externalEngineNotFound(let command, let searchedPATH):
+            return searchedPATH
+                ? "External engine \(command) was not found in PATH. Give its path, as external:/path/to/\(command)."
+                : "External engine \(command) does not exist."
+
+        case .externalEngineNotExecutable(let path):
+            return "External engine \(path) is not an executable file (try chmod +x)."
+
+        case .externalEngineStartFailed(let path, let reason):
+            return "Could not start external engine \(path): \(reason)"
+
+        case .externalEngineFailed(let engine, let channel, let reason, let stderrTail):
+            let head = "Engine \(engine) on the \(channel.rawValue) channel \(reason)."
+            guard !stderrTail.isEmpty else { return head + " It wrote nothing to stderr." }
+            return ([head, "Its last stderr lines:"] + stderrTail.map { "  \($0)" }).joined(separator: "\n")
+
         case .noCompatibleAudioFormat:
             return "No audio format compatible with the transcription engine is available on this device."
 

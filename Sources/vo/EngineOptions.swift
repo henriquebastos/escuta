@@ -143,11 +143,23 @@ struct ResolvedEngineOption: Sendable {
     let source: EngineOptionSource
 }
 
+/// One option of an engine with an open schema (`external`), kept as text because
+/// only the engine's own command knows what it means.
+struct PassthroughEngineOption: Sendable, Equatable {
+    let key: String
+    let value: String
+    let source: EngineOptionSource
+}
+
 /// The effective options of one engine for one run, in schema order. An engine reads
 /// them once, when it is constructed.
 struct EngineOptions: Sendable {
     let engine: EngineKind
     let resolved: [ResolvedEngineOption]
+    /// Set only for an engine that passes its options through. Config file keys come
+    /// first in key order, then `--engine-option` keys in the order first given. A key
+    /// set in both appears once, at its CLI position with its CLI value.
+    var passthrough: [PassthroughEngineOption] = []
 
     /// The value of a key the engine's own schema declares. Asking for any other key
     /// is a programming error.
@@ -171,8 +183,13 @@ extension EngineKind {
         switch self {
         case .apple: AppleEngine.optionSchema
         case .parakeet: ParakeetEngine.optionSchema
+        case .external: ExternalEngine.optionSchema
         }
     }
+
+    /// The engine takes any key and leaves checking it to its command, which vo knows
+    /// nothing about. Its schema stays empty.
+    var passesOptionsThrough: Bool { self == .external }
 }
 
 /// Combine the three layers for `engine`. Later layers win: the schema defaults, the
@@ -182,6 +199,13 @@ func resolveEngineOptions(
     configFile: EngineConfigFile,
     assignments: [String]
 ) throws -> EngineOptions {
+    if engine.passesOptionsThrough {
+        return EngineOptions(
+            engine: engine,
+            resolved: [],
+            passthrough: try resolvePassthroughOptions(engine: engine, configFile: configFile, assignments: assignments)
+        )
+    }
     let schema = engine.optionSchema
     var values = schema.map { (value: $0.defaultValue, source: EngineOptionSource.default) }
     for (key, value) in try configFile.values(for: engine) {
@@ -197,6 +221,55 @@ func resolveEngineOptions(
         engine: engine,
         resolved: zip(schema, values).map { ResolvedEngineOption(spec: $0, value: $1.value, source: $1.source) }
     )
+}
+
+/// Config file values, then each `--engine-option key=value`. The last value of a key
+/// wins and takes the position where the CLI first set it.
+private func resolvePassthroughOptions(
+    engine: EngineKind,
+    configFile: EngineConfigFile,
+    assignments: [String]
+) throws -> [PassthroughEngineOption] {
+    var options = try configFile.passthroughValues(for: engine).map {
+        PassthroughEngineOption(key: $0.key, value: $0.value, source: .config)
+    }
+    for assignment in assignments {
+        let flag = "--engine-option \(assignment)"
+        guard let equals = assignment.firstIndex(of: "=") else {
+            throw ValidationError("\(flag): expected key=value.")
+        }
+        let key = assignment[..<equals].trimmingCharacters(in: .whitespaces)
+        if let problem = passthroughKeyProblem(key) {
+            throw ValidationError("\(flag): \(problem)")
+        }
+        let option = PassthroughEngineOption(
+            key: key, value: String(assignment[assignment.index(after: equals)...]), source: .cli)
+        if let index = options.firstIndex(where: { $0.key == key }) {
+            if options[index].source == .cli {
+                options[index] = option
+                continue
+            }
+            options.remove(at: index)
+        }
+        options.append(option)
+    }
+    return options
+}
+
+/// Keys vo sets itself on the command line of an external engine.
+private let reservedPassthroughKeys: Set<String> = ["channel", "lang"]
+
+/// Why `key` cannot become `--key` on an engine's command line, or nil when it can.
+private func passthroughKeyProblem(_ key: String) -> String? {
+    if key.isEmpty { return "the key is empty." }
+    if key.hasPrefix("-") { return "write the key without leading dashes, vo adds \"--\"." }
+    if key.contains(where: { $0.isWhitespace || $0 == "=" }) {
+        return "the key \"\(key)\" contains a space or \"=\"."
+    }
+    if reservedPassthroughKeys.contains(key) {
+        return "vo sets --\(key) itself, from the channel and --src."
+    }
+    return nil
 }
 
 /// One `--engine-option key=value`, checked against the engine's schema. Returns the
@@ -372,6 +445,39 @@ struct EngineConfigFile {
             }
         }
         return values
+    }
+}
+
+extension EngineConfigFile {
+    /// The values the file sets for an engine that passes its options through, as the
+    /// text its command line gets, in key order. Strings stay as written, numbers in
+    /// their shortest form, booleans as true or false.
+    func passthroughValues(for engine: EngineKind) throws -> [(key: String, value: String)] {
+        guard let section = sections[engine] else { return [] }
+        let prefix = "engine \(engine.rawValue)"
+        guard let options = section as? [String: Any] else {
+            throw VoError.invalidConfigFile(
+                path: path, reason: "\(prefix) must be an object of options, got \(JSONScalar(section)).")
+        }
+        return try options.keys.sorted().map { key in
+            if let problem = passthroughKeyProblem(key) {
+                throw VoError.invalidConfigFile(path: path, reason: "\(prefix): \(problem)")
+            }
+            switch JSONScalar(options[key]!) {
+            case .string(let value):
+                return (key, value)
+            case .bool(let value):
+                return (key, String(value))
+            case .number(let value) where value.isFinite:
+                if value.rounded() == value, let integer = Int(exactly: value) {
+                    return (key, String(integer))
+                }
+                return (key, String(value))
+            case let other:
+                throw VoError.invalidConfigFile(
+                    path: path, reason: "\(prefix): \(key) takes a string, a number or a boolean, got \(other).")
+            }
+        }
     }
 }
 
