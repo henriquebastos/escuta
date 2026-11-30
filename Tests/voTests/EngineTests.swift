@@ -99,6 +99,60 @@ private struct FakeEngine: TranscriptionEngine {
 
 private struct FakeEngineFailure: Error, Equatable {}
 
+/// The parakeet session loop (`runUtteranceSession`) with a scripted detector and
+/// recognizer in place of Silero and Parakeet. The detector reports `boundaries` by
+/// frame index and the recognizer answers utterances in order from `answers`.
+private struct ScriptedUtteranceEngine: TranscriptionEngine {
+    let name = "parakeet"
+    var boundaries: [Int: SpeechBoundary]
+    var answers: [RecognizedUtterance]
+    let recognized = RecognizedUtterances()
+
+    func prepare() async throws {}
+
+    func inputFormat() async throws -> AVAudioFormat {
+        try await ParakeetEngine(hint: nil).inputFormat()
+    }
+
+    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
+        let boundaries = boundaries
+        let answers = answers
+        let recognized = recognized
+        return AsyncThrowingStream { events in
+            let session = Task {
+                var frame = 0
+                do {
+                    try await runUtteranceSession(
+                        input: input,
+                        events: events,
+                        detect: { _ in
+                            defer { frame += 1 }
+                            return boundaries[frame]
+                        },
+                        recognize: { utterance in
+                            let index = await recognized.append(utterance)
+                            return answers[index]
+                        }
+                    )
+                    events.finish()
+                } catch {
+                    events.finish(throwing: error)
+                }
+            }
+            events.onTermination = { _ in session.cancel() }
+        }
+    }
+}
+
+/// Every utterance the scripted recognizer was asked to transcribe, in order.
+private actor RecognizedUtterances {
+    private(set) var all: [Utterance] = []
+    func append(_ utterance: Utterance) -> Int {
+        all.append(utterance)
+        return all.count - 1
+    }
+}
+
 private func segment(
     _ text: String,
     start: Double?,
@@ -141,7 +195,7 @@ private func makeWAV(seconds: Double) throws -> URL {
 /// Run `Pipeline` in file mode over a generated WAV with `engine`, rendering JSONL into
 /// a pipe, and return the parsed lines plus the error `run()` threw, if any.
 private func runFileMode(
-    engine: FakeEngine,
+    engine: some TranscriptionEngine,
     seconds: Double = 2.0,
     translateTo target: String? = nil,
     onTranslationLanesStarted: (@Sendable () -> Void)? = nil
@@ -433,5 +487,52 @@ struct EngineTests {
         #expect(audio(lines[1]) == nil)
         #expect((lines[0]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:00.000") == true)
         #expect((lines[1]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:00.500") == true)
+    }
+
+    /// The parakeet session maps each recognized utterance onto the file timeline:
+    /// token timings narrow it to the speech inside, an utterance without timings keeps
+    /// the VAD bounds and no confidence, an empty transcript burns no seq, speech open at
+    /// the end of the file is still transcribed, and `lang` falls back to the label.
+    @Test func parakeetSessionMapsUtterancesToSegments() async throws {
+        let engine = ScriptedUtteranceEngine(
+            boundaries: [
+                1: .start(sample: 4096 - 1600),
+                3: .end(sample: 3 * 4096 + 1600),
+                4: .start(sample: 4 * 4096),
+                5: .end(sample: 5 * 4096 + 1600),
+                6: .start(sample: 6 * 4096),
+            ],
+            answers: [
+                RecognizedUtterance(text: " first ", tokens: [
+                    RecognizedToken(start: 0.25, end: 0.5, confidence: 0.9),
+                    RecognizedToken(start: 0.5, end: 0.625, confidence: 0.7),
+                ]),
+                RecognizedUtterance(text: "", tokens: []),
+                RecognizedUtterance(text: "tail", tokens: []),
+            ]
+        )
+        let (lines, error) = try await runFileMode(engine: engine, seconds: 2.0)
+        #expect(error == nil)
+        try #require(lines.count == 2)
+
+        let utterances = await engine.recognized.all
+        #expect(utterances.map(\.cut) == [.silence, .silence, .endOfInput])
+        #expect(utterances.last?.endSample == 32000)
+
+        #expect(lines.map { $0["seq"] as? Int } == [0, 1])
+        #expect(lines.map { src($0)?["text"] as? String } == ["first", "tail"])
+        #expect(lines.map { src($0)?["lang"] as? String } == ["en-US", "en-US"])
+        #expect(lines.map { $0["engine"] as? String } == ["parakeet", "parakeet"])
+
+        let firstStart = Double(4096 - 1600) / 16000
+        #expect(abs((audio(lines[0])?["start"] as? Double ?? 0) - (firstStart + 0.25)) < 0.001)
+        #expect(abs((audio(lines[0])?["end"] as? Double ?? 0) - (firstStart + 0.625)) < 0.001)
+        let confidence = src(lines[0])?["confidence"] as? [String: Any]
+        #expect(confidence?["mean"] as? Double == 0.8)
+        #expect(confidence?["min"] as? Double == 0.7)
+
+        #expect(abs((audio(lines[1])?["start"] as? Double ?? 0) - Double(6 * 4096) / 16000) < 0.001)
+        #expect(abs((audio(lines[1])?["end"] as? Double ?? 0) - 2.0) < 0.001)
+        #expect(src(lines[1])?["confidence"] == nil)
     }
 }

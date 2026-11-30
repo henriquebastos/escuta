@@ -19,10 +19,6 @@ func runListen(
     summaryOut: String? = nil,
     summaryPrompt: String? = nil
 ) async throws {
-    guard engineKind == .apple else {
-        throw ValidationError("--engine \(engineKind.rawValue) is not available in this build.")
-    }
-
     let inputURL: URL?
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
@@ -141,7 +137,15 @@ func runListen(
         targetLanguage: targetLanguageName
     ) : nil
 
-    let engine = AppleEngine(sourceLocales: sourceLocales)
+    // SpeechTranscriber locale checks and the speech asset download live in
+    // AppleEngine.prepare(), so they run for apple only.
+    let engine: any TranscriptionEngine
+    switch engineKind {
+    case .apple:
+        engine = AppleEngine(sourceLocales: sourceLocales)
+    case .parakeet:
+        engine = ParakeetEngine(hint: languages.hint)
+    }
 
     let renderer = StreamRenderer(
         mode: mode,
@@ -422,13 +426,13 @@ struct SourceLanguages {
     /// one transcriber per entry and requires each to be a SpeechTranscriber locale.
     let sourceLocales: [Locale]
     let targetLocales: [Locale]?
-    /// Language suggested to an engine that detects the language itself. Nil for
+    /// Language suggested to an engine that does not require one. Nil for
     /// `apple`, which takes `sourceLocales` as requirements instead.
     let hint: Locale?
 }
 
-/// BCP-47 "undetermined", the `src.lang` label of an engine that detects the language
-/// itself when the user named none.
+/// BCP-47 "undetermined", the `src.lang` label of an engine that does not require a
+/// language when the user named none.
 let undeterminedLanguage = "und"
 
 /// Apply the engine's `--src` / `--dst` rules. `src` is nil when `--src` was not given,
@@ -451,7 +455,7 @@ func resolveSourceLanguages(
         if let src {
             let parsed = try parseLocaleList(src, flag: "--src")
             guard parsed.count == 1 else {
-                throw ValidationError("--engine parakeet takes one --src locale (got \(parsed.count)). It detects the language per utterance, so --src is only a hint.")
+                throw ValidationError("--engine parakeet takes one --src locale (got \(parsed.count)). It does not require a language, so --src is only a hint and the src.lang label.")
             }
             sourceLocales = parsed
             hint = parsed[0]

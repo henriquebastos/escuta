@@ -201,7 +201,9 @@ struct Pipeline {
         // double download and lets the engine emit a single progress line per locale.
         // The translation model cannot be fetched headlessly, so we fail fast with
         // install instructions rather than letting every chunk surface a failure.
+        let prepareStarted = ContinuousClock.now
         try await engine.prepare()
+        emitTrace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
         // Listen.parseLocaleList already rejects duplicate --src entries at the
         // CLI boundary, but pin the invariant here so a future caller (a test,
         // an embedding) gets a clear crash instead of subtle misrouting:
@@ -390,6 +392,7 @@ struct Pipeline {
             }
         }
 
+        let sessionStarted = ContinuousClock.now
         for try await event in events {
             // Translation warm-up waits for the engine's own warm-up, so the two do not
             // compete at startup. An engine that never says `.ready` still gets its
@@ -397,6 +400,7 @@ struct Pipeline {
             lanes.start()
             switch event {
             case .ready:
+                emitTrace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
                 continue
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))
@@ -830,6 +834,14 @@ func singleLine(_ text: String) -> String {
 /// JSONL stream a downstream reader may be consuming.
 func emitProgress(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+/// `VO_TRACE=1` writes startup and per-utterance timing to stderr. File mode runs
+/// faster than real time, so these lines are how its latency is broken down.
+let traceEnabled = ProcessInfo.processInfo.environment["VO_TRACE"] == "1"
+
+func emitTrace(_ line: String) {
+    if traceEnabled { emitProgress(line) }
 }
 
 /// Two locales share the same underlying language. Used to detect the passthrough

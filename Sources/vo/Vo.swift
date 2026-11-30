@@ -11,7 +11,7 @@ struct Vo: AsyncParsableCommand {
 
     // MARK: - Capture options
 
-    @Option(name: .long, help: "Transcription engine. apple uses the on-device SpeechTranscriber. parakeet is not available in this build yet.")
+    @Option(name: .long, help: "Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use.")
     var engine: EngineKind = .apple
 
     @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it.")

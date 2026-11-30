@@ -1,0 +1,148 @@
+@preconcurrency import AVFoundation
+import Foundation
+import Testing
+@testable import vo
+
+private func utterance(startSample: Int, endSample: Int, cut: Utterance.Cut = .silence) -> Utterance {
+    Utterance(
+        samples: [Float](repeating: 0, count: endSample - startSample),
+        startSample: startSample,
+        endSample: endSample,
+        decidedAtSample: endSample + 8000,
+        cut: cut,
+        sampleRate: 16000
+    )
+}
+
+/// Engine-format buffer of `frames` samples of silence.
+private func chunk(frames: Int) throws -> PCMChunk {
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = AVAudioFrameCount(frames)
+    memset(buffer.floatChannelData![0], 0, frames * MemoryLayout<Float>.size)
+    return PCMChunk(buffer: buffer)
+}
+
+/// The event kinds a session yielded, in order.
+private enum Kind: Equatable {
+    case ready
+    case volatile
+    case finalized(String)
+}
+
+@Suite("Parakeet engine without the model")
+struct ParakeetEngineTests {
+    /// Parakeet takes 16 kHz mono Float32, the format Silero and Parakeet expect, so
+    /// the pipeline's resampler does the conversion.
+    @Test func inputFormatIs16kMonoFloat() async throws {
+        let format = try await ParakeetEngine(hint: nil).inputFormat()
+        #expect(format.sampleRate == 16000)
+        #expect(format.channelCount == 1)
+        #expect(format.commonFormat == .pcmFormatFloat32)
+        #expect(ParakeetEngine(hint: nil).name == "parakeet")
+    }
+
+    /// Token timings narrow the segment to the speech inside the utterance, offset to
+    /// the input timeline. The text is trimmed and the language is left to the pipeline.
+    @Test func tokenTimingsSetTheSegmentSpan() throws {
+        let u = utterance(startSample: 16000, endSample: 48000)
+        let segment = try #require(transcriptSegment(for: u, recognized: RecognizedUtterance(
+            text: "  hello world ",
+            tokens: [
+                RecognizedToken(start: 0.32, end: 0.4, confidence: 0.95),
+                RecognizedToken(start: 0.4, end: 1.6, confidence: 0.6),
+            ]
+        )))
+        #expect(segment.text == "hello world")
+        #expect(abs((segment.start ?? 0) - 1.32) < 1e-9)
+        #expect(abs((segment.end ?? 0) - 2.6) < 1e-9)
+        #expect(segment.lang == nil)
+        #expect(segment.confidence?.mean == 0.775)
+        #expect(segment.confidence?.min == 0.6)
+    }
+
+    /// Without token timings the utterance bounds stand in and no confidence is made up.
+    @Test func utteranceBoundsWithoutTokens() throws {
+        let u = utterance(startSample: 8000, endSample: 24000)
+        let segment = try #require(transcriptSegment(for: u, recognized: RecognizedUtterance(text: "hi", tokens: [])))
+        #expect(segment.start == 0.5)
+        #expect(segment.end == 1.5)
+        #expect(segment.confidence == nil)
+    }
+
+    /// A token past the end of the utterance (the recognizer pads short audio) is
+    /// clamped to the utterance end.
+    @Test func tokenTimingsAreClampedToTheUtterance() throws {
+        let u = utterance(startSample: 16000, endSample: 20000)
+        let segment = try #require(transcriptSegment(for: u, recognized: RecognizedUtterance(
+            text: "ok",
+            tokens: [RecognizedToken(start: 0.1, end: 0.4, confidence: 0.9)]
+        )))
+        #expect(abs((segment.start ?? 0) - 1.1) < 1e-9)
+        #expect(segment.end == 1.25)
+    }
+
+    /// Whitespace-only text yields no segment.
+    @Test func emptyTextYieldsNoSegment() {
+        let u = utterance(startSample: 0, endSample: 16000)
+        #expect(transcriptSegment(for: u, recognized: RecognizedUtterance(text: " \n", tokens: [])) == nil)
+    }
+
+    @Test func tokenConfidenceRoundsMeanAndMin() {
+        let c = tokenConfidence([0.12345, 0.98765, 0.5])
+        #expect(c?.mean == 0.537)
+        #expect(c?.min == 0.123)
+        #expect(tokenConfidence([]) == nil)
+    }
+
+    /// The session says `.ready` before any segment, never yields volatile text, and
+    /// at end of input flushes open speech before it finishes.
+    @Test func sessionEventOrder() async throws {
+        let input = PCMInput(capacity: nil)
+        for _ in 0..<3 { await input.send(try chunk(frames: 3000)) }
+        await input.finish()
+
+        let (events, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
+        var frame = 0
+        var traces: [UtteranceTrace] = []
+        try await runUtteranceSession(
+            input: input,
+            events: continuation,
+            detect: { _ in
+                defer { frame += 1 }
+                return frame == 0 ? .start(sample: 0) : nil
+            },
+            recognize: { _ in RecognizedUtterance(text: "only", tokens: []) },
+            trace: { traces.append($0) }
+        )
+        continuation.finish()
+
+        var kinds: [Kind] = []
+        for try await event in events {
+            switch event {
+            case .ready: kinds.append(.ready)
+            case .volatile: kinds.append(.volatile)
+            case .finalized(let segment): kinds.append(.finalized(segment.text))
+            }
+        }
+        #expect(kinds == [.ready, .finalized("only")])
+        #expect(traces.count == 1)
+        #expect(traces.first?.utterance.cut == .endOfInput)
+        #expect(traces.first?.speechEnd == 9000.0 / 16000)
+        #expect(traces.first?.silenceWait == 0)
+    }
+
+    /// Trace timing: the silence wait runs from the end of speech to the cut, and the
+    /// live estimate adds the recognition time.
+    @Test func traceSplitsLatency() {
+        let trace = UtteranceTrace(
+            utterance: utterance(startSample: 0, endSample: 16000),
+            speechEnd: 0.9,
+            recognizeSeconds: 0.05,
+            text: "x"
+        )
+        #expect(abs(trace.silenceWait - 0.6) < 1e-9)
+        #expect(abs(trace.estimatedLiveLatency - 0.65) < 1e-9)
+        #expect(trace.line(engine: "parakeet", channel: .mic).hasPrefix("vo trace: engine=parakeet channel=mic cut=silence"))
+    }
+}
