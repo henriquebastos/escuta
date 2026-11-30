@@ -145,4 +145,13 @@ struct ParakeetEngineTests {
         #expect(abs(trace.estimatedLiveLatency - 0.65) < 1e-9)
         #expect(trace.line(engine: "parakeet", channel: .mic).hasPrefix("vo trace: engine=parakeet channel=mic cut=silence"))
     }
+
+    /// FluidAudio counts silence from the end of the first silent frame, so the engine
+    /// passes one frame less to get the silence it asks for, and never a negative value.
+    @Test func minSilenceIsCompensatedByOneFrame() {
+        #expect(sileroFrameSeconds == 0.256)
+        #expect(abs(fluidAudioMinSilence(forSilence: 0.5, frameSeconds: sileroFrameSeconds) - 0.244) < 1e-12)
+        #expect(fluidAudioMinSilence(forSilence: 0.1, frameSeconds: sileroFrameSeconds) == 0)
+        #expect(fluidAudioMinSilence(forSilence: 0.256, frameSeconds: sileroFrameSeconds) == 0)
+    }
 }

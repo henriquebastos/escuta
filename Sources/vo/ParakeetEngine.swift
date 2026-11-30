@@ -15,8 +15,8 @@ struct ParakeetEngine: TranscriptionEngine {
     /// From `--src`. Passed to the decoder as a script filter when FluidAudio has one
     /// for its language.
     let hint: Locale?
-    /// Silence after speech before VAD closes an utterance. The brief asks for under
-    /// 1 s from end of speech to the finalized line, which leaves no room for
+    /// Actual silence after speech before VAD closes an utterance. The brief asks for
+    /// under 1 s from end of speech to the finalized line, which leaves no room for
     /// FluidAudio's 0.75 s default.
     var minSilenceSeconds = 0.5
     private let models = ParakeetModels()
@@ -148,7 +148,8 @@ private final class SileroSpeechDetector {
 
     init(vad: VadManager, minSilenceSeconds: Double) {
         self.vad = vad
-        config = VadSegmentationConfig(minSilenceDuration: minSilenceSeconds)
+        config = VadSegmentationConfig(
+            minSilenceDuration: fluidAudioMinSilence(forSilence: minSilenceSeconds, frameSeconds: sileroFrameSeconds))
     }
 
     func detect(_ frame: [Float]) async throws -> SpeechBoundary? {
@@ -160,6 +161,17 @@ private final class SileroSpeechDetector {
         case .speechEnd: return .end(sample: event.sampleIndex)
         }
     }
+}
+
+/// Length of one Silero VAD frame.
+let sileroFrameSeconds = Double(VadManager.chunkSize) / Double(VadManager.sampleRate)
+
+/// The `minSilenceDuration` that makes FluidAudio end speech after `seconds` of actual
+/// silence. Its streaming state machine starts the silence clock at the end of the first
+/// silent frame, not its start (VadManager+Streaming.swift:62-72 in 0.18.5), so passing
+/// `seconds` unchanged waits one frame longer than asked.
+func fluidAudioMinSilence(forSilence seconds: Double, frameSeconds: Double) -> Double {
+    max(0, seconds - frameSeconds)
 }
 
 /// Parakeet transcription for one channel. Each channel has its own manager over the
