@@ -691,10 +691,15 @@ struct Pipeline {
         }
 
         await stopper()
+        // An engine may finish its stream before draining the input. Stopping the file
+        // source does not wake a resampler parked in `send` on the full input, so close
+        // the input too or `resampler.value` below never returns. A no-op when the
+        // input already ended.
+        await input.finish()
         await lanes.finish()
-        // The engine finished because the input ended. If the input ended on a read
-        // failure, that failure is still pending on the resampler's value; rethrow it
-        // here so a corrupt / truncated file does not surface as a clean exit.
+        // The engine usually finished because the input ended. If the input ended on a
+        // read failure, that failure is still pending on the resampler's value; rethrow
+        // it here so a corrupt / truncated file does not surface as a clean exit.
         try await resampler.value
     }
 

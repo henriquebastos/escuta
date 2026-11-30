@@ -22,6 +22,9 @@ private struct FakeEngine: TranscriptionEngine {
     var steps: [Step] = []
     var atEnd: [EngineEvent] = []
     var failure: (any Error & Sendable)? = nil
+    /// Stop reading the input once this much has been consumed and finish the stream,
+    /// as an engine whose session ends early would. Nil reads until the input ends.
+    var stopsReadingAfterSeconds: Double? = nil
     let consumed = ConsumedAudio()
 
     func prepare() async throws {}
@@ -42,6 +45,7 @@ private struct FakeEngine: TranscriptionEngine {
                         for event in step.events { events.yield(event) }
                         pending.removeFirst()
                     }
+                    if let limit = stopsReadingAfterSeconds, seconds >= limit { break }
                 }
                 await consumed.record(seconds)
                 for event in atEnd { events.yield(event) }
@@ -147,6 +151,41 @@ private func runFileMode(
             (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
         }
     return (lines, thrown)
+}
+
+/// What a file-mode run produced, in a Sendable form that can leave a Task.
+private struct FileModeOutcome: Sendable {
+    let texts: [String?]
+    let error: (any Error)?
+}
+
+/// Run `operation`, returning nil when it has not finished within `seconds`, so a
+/// regression that hangs fails its test instead of stalling the suite. A hung
+/// operation is left running.
+private func withDeadline<T: Sendable>(
+    seconds: Double,
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T? {
+    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
+    let work = Task {
+        do {
+            sink.yield(.success(try await operation()))
+        } catch {
+            sink.yield(.failure(error))
+        }
+    }
+    let timer = Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        sink.yield(nil)
+    }
+    var iterator = results.makeAsyncIterator()
+    let first = await iterator.next() ?? nil
+    timer.cancel()
+    guard let first else {
+        work.cancel()
+        return nil
+    }
+    return try first.get()
 }
 
 private func src(_ obj: [String: Any]) -> [String: Any]? { obj["src"] as? [String: Any] }
@@ -270,5 +309,23 @@ struct EngineTests {
         let (lines, error) = try await runFileMode(engine: engine)
         #expect(error as? FakeEngineFailure == FakeEngineFailure())
         #expect(lines.map { src($0)?["text"] as? String } == ["before failure"])
+    }
+
+    /// An engine that finishes its stream long before the file is drained still lets
+    /// `run()` return. The resampler is then parked in `send` on the full input, and
+    /// only closing the input wakes it.
+    @Test func engineEndingBeforeInputDrainsLetsRunReturn() async throws {
+        let engine = FakeEngine(
+            steps: [.init(afterSeconds: 0.25, events: [segment("early", start: 0.0, end: 0.25)])],
+            stopsReadingAfterSeconds: 0.5
+        )
+        let outcome = try await withDeadline(seconds: 10) {
+            let (lines, error) = try await runFileMode(engine: engine, seconds: 10.0)
+            return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
+        }
+        let finished = try #require(outcome, "run() did not return after the engine finished early")
+        #expect(finished.error == nil)
+        #expect(finished.texts == ["early"])
+        #expect(await engine.consumed.seconds < 1.0)
     }
 }
