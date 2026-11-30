@@ -1,0 +1,132 @@
+import Foundation
+@preconcurrency import AVFoundation
+
+/// One finalized utterance from a transcription engine.
+struct TranscriptSegment: Sendable {
+    let text: String
+    /// Start offset in seconds on the engine input timeline. The pipeline pads that
+    /// timeline so its origin is the session start (live) or the file start (file mode),
+    /// which makes this the JSONL `audio.start` directly. Nil when the engine has no
+    /// usable time for the segment, in which case `audio` is omitted.
+    let start: Double?
+    /// End offset in seconds on the same timeline as `start`.
+    let end: Double?
+    /// BCP-47 language of the segment. Nil means the configured source language.
+    let lang: String?
+    let confidence: ChunkConfidence?
+}
+
+enum EngineEvent: Sendable {
+    /// In-progress text for the channel's live region. Never reaches JSONL.
+    case volatile(text: String)
+    case finalized(TranscriptSegment)
+}
+
+/// A speech-to-text backend behind the capture pipeline.
+///
+/// The pipeline calls `prepare()` once per run, then per channel asks for
+/// `inputFormat()`, starts capture, and only then calls `transcribe`, so audio captured
+/// while the engine warms up queues in `input` instead of being lost. An engine therefore
+/// does its slow per-session warm-up inside `transcribe`, not before it.
+///
+/// `transcribe` runs one session per channel. It consumes `input` and, once `input`
+/// ends, finalizes any trailing speech and finishes the returned stream. File mode
+/// always ends its input at EOF. Live input may never end: the pipeline, not the
+/// engine, owns live shutdown (the SIGINT handler exits the process), so an engine must
+/// not rely on end-of-input arriving and must stop when the returned stream is
+/// terminated by its consumer.
+protocol TranscriptionEngine: Sendable {
+    /// Make models available (download, availability checks). Called once per run,
+    /// before any capture starts.
+    func prepare() async throws
+    /// The PCM format the pipeline resamples captured audio to before feeding it.
+    func inputFormat() async throws -> AVAudioFormat
+    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
+}
+
+/// Per-channel PCM feed from the pipeline's resampler to an engine.
+typealias PCMInput = AudioInputBuffer<AVAudioPCMBuffer>
+
+/// Async FIFO between an audio producer and its consumer. With a capacity, `send`
+/// suspends while the buffer is full, so a producer with no wall-clock pacing (file
+/// mode) cannot race ahead of the consumer and memory stays bounded however long the
+/// file is. Without a capacity it never suspends, which suits live capture: device
+/// callbacks already pace it, and blocking the resampler there would delay a
+/// device-follow rebind behind a slow consumer.
+///
+/// Items already queued are still delivered after `finish()`, so a consumer drains
+/// everything the producer sent before it sees the end.
+actor AudioInputBuffer<Element: Sendable> {
+    /// nil = unbounded. Exposed so a consumer that fans out to further buffers can
+    /// give them the same bound and keep backpressure (or its absence) end to end.
+    nonisolated let capacity: Int?
+    private var items: [Element] = []
+    private var takeWaiters: [CheckedContinuation<Element?, Never>] = []
+    private var sendWaiters: [(Element, CheckedContinuation<Void, Never>)] = []
+    private var finished = false
+
+    init(capacity: Int?) {
+        if let capacity { precondition(capacity > 0) }
+        self.capacity = capacity
+    }
+
+    /// Append an item; suspends until there is room (or finish() is called).
+    func send(_ item: Element) async {
+        if finished { return }
+        if let waiter = takeWaiters.first {
+            takeWaiters.removeFirst()
+            waiter.resume(returning: item)
+            return
+        }
+        guard let capacity, items.count >= capacity else {
+            items.append(item)
+            return
+        }
+        await withCheckedContinuation { cont in
+            sendWaiters.append((item, cont))
+        }
+    }
+
+    /// Pop the next item; suspends until one is available, or returns nil after finish().
+    func next() async -> Element? {
+        if let item = items.first {
+            items.removeFirst()
+            // Free one capacity slot for the oldest waiting sender.
+            if !sendWaiters.isEmpty {
+                let (queued, cont) = sendWaiters.removeFirst()
+                items.append(queued)
+                cont.resume()
+            }
+            return item
+        }
+        if finished { return nil }
+        return await withCheckedContinuation { cont in
+            takeWaiters.append(cont)
+        }
+    }
+
+    /// Mark the buffer closed. Pending takers wake with nil; pending senders wake
+    /// without their items being delivered (the consumer is gone, so the items
+    /// would be lost regardless). Idempotent.
+    func finish() {
+        if finished { return }
+        finished = true
+        for waiter in takeWaiters { waiter.resume(returning: nil) }
+        takeWaiters.removeAll()
+        for (_, cont) in sendWaiters { cont.resume() }
+        sendWaiters.removeAll()
+    }
+}
+
+extension AudioInputBuffer: AsyncSequence {
+    nonisolated func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(buffer: self)
+    }
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        let buffer: AudioInputBuffer<Element>
+        func next() async -> Element? {
+            await buffer.next()
+        }
+    }
+}

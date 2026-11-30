@@ -91,92 +91,6 @@ actor StopRegistry {
     }
 }
 
-/// Bounded async buffer between the file-mode resampler and SpeechAnalyzer's input
-/// sequence. `send` suspends when the buffer is full so file reads cannot race ahead
-/// of the analyzer's drain rate. Used only in file mode; live capture stays on
-/// AsyncStream because its yield rate is already paced by wall-clock device callbacks
-/// (~50 buffers/sec mic, similar speaker), so unboundedness there is bounded in
-/// practice. A file feeder has no such pacing and would otherwise let memory grow
-/// proportionally to (read-speed − analyze-speed) × duration on long files, violating
-/// the "memory stays bounded across long sessions" invariant CLAUDE.md asserts.
-///
-/// Conforms to AsyncSequence so it can be passed straight to
-/// `SpeechAnalyzer.start(inputSequence:)`.
-actor BoundedAnalyzerInputBuffer {
-    private let capacity: Int
-    private var items: [AnalyzerInput] = []
-    private var takeWaiters: [CheckedContinuation<AnalyzerInput?, Never>] = []
-    private var sendWaiters: [(AnalyzerInput, CheckedContinuation<Void, Never>)] = []
-    private var finished = false
-
-    init(capacity: Int) {
-        precondition(capacity > 0)
-        self.capacity = capacity
-    }
-
-    /// Append an item; suspends until there is room (or finish() is called).
-    func send(_ item: AnalyzerInput) async {
-        if finished { return }
-        if let waiter = takeWaiters.first {
-            takeWaiters.removeFirst()
-            waiter.resume(returning: item)
-            return
-        }
-        if items.count < capacity {
-            items.append(item)
-            return
-        }
-        await withCheckedContinuation { cont in
-            sendWaiters.append((item, cont))
-        }
-    }
-
-    /// Pop the next item; suspends until one is available, or returns nil after finish().
-    func next() async -> AnalyzerInput? {
-        if let item = items.first {
-            items.removeFirst()
-            // Free one capacity slot for the oldest waiting sender.
-            if !sendWaiters.isEmpty {
-                let (queued, cont) = sendWaiters.removeFirst()
-                items.append(queued)
-                cont.resume()
-            }
-            return item
-        }
-        if finished { return nil }
-        return await withCheckedContinuation { cont in
-            takeWaiters.append(cont)
-        }
-    }
-
-    /// Mark the buffer closed. Pending takers wake with nil; pending senders wake
-    /// without their items being delivered (the consumer is gone, so the items
-    /// would be lost regardless). Idempotent.
-    func finish() {
-        if finished { return }
-        finished = true
-        for waiter in takeWaiters { waiter.resume(returning: nil) }
-        takeWaiters.removeAll()
-        for (_, cont) in sendWaiters { cont.resume() }
-        sendWaiters.removeAll()
-    }
-}
-
-extension BoundedAnalyzerInputBuffer: AsyncSequence {
-    typealias Element = AnalyzerInput
-
-    nonisolated func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(buffer: self)
-    }
-
-    struct AsyncIterator: AsyncIteratorProtocol {
-        let buffer: BoundedAnalyzerInputBuffer
-        func next() async -> AnalyzerInput? {
-            await buffer.next()
-        }
-    }
-}
-
 /// Coordinates a channel's device-follow rebind between the device-change callback
 /// (which fires on the main queue, where DefaultDeviceChangeListener installs it) and
 /// the feeder task that pulls audio buffers.
@@ -1158,7 +1072,7 @@ struct Pipeline {
     ///     position (the first buffer's hostTime is also 0; the resampler injects no
     ///     leading silence)
     ///   - end-to-end backpressure via pull-based `FileSource.nextBuffer()` plus a
-    ///     `BoundedAnalyzerInputBuffer`. A push stream would let memory grow with file
+    ///     bounded `AudioInputBuffer`. A push stream would let memory grow with file
     ///     duration when the disk feeds audio faster than the analyzer drains it.
     ///   - the analyzer's input finishes when the file hits EOF, and the analysis
     ///     session is then finished explicitly with `finalizeAndFinishThroughEndOfInput()`,
@@ -1175,13 +1089,13 @@ struct Pipeline {
         let willTranslate = targetLocales != nil
 
         // One transcriber + analyzer + bounded input buffer per source locale, same
-        // as runChannel but with BoundedAnalyzerInputBuffer instead of AsyncStream so
+        // as runChannel but with a bounded AudioInputBuffer instead of AsyncStream so
         // file reads are paced end-to-end by the slowest analyzer's drain rate.
         struct PerLocaleFile {
             let locale: Locale
             let transcriber: SpeechTranscriber
             let analyzer: SpeechAnalyzer
-            let inputBuffer: BoundedAnalyzerInputBuffer
+            let inputBuffer: AudioInputBuffer<AnalyzerInput>
         }
         var perLocale: [PerLocaleFile] = []
         for src in sourceLocales {
@@ -1191,7 +1105,7 @@ struct Pipeline {
             // without ever holding more than a fraction of a second of PCM in memory:
             // 4096 frames per chunk × 8 ≈ 32 K frames, ~0.67 s at the typical 48 kHz
             // analyzer format and well under 1 MB for any mono / stereo float32 input.
-            perLocale.append(PerLocaleFile(locale: src, transcriber: t, analyzer: a, inputBuffer: BoundedAnalyzerInputBuffer(capacity: 8)))
+            perLocale.append(PerLocaleFile(locale: src, transcriber: t, analyzer: a, inputBuffer: AudioInputBuffer<AnalyzerInput>(capacity: 8)))
         }
 
         guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: perLocale.map { $0.transcriber }) else {
