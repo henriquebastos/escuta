@@ -1,0 +1,66 @@
+{
+ "generator": "ElevenLabs eleven_v3 via Executor, 2026-11-29, mp3 to 16 kHz mono s16le WAV with ffmpeg",
+ "note": "Reference text is the TTS prompt. TTS may not voice every filler exactly, so normalize fillers (uh, hmm, é, tipo, né) before WER.",
+ "clips": [
+  {
+   "id": "en-henrique-standup",
+   "lang": "en-US",
+   "voice": "Henrique IVC @ Yeti (yHlSUZmID47GPuFzQEFk)",
+   "secs": 39.04,
+   "text": "Okay, so... quick update from my side. Yesterday I finished the, uh, the engine abstraction, and the tests are green, all ninety nine of them. Today I want to, you know, look at the latency again, because right now we are at around seven hundred milliseconds, which is fine... but I think we can do better. The other thing is, hmm, the model download. It's about four hundred and seventy megabytes, so the first run takes almost a minute. I'll write that down in the docs. And, uh, that's it from me, I think. Any questions?"
+  },
+  {
+   "id": "pt-richard-reuniao",
+   "lang": "pt-BR",
+   "voice": "Richard Castro (E5C8Vu0jXy5PxnTjSgmn)",
+   "secs": 36.88,
+   "text": "Bom, pessoal... vamos começar. Então, a ideia hoje é revisar o que a gente fez na semana passada, tá? Primeiro, o, é... o relatório financeiro. A receita cresceu doze por cento, o que é ótimo, mas os custos também subiram, né, uns oito por cento mais ou menos. Segundo ponto... a contratação. A gente abriu três vagas, e, tipo, recebeu mais de duzentos currículos. Eu acho que, assim, a gente precisa de um processo melhor pra fazer essa triagem. E por último, a viagem pra São Paulo, que ficou marcada pro dia quinze de março. Alguém tem alguma dúvida?"
+  },
+  {
+   "id": "pt-richard-codeswitch",
+   "lang": "pt-BR",
+   "voice": "Richard Castro (E5C8Vu0jXy5PxnTjSgmn)",
+   "secs": 27.2,
+   "text": "Então, eu abri um pull request ontem à noite com a correção do bug de login. O problema era que o token expirava antes do refresh, sabe? Aí eu mudei o timeout pra trinta segundos e adicionei um retry com backoff exponencial. Os testes de integração passaram no CI, mas o deploy em staging deu um erro de timeout no banco. Eu acho que é o connection pool, que tá configurado com só cinco conexões. Vou fazer o merge depois que alguém revisar o código, beleza?"
+  },
+  {
+   "id": "en-george-pauses",
+   "lang": "en-GB",
+   "voice": "George (JBFqnCBsd6RMkjVDRZzb)",
+   "secs": 33.6,
+   "text": "When I first moved to London, I lived in a tiny flat near the river... and every morning, I would walk along the embankment, past the old bridges, and think about... well, about nothing in particular. It was, I suppose, the happiest year of my life. The rent was four hundred pounds a month, which seems absurd now. I remember the landlady, Mrs. Patel, who made the most wonderful tea, and who told me, quite seriously, that the secret to a good life was patience... and a decent umbrella."
+  },
+  {
+   "id": "pt-richard-rapido",
+   "lang": "pt-BR",
+   "voice": "Richard Castro (E5C8Vu0jXy5PxnTjSgmn)",
+   "secs": 31.36,
+   "style": "fast run-on speech, almost no pauses",
+   "text": "Olha só, o negócio é o seguinte, a gente tem que entregar isso até sexta-feira e ainda falta revisar a parte do banco de dados e a parte da autenticação e eu não sei se vai dar tempo porque o João tá de férias e a Maria tá cuidando do outro projeto então sobrou pra mim e pra você e sinceramente eu acho que a gente devia conversar com o gerente e pedir mais uma semana porque senão vai sair tudo correndo e cheio de bug e aí depois quem vai ter que consertar somos nós mesmos né então bora marcar essa conversa ainda hoje à tarde se der"
+  },
+  {
+   "id": "en-laura-fast",
+   "lang": "en-US",
+   "voice": "Laura (FGY2WhTYpPnrIDTdsKH5)",
+   "secs": 21.2,
+   "style": "fast run-on speech",
+   "text": "Oh my gosh okay so you will not believe what happened at the conference yesterday I walked into the wrong room and it turned out to be the keynote and they thought I was the speaker so they handed me the microphone and I just sort of went with it and talked for like ten minutes about machine learning which I know almost nothing about and people actually clapped at the end can you believe that"
+  },
+  {
+   "id": "en-dialogue",
+   "lang": "en-US",
+   "voice": "Henrique IVC and Sarah (EXAVITQu4vr4xnSDxMaL), 5 turns joined with 0.35 s gaps by sox",
+   "secs": 23.24,
+   "style": "two-speaker turn-taking, simulates the speaker channel",
+   "text": "Hey Sarah, did you get a chance to look at the transcription numbers? I did. The latency looks great, but the Portuguese sentences are getting cut in the middle. Right, that's the forced cut at fourteen seconds. We're working on adaptive endpointing. Makes sense. Mm-hm. And what about the memory usage with two channels? Around a hundred megabytes. So, honestly, not a problem."
+  }
+ ],
+ "variants": {
+  "noisy": "pink noise amplitude 0.03 mixed with ffmpeg amix (normalize=0)",
+  "hfp": "resampled to 8 kHz, band-pass 300 to 3400 Hz, back to 16 kHz, approximating Bluetooth HFP narrowband",
+  "applied_to": [
+   "pt-richard-reuniao",
+   "en-henrique-standup"
+  ]
+ }
+}
