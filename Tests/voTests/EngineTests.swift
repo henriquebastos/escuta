@@ -101,12 +101,13 @@ private struct FakeEngine: TranscriptionEngine {
 private struct FakeEngineFailure: Error, Equatable {}
 
 /// The parakeet session loop (`runUtteranceSession`) with a scripted detector and
-/// recognizer in place of Silero and Parakeet. The detector reports `boundaries` by
-/// frame index and the recognizer answers utterances in order from `answers`.
+/// recognizer in place of Silero and Parakeet. The detector reports `probabilities` by
+/// frame index (0 past the end) and the recognizer answers utterances in order from
+/// `answers`.
 private struct ScriptedUtteranceEngine: TranscriptionEngine {
     static let optionSchema: [EngineOptionSpec] = []
     let name = "parakeet"
-    var boundaries: [Int: SpeechBoundary]
+    var probabilities: [Double]
     var answers: [RecognizedUtterance]
     let recognized = RecognizedUtterances()
 
@@ -117,7 +118,7 @@ private struct ScriptedUtteranceEngine: TranscriptionEngine {
     }
 
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
-        let boundaries = boundaries
+        let probabilities = probabilities
         let answers = answers
         let recognized = recognized
         return AsyncThrowingStream { events in
@@ -129,7 +130,7 @@ private struct ScriptedUtteranceEngine: TranscriptionEngine {
                         events: events,
                         detect: { _ in
                             defer { frame += 1 }
-                            return boundaries[frame]
+                            return frame < probabilities.count ? probabilities[frame] : 0
                         },
                         recognize: { utterance in
                             let index = await recognized.append(utterance)
@@ -496,14 +497,12 @@ struct EngineTests {
     /// the VAD bounds and no confidence, an empty transcript burns no seq, speech open at
     /// the end of the file is still transcribed, and `lang` falls back to the label.
     @Test func parakeetSessionMapsUtterancesToSegments() async throws {
+        // 512-sample frames. Each pause is the default 0.5 s, 16 frames, and the
+        // default 0.5 s pre-roll reaches back to the start of the file or of the pause.
+        let speech = { (frames: Int) in [Double](repeating: 1, count: frames) }
+        let pause = { (frames: Int) in [Double](repeating: 0, count: frames) }
         let engine = ScriptedUtteranceEngine(
-            boundaries: [
-                1: .start(sample: 4096 - 1600),
-                3: .end(sample: 3 * 4096 + 1600),
-                4: .start(sample: 4 * 4096),
-                5: .end(sample: 5 * 4096 + 1600),
-                6: .start(sample: 6 * 4096),
-            ],
+            probabilities: pause(3) + speech(4) + pause(16) + speech(3) + pause(16) + speech(21),
             answers: [
                 RecognizedUtterance(text: " first ", tokens: [
                     RecognizedToken(start: 0.25, end: 0.5, confidence: 0.9),
@@ -526,14 +525,14 @@ struct EngineTests {
         #expect(lines.map { src($0)?["lang"] as? String } == ["en-US", "en-US"])
         #expect(lines.map { $0["engine"] as? String } == ["parakeet", "parakeet"])
 
-        let firstStart = Double(4096 - 1600) / 16000
-        #expect(abs((audio(lines[0])?["start"] as? Double ?? 0) - (firstStart + 0.25)) < 0.001)
-        #expect(abs((audio(lines[0])?["end"] as? Double ?? 0) - (firstStart + 0.625)) < 0.001)
+        #expect(utterances.map(\.startSample) == [0, 23 * 512, 42 * 512])
+        #expect(abs((audio(lines[0])?["start"] as? Double ?? 0) - 0.25) < 0.001)
+        #expect(abs((audio(lines[0])?["end"] as? Double ?? 0) - 0.625) < 0.001)
         let confidence = src(lines[0])?["confidence"] as? [String: Any]
         #expect(confidence?["mean"] as? Double == 0.8)
         #expect(confidence?["min"] as? Double == 0.7)
 
-        #expect(abs((audio(lines[1])?["start"] as? Double ?? 0) - Double(6 * 4096) / 16000) < 0.001)
+        #expect(abs((audio(lines[1])?["start"] as? Double ?? 0) - Double(42 * 512) / 16000) < 0.001)
         #expect(abs((audio(lines[1])?["end"] as? Double ?? 0) - 2.0) < 0.001)
         #expect(src(lines[1])?["confidence"] == nil)
     }

@@ -104,15 +104,11 @@ struct ParakeetEngineTests {
         await input.finish()
 
         let (events, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
-        var frame = 0
         var traces: [UtteranceTrace] = []
         try await runUtteranceSession(
             input: input,
             events: continuation,
-            detect: { _ in
-                defer { frame += 1 }
-                return frame == 0 ? .start(sample: 0) : nil
-            },
+            detect: { _ in 1 },
             recognize: { _ in RecognizedUtterance(text: "only", tokens: []) },
             trace: { traces.append($0) }
         )
@@ -147,12 +143,33 @@ struct ParakeetEngineTests {
         #expect(trace.line(engine: "parakeet", channel: .mic).hasPrefix("vo trace: engine=parakeet channel=mic cut=silence"))
     }
 
-    /// FluidAudio counts silence from the end of the first silent frame, so the engine
-    /// passes one frame less to get the silence it asks for, and never a negative value.
-    @Test func minSilenceIsCompensatedByOneFrame() {
-        #expect(sileroFrameSeconds == 0.256)
-        #expect(abs(fluidAudioMinSilence(forSilence: 0.5, frameSeconds: sileroFrameSeconds) - 0.244) < 1e-12)
-        #expect(fluidAudioMinSilence(forSilence: 0.1, frameSeconds: sileroFrameSeconds) == 0)
-        #expect(fluidAudioMinSilence(forSilence: 0.256, frameSeconds: sileroFrameSeconds) == 0)
+    /// The segmenter frames the input in Silero windows, a pause starts 0.15 below the
+    /// speech threshold as in Silero's own hysteresis, and min-silence can go down to a
+    /// single window.
+    @Test func settingsFollowTheSileroWindow() throws {
+        let settings = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenterSettings
+        #expect(settings.frameSize == 512)
+        #expect(settings.sampleRate == 16000)
+        #expect(sileroWindowSeconds == 0.032)
+        #expect(abs(settings.silenceThreshold - (settings.speechThreshold - 0.15)) < 1e-12)
+
+        let spec = try #require(ParakeetEngine.optionSchema.first { $0.key == "min-silence" })
+        guard case .double(_, let range) = spec.kind else {
+            Issue.record("min-silence is not a number")
+            return
+        }
+        #expect(range.lowerBound == sileroWindowSeconds)
+    }
+
+    /// A threshold near the bottom of its range never puts the pause threshold at or
+    /// below zero, where no frame could start a pause.
+    @Test func silenceThresholdStaysPositive() throws {
+        var options = defaultEngineOptions(.parakeet)
+        options = EngineOptions(engine: .parakeet, resolved: options.resolved.map {
+            $0.spec.key == "vad-threshold" ? ResolvedEngineOption(spec: $0.spec, value: .double(0.1), source: .cli) : $0
+        })
+        let settings = ParakeetEngine(hint: nil, options: options).segmenterSettings
+        #expect(settings.speechThreshold == 0.1)
+        #expect(settings.silenceThreshold == 0.01)
     }
 }

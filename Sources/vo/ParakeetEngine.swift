@@ -1,50 +1,77 @@
 import Foundation
 @preconcurrency import AVFoundation
+@preconcurrency import CoreML
 import FluidAudio
 
 /// Transcription engine over FluidAudio's Parakeet TDT 0.6b v3, cut into utterances by
-/// FluidAudio's Silero VAD.
+/// Silero VAD.
 ///
-/// Parakeet TDT is an offline model, so each channel runs VAD on its input, cuts an
-/// utterance when speech ends (or at `max-utterance`), and transcribes each utterance whole. There
-/// are no volatile results. v3 does not identify the language, so segments carry no
-/// `lang` and the pipeline labels them with the resolved `--src` (or `und`). A `--src`
-/// hint only narrows the decoder to that language's script.
+/// Parakeet TDT is an offline model, so each channel scores its input with Silero VAD
+/// every 32 ms, cuts an utterance at a pause (or near `max-utterance`), and transcribes
+/// each utterance whole. There are no volatile results. v3 does not identify the
+/// language, so segments carry no `lang` and the pipeline labels them with the
+/// resolved `--src` (or `und`). A `--src` hint only narrows the decoder to that
+/// language's script.
 struct ParakeetEngine: TranscriptionEngine {
     enum OptionKey {
         static let minSilence = "min-silence"
+        static let minSilenceFloor = "min-silence-floor"
+        static let silenceDecayStart = "silence-decay-start"
+        static let silenceDecayEnd = "silence-decay-end"
         static let maxUtterance = "max-utterance"
+        static let cutLookback = "cut-lookback"
         static let preRoll = "pre-roll"
         static let vadThreshold = "vad-threshold"
     }
 
+    /// The defaults come from the corpus bench in docs/bench/parakeet-endpointing.md.
     static let optionSchema: [EngineOptionSpec] = [
-        // The brief asks for under 1 s from end of speech to the finalized line, which
-        // leaves no room for FluidAudio's 0.75 s default. The floor is one VAD frame, so
-        // the one-frame compensation in fluidAudioMinSilence never goes below zero.
-        // FluidAudio checks the silence once per frame, so a value takes effect as
-        // ceil(value / 0.256) silent frames (docs/bench/parakeet-vs-apple.md).
+        // The brief asks for under 1 s from end of speech to the finalized line, so the
+        // pause that ends a short utterance stays at half a second.
         EngineOptionSpec(
             key: OptionKey.minSilence,
-            kind: .double(default: 0.5, range: sileroFrameSeconds...5),
-            summary: "Seconds of silence after speech that end an utterance, rounded up to whole 256 ms VAD frames."
+            kind: .double(default: 0.5, range: sileroWindowSeconds...5),
+            summary: "Seconds of pause that end an utterance while its speech is shorter than silence-decay-start."
+        ),
+        // Speakers who run on pause for 150 to 250 ms between sentences, so a long
+        // utterance needs a shorter pause to end before the forced cut.
+        EngineOptionSpec(
+            key: OptionKey.minSilenceFloor,
+            kind: .double(default: 0.15, range: sileroWindowSeconds...5),
+            summary: "Seconds of pause that end an utterance once its speech reaches silence-decay-end."
+        ),
+        EngineOptionSpec(
+            key: OptionKey.silenceDecayStart,
+            kind: .double(default: 3, range: 0...14),
+            summary: "Seconds of speech after which the pause that ends an utterance starts to shrink."
+        ),
+        EngineOptionSpec(
+            key: OptionKey.silenceDecayEnd,
+            kind: .double(default: 10, range: 0...14),
+            summary: "Seconds of speech at which that pause reaches min-silence-floor, shrinking linearly from silence-decay-start."
         ),
         // Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.
         EngineOptionSpec(
             key: OptionKey.maxUtterance,
             kind: .double(default: 14, range: 1...14),
-            summary: "Seconds of unbroken speech before an utterance is cut anyway."
+            summary: "Seconds of speech before an utterance is cut anyway."
+        ),
+        EngineOptionSpec(
+            key: OptionKey.cutLookback,
+            kind: .double(default: 3, range: 0...5),
+            summary: "Seconds before max-utterance searched for the quietest point to put a forced cut. 0 cuts at the limit."
         ),
         EngineOptionSpec(
             key: OptionKey.preRoll,
             kind: .double(default: 0.5, range: 0...2),
             summary: "Seconds of audio kept before the detected start of speech."
         ),
-        // FluidAudio's own default. Silero's end-of-speech threshold sits 0.15 below it.
+        // The 32 ms windows read narrowband (Bluetooth HFP) speech at 0.7 to 0.85, so
+        // FluidAudio's 0.85, tuned for its 256 ms noisy-OR output, misses it.
         EngineOptionSpec(
             key: OptionKey.vadThreshold,
-            kind: .double(default: 0.85, range: 0.1...0.99),
-            summary: "Silero speech probability that starts speech. Lower hears quieter speech."
+            kind: .double(default: 0.6, range: 0.1...0.99),
+            summary: "Silero speech probability that starts speech. A pause starts 0.15 below it. Lower hears quieter speech."
         ),
     ]
 
@@ -52,22 +79,26 @@ struct ParakeetEngine: TranscriptionEngine {
     /// From `--src`. Passed to the decoder as a script filter when FluidAudio has one
     /// for its language.
     let hint: Locale?
-    /// Actual silence after speech before VAD closes an utterance.
-    let minSilenceSeconds: Double
     let segmenterSettings: UtteranceSegmenter.Settings
-    let vadThreshold: Double
-    private let models: ParakeetModels
+    private let models = ParakeetModels()
 
     init(hint: Locale?, options: EngineOptions) {
         precondition(options.engine == .parakeet)
         self.hint = hint
-        minSilenceSeconds = options.double(OptionKey.minSilence)
         var settings = UtteranceSegmenter.Settings()
+        settings.frameSize = SileroWindowModel.windowSize
+        settings.minSilenceSeconds = options.double(OptionKey.minSilence)
+        settings.minSilenceFloorSeconds = options.double(OptionKey.minSilenceFloor)
+        settings.silenceDecayStartSeconds = options.double(OptionKey.silenceDecayStart)
+        settings.silenceDecayEndSeconds = options.double(OptionKey.silenceDecayEnd)
         settings.maxUtteranceSeconds = options.double(OptionKey.maxUtterance)
+        settings.cutLookbackSeconds = options.double(OptionKey.cutLookback)
         settings.preRollSeconds = options.double(OptionKey.preRoll)
+        let threshold = options.double(OptionKey.vadThreshold)
+        settings.speechThreshold = threshold
+        // Silero's own hysteresis offset.
+        settings.silenceThreshold = max(0.01, threshold - 0.15)
         segmenterSettings = settings
-        vadThreshold = options.double(OptionKey.vadThreshold)
-        models = ParakeetModels(vadThreshold: vadThreshold)
     }
 
     /// Download (first run only), load and warm both models, so the first utterance of
@@ -90,7 +121,6 @@ struct ParakeetEngine: TranscriptionEngine {
 
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
         let language = hint.flatMap { $0.language.languageCode }.flatMap { Language(rawValue: $0.identifier) }
-        let minSilenceSeconds = minSilenceSeconds
         let segmenterSettings = segmenterSettings
         let models = models
         let name = name
@@ -98,13 +128,16 @@ struct ParakeetEngine: TranscriptionEngine {
             let session = Task {
                 do {
                     let loaded = try await models.loaded()
-                    let detector = SileroSpeechDetector(vad: loaded.vad, minSilenceSeconds: minSilenceSeconds)
+                    let detector = SileroSpeechDetector(
+                        model: loaded.vad,
+                        trace: vadTraceEnabled ? { emitProgress("vo trace vad: engine=\(name) channel=\(channel.rawValue) \($0)") } : nil
+                    )
                     let recognizer = ParakeetRecognizer(models: loaded.asr, language: language)
                     try await runUtteranceSession(
                         input: input,
                         events: events,
                         settings: segmenterSettings,
-                        detect: { try await detector.detect($0) },
+                        detect: { try await detector.probability($0) },
                         recognize: { try await recognizer.recognize($0) },
                         trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil
                     )
@@ -118,39 +151,34 @@ struct ParakeetEngine: TranscriptionEngine {
     }
 }
 
+/// `VO_TRACE_VAD=1` writes every Silero window's speech probability to stderr, about 31
+/// lines a second per channel, to tune the endpointing options on real audio.
+private let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
+
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
 /// happens once even when callers race.
 private actor ParakeetModels {
     struct Loaded: Sendable {
         let asr: AsrModels
-        let vad: VadManager
+        let vad: SileroWindowModel
     }
 
-    private let vadThreshold: Double
     private var loading: Task<Loaded, Error>?
-
-    init(vadThreshold: Double) {
-        self.vadThreshold = vadThreshold
-    }
 
     func loaded() async throws -> Loaded {
         if let loading { return try await loading.value }
-        let task = Task { [vadThreshold] in try await Self.load(vadThreshold: vadThreshold) }
+        let task = Task { try await Self.load() }
         loading = task
         return try await task.value
     }
 
-    private static func load(vadThreshold: Double) async throws -> Loaded {
+    private static func load() async throws -> Loaded {
         // FluidAudio's debug builds mirror every log line, transcript text included, to
         // stderr. Warnings and errors are enough next to vo's own notices.
         AppLogger.minimumLevel = .warning
         let notice = DownloadNotice()
         let asr = try await AsrModels.downloadAndLoad(version: .v3, progressHandler: notice.handler)
-        // The threshold goes on the manager because the per-call override in
-        // VadSegmentationConfig derives it from a negative threshold, which FluidAudio
-        // asserts stays at or below silenceThresholdForSplit (0.3 by default).
-        let vad = try await VadManager(
-            config: VadConfig(defaultThreshold: Float(vadThreshold)), progressHandler: notice.handler)
+        let vad = try await SileroWindowModel.load(progressHandler: notice.handler)
 
         // CoreML pays a one-time cost on each model's first prediction. Paying it here,
         // before any capture, keeps it off the first utterance. The models are shared,
@@ -159,8 +187,8 @@ private actor ParakeetModels {
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         _ = try await manager.transcribe(
             [Float](repeating: 0, count: VadManager.sampleRate), decoderState: &state)
-        _ = try await vad.processStreamingChunk(
-            [Float](repeating: 0, count: VadManager.chunkSize), state: await vad.makeStreamState())
+        _ = try await vad.probability(
+            of: [Float](repeating: 0, count: SileroWindowModel.windowSize), state: SileroWindowModel.State())
         return Loaded(asr: asr, vad: vad)
     }
 }
@@ -195,39 +223,111 @@ private final class DownloadNotice: @unchecked Sendable {
     }
 }
 
-/// Silero VAD over FluidAudio's streaming state machine, one per channel. Owned by one
-/// session task.
-private final class SileroSpeechDetector {
-    private let vad: VadManager
-    private let config: VadSegmentationConfig
-    private var state = VadStreamState.initial()
+/// Silero VAD v6 over one 32 ms window per call, shared by every channel.
+///
+/// FluidAudio's `VadManager` drives only the 256 ms model, whose output is the noisy-OR
+/// of its eight 32 ms windows. A 256 ms frame then reads as speech when any 32 ms of it
+/// does, so pauses under about half a second vanish and natural speech runs into the
+/// forced cut (docs/bench/parakeet-endpointing.md). The 32 ms model from the same
+/// repository keeps them. `VadManager` pads every chunk to 4096 samples, so it cannot
+/// feed this model, and vo calls Core ML directly. The actor serializes predictions on
+/// the shared model, as `VadManager` does.
+private actor SileroWindowModel {
+    static let fileName = "silero-vad-unified-v6.0.0.mlmodelc"
+    static let windowSize = 512
+    static let contextSize = 64
+    static let stateSize = 128
 
-    init(vad: VadManager, minSilenceSeconds: Double) {
-        self.vad = vad
-        config = VadSegmentationConfig(
-            minSilenceDuration: fluidAudioMinSilence(forSilence: minSilenceSeconds, frameSeconds: sileroFrameSeconds))
+    /// One channel's recurrent state and the tail of its previous window, which the
+    /// model reads before the new one.
+    struct State: Sendable {
+        var hidden = [Float](repeating: 0, count: stateSize)
+        var cell = [Float](repeating: 0, count: stateSize)
+        var context = [Float](repeating: 0, count: contextSize)
     }
 
-    func detect(_ frame: [Float]) async throws -> SpeechBoundary? {
-        let result = try await vad.processStreamingChunk(frame, state: state, config: config)
-        state = result.state
-        guard let event = result.event else { return nil }
-        switch event.kind {
-        case .speechStart: return .start(sample: event.sampleIndex)
-        case .speechEnd: return .end(sample: event.sampleIndex)
+    private let model: MLModel
+
+    private init(model: MLModel) {
+        self.model = model
+    }
+
+    static func load(progressHandler: ProgressHandler?) async throws -> SileroWindowModel {
+        // The model is tiny, so it runs on the CPU and leaves the Neural Engine to
+        // Parakeet. FluidAudio downloads it next to its own Silero file the first time.
+        let models = try await ModelHub.loadModels(
+            .vad,
+            modelNames: [fileName],
+            directory: MLModelConfigurationUtils.defaultModelsDirectory(),
+            computeUnits: .cpuOnly,
+            progressHandler: progressHandler
+        )
+        guard let model = models[fileName] else { throw VadError.modelLoadingFailed }
+        return SileroWindowModel(model: model)
+    }
+
+    /// Speech probability of `window` and the state for the next window. A short last
+    /// window is padded by repeating its last sample, as `VadManager` pads a short chunk.
+    func probability(of window: [Float], state: State) throws -> (Double, State) {
+        var samples = Array(window.prefix(Self.windowSize))
+        if samples.count < Self.windowSize {
+            samples += [Float](repeating: samples.last ?? 0, count: Self.windowSize - samples.count)
         }
+        let output = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [
+            "audio_input": try Self.multiArray(state.context + samples),
+            "hidden_state": try Self.multiArray(state.hidden),
+            "cell_state": try Self.multiArray(state.cell),
+        ]))
+        let next = State(
+            hidden: try Self.floats(output, "new_hidden_state", count: Self.stateSize),
+            cell: try Self.floats(output, "new_cell_state", count: Self.stateSize),
+            context: Array(samples.suffix(Self.contextSize))
+        )
+        return (Double(try Self.floats(output, "vad_output", count: 1)[0]), next)
+    }
+
+    private static func multiArray(_ values: [Float]) throws -> MLMultiArray {
+        let array = try MLMultiArray(shape: [1, NSNumber(value: values.count)], dataType: .float32)
+        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
+        values.withUnsafeBufferPointer { pointer.update(from: $0.baseAddress!, count: values.count) }
+        return array
+    }
+
+    private static func floats(_ output: MLFeatureProvider, _ name: String, count: Int) throws -> [Float] {
+        guard let array = output.featureValue(for: name)?.multiArrayValue,
+              array.dataType == .float32, array.count >= count
+        else {
+            throw VadError.modelProcessingFailed("no \(name) output")
+        }
+        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
+        return Array(UnsafeBufferPointer(start: pointer, count: count))
     }
 }
 
-/// Length of one Silero VAD frame.
-let sileroFrameSeconds = Double(VadManager.chunkSize) / Double(VadManager.sampleRate)
+/// Length of one Silero VAD window.
+let sileroWindowSeconds = Double(SileroWindowModel.windowSize) / Double(VadManager.sampleRate)
 
-/// The `minSilenceDuration` that makes FluidAudio end speech after `seconds` of actual
-/// silence. Its streaming state machine starts the silence clock at the end of the first
-/// silent frame, not its start (VadManager+Streaming.swift:62-72 in 0.18.5), so passing
-/// `seconds` unchanged waits one frame longer than asked.
-func fluidAudioMinSilence(forSilence seconds: Double, frameSeconds: Double) -> Double {
-    max(0, seconds - frameSeconds)
+/// One channel's speech detector over the shared Silero model. Owned by one session task.
+private final class SileroSpeechDetector {
+    private let model: SileroWindowModel
+    private var state = SileroWindowModel.State()
+    private let trace: ((String) -> Void)?
+    private var processed = 0
+
+    init(model: SileroWindowModel, trace: ((String) -> Void)?) {
+        self.model = model
+        self.trace = trace
+    }
+
+    func probability(_ frame: [Float]) async throws -> Double {
+        let (probability, next) = try await model.probability(of: frame, state: state)
+        state = next
+        if let trace {
+            trace(String(format: "start=%.3f p=%.3f", Double(processed) / Double(VadManager.sampleRate), probability))
+        }
+        processed += frame.count
+        return probability
+    }
 }
 
 /// Parakeet transcription for one channel. Each channel has its own manager over the

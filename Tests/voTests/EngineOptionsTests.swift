@@ -57,11 +57,14 @@ private func validationMessage(_ body: () throws -> Any) -> String? {
     }
 }
 
-private let parakeetKeys = ["min-silence", "max-utterance", "pre-roll", "vad-threshold"]
+private let parakeetKeys = [
+    "min-silence", "min-silence-floor", "silence-decay-start", "silence-decay-end",
+    "max-utterance", "cut-lookback", "pre-roll", "vad-threshold",
+]
 
 private func listsEveryParakeetOption(_ message: String?) -> Bool {
     guard let message else { return false }
-    return parakeetKeys.allSatisfy { message.contains($0) } && message.contains("0.256 to 5")
+    return parakeetKeys.allSatisfy { message.contains($0) } && message.contains("0.032 to 5")
 }
 
 private let doubleSpec = EngineOptionSpec(key: "gain", kind: .double(default: 1, range: 0.5...2), summary: "")
@@ -129,9 +132,13 @@ struct EngineOptionsTests {
         let options = try resolve(.parakeet)
         #expect(effective(options) == [
             "min-silence": "0.5 default",
+            "min-silence-floor": "0.15 default",
+            "silence-decay-start": "3 default",
+            "silence-decay-end": "10 default",
             "max-utterance": "14 default",
+            "cut-lookback": "3 default",
             "pre-roll": "0.5 default",
-            "vad-threshold": "0.85 default",
+            "vad-threshold": "0.6 default",
         ])
         #expect(options.resolved.map(\.spec.key) == parakeetKeys)
     }
@@ -144,7 +151,11 @@ struct EngineOptionsTests {
         )
         #expect(effective(options) == [
             "min-silence": "0.7 cli",
+            "min-silence-floor": "0.15 default",
+            "silence-decay-start": "3 default",
+            "silence-decay-end": "10 default",
             "max-utterance": "14 default",
+            "cut-lookback": "3 default",
             "pre-roll": "0.3 config",
             // The last of a repeated flag wins.
             "vad-threshold": "0.7 cli",
@@ -186,7 +197,7 @@ struct EngineOptionsTests {
             try resolve(.parakeet, config: #"{"engines": {"parakeet": {"min-silence": "0.4"}}}"#)
         }
         #expect(message?.hasPrefix(
-            "Config file \(configPath): engine parakeet: min-silence takes a number from 0.256 to 5, got \"0.4\".") == true)
+            "Config file \(configPath): engine parakeet: min-silence takes a number from 0.032 to 5, got \"0.4\".") == true)
         #expect(listsEveryParakeetOption(message))
         #expect(configError { try resolve(.parakeet, config: #"{"engines": {"parakeet": 0.4}}"#) }?
             .contains("engine parakeet must be an object of options, got 0.4") == true)
@@ -259,14 +270,14 @@ struct EngineOptionsTests {
     @Test func wrongTypeOnTheCommandLineNamesTheRange() {
         let message = validationMessage { try resolve(.parakeet, cli: ["min-silence=short"]) }
         #expect(message?.hasPrefix(
-            "--engine-option min-silence=short: min-silence takes a number from 0.256 to 5, got \"short\".") == true)
+            "--engine-option min-silence=short: min-silence takes a number from 0.032 to 5, got \"short\".") == true)
         #expect(listsEveryParakeetOption(message))
     }
 
     @Test func outOfRangeOnTheCommandLineNamesTheRange() {
-        let message = validationMessage { try resolve(.parakeet, cli: ["min-silence=0.1"]) }
+        let message = validationMessage { try resolve(.parakeet, cli: ["min-silence=0.01"]) }
         #expect(message?.hasPrefix(
-            "--engine-option min-silence=0.1: min-silence takes a number from 0.256 to 5, got 0.1.") == true)
+            "--engine-option min-silence=0.01: min-silence takes a number from 0.032 to 5, got 0.01.") == true)
         #expect(listsEveryParakeetOption(message))
     }
 
@@ -299,37 +310,32 @@ struct EngineOptionsTests {
             == "--engine-option min-silence=0.4: engine apple has no options.")
     }
 
-    @Test func parakeetDefaultsMatchThePreviousConstants() throws {
-        let engine = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet))
-        #expect(engine.minSilenceSeconds == 0.5)
-        let previous = UtteranceSegmenter.Settings()
-        #expect(engine.segmenterSettings.maxUtteranceSeconds == previous.maxUtteranceSeconds)
-        #expect(engine.segmenterSettings.preRollSeconds == previous.preRollSeconds)
-        #expect(engine.segmenterSettings.frameSize == previous.frameSize)
-        #expect(engine.segmenterSettings.sampleRate == previous.sampleRate)
-        // The VadManager used FluidAudio's default config before the option existed.
-        #expect(Float(engine.vadThreshold) == VadConfig.default.defaultThreshold)
+    /// Options that predate adaptive endpointing keep their defaults, so a config file
+    /// written for them still reads the same way, except vad-threshold, which now
+    /// applies to 32 ms windows (docs/bench/parakeet-endpointing.md).
+    @Test func parakeetDefaultsKeepThePreviousOptions() throws {
+        let settings = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenterSettings
+        #expect(settings.minSilenceSeconds == 0.5)
+        #expect(settings.maxUtteranceSeconds == 14)
+        #expect(settings.preRollSeconds == 0.5)
+        #expect(settings.speechThreshold == 0.6)
     }
 
     @Test func parakeetOptionsReachTheEngine() throws {
         let options = try resolve(
-            .parakeet, cli: ["min-silence=0.3", "max-utterance=10", "pre-roll=0.2", "vad-threshold=0.6"])
-        let engine = ParakeetEngine(hint: nil, options: options)
-        #expect(engine.minSilenceSeconds == 0.3)
-        #expect(engine.segmenterSettings.maxUtteranceSeconds == 10)
-        #expect(engine.segmenterSettings.preRollSeconds == 0.2)
-        #expect(engine.vadThreshold == 0.6)
-    }
-
-    /// The shortest allowed min-silence still leaves a non-negative value for FluidAudio
-    /// after the one-frame compensation.
-    @Test func minSilenceFloorIsOneVADFrame() throws {
-        let spec = try #require(ParakeetEngine.optionSchema.first { $0.key == "min-silence" })
-        guard case .double(_, let range) = spec.kind else {
-            Issue.record("min-silence is not a number")
-            return
-        }
-        #expect(range.lowerBound == sileroFrameSeconds)
-        #expect(fluidAudioMinSilence(forSilence: range.lowerBound, frameSeconds: sileroFrameSeconds) == 0)
+            .parakeet,
+            cli: [
+                "min-silence=0.3", "min-silence-floor=0.1", "silence-decay-start=2", "silence-decay-end=8",
+                "max-utterance=10", "cut-lookback=1.5", "pre-roll=0.2", "vad-threshold=0.7",
+            ])
+        let settings = ParakeetEngine(hint: nil, options: options).segmenterSettings
+        #expect(settings.minSilenceSeconds == 0.3)
+        #expect(settings.minSilenceFloorSeconds == 0.1)
+        #expect(settings.silenceDecayStartSeconds == 2)
+        #expect(settings.silenceDecayEndSeconds == 8)
+        #expect(settings.maxUtteranceSeconds == 10)
+        #expect(settings.cutLookbackSeconds == 1.5)
+        #expect(settings.preRollSeconds == 0.2)
+        #expect(settings.speechThreshold == 0.7)
     }
 }
