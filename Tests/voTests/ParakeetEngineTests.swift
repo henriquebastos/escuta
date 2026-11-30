@@ -201,6 +201,30 @@ struct ParakeetEngineTests {
         #expect(settings.silenceThreshold == 0.01)
     }
 
+    /// Two seconds of windows below the pause threshold reset the Silero state, and a
+    /// longer silence resets it again every two seconds.
+    @Test func sileroStateResetsAfterTwoSecondsOfSilence() {
+        #expect(Double(SileroStateReset.quietWindows) * sileroWindowSeconds >= 1.98)
+        let quiet = [Double](repeating: 0.02, count: 3 * SileroStateReset.quietWindows)
+        #expect(sileroStateResets(quiet) == [61, 123, 185])
+    }
+
+    /// A window at or above the pause threshold is not silence, so it starts the count
+    /// over, and speech never resets the state.
+    @Test func sileroStateResetCountsOnlyAnUnbrokenSilence() {
+        let almost = [Double](repeating: 0.1, count: SileroStateReset.quietWindows - 1)
+        let broken = almost + [0.45] + almost + [0.1]
+        #expect(sileroStateResets(broken) == [broken.count - 1])
+        let speech = [Double](repeating: 0.9, count: 4 * SileroStateReset.quietWindows)
+        #expect(sileroStateResets(speech) == [])
+    }
+
+    /// The indices of the windows after which a fresh `SileroStateReset` resets the state.
+    private func sileroStateResets(_ probabilities: [Double]) -> [Int] {
+        var reset = SileroStateReset(silenceThreshold: 0.45)
+        return probabilities.indices.filter { reset.shouldReset(after: probabilities[$0]) }
+    }
+
     /// Both repositories vo downloads from are pinned to a full commit hash, never a
     /// branch, so FluidAudio's file URLs resolve that commit.
     @Test func modelRevisionsPinBothRepositoriesToCommits() throws {

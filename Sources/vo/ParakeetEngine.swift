@@ -139,6 +139,7 @@ struct ParakeetEngine: TranscriptionEngine {
                     let loaded = try await models.loaded()
                     let detector = SileroSpeechDetector(
                         model: loaded.vad,
+                        silenceThreshold: segmenterSettings.silenceThreshold,
                         trace: vadTraceEnabled ? { emitProgress("vo trace vad: engine=\(name) channel=\(channel.rawValue) \($0)") } : nil
                     )
                     let recognizer = ParakeetRecognizer(models: loaded.asr, language: language)
@@ -341,21 +342,64 @@ private actor SileroWindowModel {
 /// Length of one Silero VAD window.
 let sileroWindowSeconds = Double(SileroWindowModel.windowSize) / Double(VadManager.sampleRate)
 
+/// When a channel's Silero state goes back to zero.
+///
+/// Silero VAD v6.0 carries its recurrent state through silence, and the longer the
+/// silence the more that state damps the next onset. After 29 s of silence or room
+/// noise, the first second of moderate room-recorded speech scores 0.3 to 0.5 instead
+/// of 0.7, under `vad-threshold`, so the first words of the utterance were lost. The
+/// official ONNX v6.0 model does the same, and v6.2 does not, but no 32 ms v6.2 Core ML
+/// model exists. A fresh state after a short silence scores the onset as it scores
+/// one after a second of silence, the case the endpointing was calibrated on
+/// (docs/bench/parakeet-endpointing.md).
+struct SileroStateReset {
+    /// Windows below `silenceThreshold` in a row that reset the state. Two seconds is
+    /// longer than any default pause inside an utterance and short enough that no
+    /// damping shows yet.
+    static let quietWindows = 62
+
+    let silenceThreshold: Double
+    private var quietRun = 0
+
+    init(silenceThreshold: Double) {
+        self.silenceThreshold = silenceThreshold
+    }
+
+    /// Whether the state should reset after a window scored `probability`. A long
+    /// silence resets it every `quietWindows` windows.
+    mutating func shouldReset(after probability: Double) -> Bool {
+        guard probability < silenceThreshold else {
+            quietRun = 0
+            return false
+        }
+        quietRun += 1
+        guard quietRun >= Self.quietWindows else { return false }
+        quietRun = 0
+        return true
+    }
+}
+
 /// One channel's speech detector over the shared Silero model. Owned by one session task.
 private final class SileroSpeechDetector {
     private let model: SileroWindowModel
     private var state = SileroWindowModel.State()
+    private var reset: SileroStateReset
     private let trace: ((String) -> Void)?
     private var processed = 0
 
-    init(model: SileroWindowModel, trace: ((String) -> Void)?) {
+    init(model: SileroWindowModel, silenceThreshold: Double, trace: ((String) -> Void)?) {
         self.model = model
+        self.reset = SileroStateReset(silenceThreshold: silenceThreshold)
         self.trace = trace
     }
 
     func probability(_ frame: [Float]) async throws -> Double {
         let (probability, next) = try await model.probability(of: frame, state: state)
         state = next
+        if reset.shouldReset(after: probability) {
+            // The context is audio, not memory, so the next window still reads it.
+            state = SileroWindowModel.State(context: next.context)
+        }
         if let trace {
             trace(String(format: "start=%.3f p=%.3f", Double(processed) / Double(VadManager.sampleRate), probability))
         }
