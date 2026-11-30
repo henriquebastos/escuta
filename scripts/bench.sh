@@ -3,12 +3,19 @@
 # text per sentence, whole-file wall time, start-up times (prepare + ready), and
 # live latency from a run paced at real time (VO_TRACE_REALTIME).
 #
-# Usage: scripts/bench.sh [--cold]
-#   --cold  remove the debug binary's CoreML compile cache first, so the first
-#           parakeet run pays the on-device model compile again.
+# Usage: scripts/bench.sh [--cold] [--engine-option KEY=VALUE]... [--sweep KEY=V1,V2,...]
+#   --cold           remove the debug binary's CoreML compile cache first, so the
+#                    first parakeet run pays the on-device model compile again.
+#   --engine-option  pass KEY=VALUE to every parakeet run. Repeatable. apple has no
+#                    options, so it never gets one.
+#   --sweep          instead of the full bench, run parakeet paced at real time once
+#                    per value of KEY and language, and print one table row per run.
+#                    It reuses the WAVs already in the work dir and makes them only
+#                    when they are missing.
 # Env: VO (binary, default .build/debug/vo), VO_BENCH_DIR (work dir, default
 #      /tmp/vo-bench), VO_BENCH_RUNS (unpaced runs per pair, default 3).
-# The WAVs stay in the work dir; nothing is written to the repository.
+# The WAVs stay in the work dir; nothing is written to the repository. VO_CONFIG
+# points at a file that does not exist, so a user config never changes the numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,8 +23,24 @@ VO="${VO:-$ROOT/.build/debug/vo}"
 WORK="${VO_BENCH_DIR:-/tmp/vo-bench}"
 RUNS="${VO_BENCH_RUNS:-3}"
 COLD=0
-[ "${1:-}" = "--cold" ] && COLD=1
+PARAKEET_OPTS=()
+SWEEP=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --cold) COLD=1 ;;
+        --engine-option) PARAKEET_OPTS+=(--engine-option "$2"); shift ;;
+        --sweep) SWEEP="$2"; shift ;;
+        *) echo "unknown argument: $1" >&2; exit 64 ;;
+    esac
+    shift
+done
 mkdir -p "$WORK"
+export VO_CONFIG="$WORK/no-config.json"
+rm -f "$VO_CONFIG"
+
+# Sentences per WAV. A run that finalizes more segments split a sentence, and one
+# that finalizes fewer merged two.
+SENTENCES=5
 
 PAUSE="[[slnc 1500]]"
 
@@ -54,8 +77,10 @@ make_wav() {
 
 EN_VOICE="$(voice_for Samantha en_US)"
 PT_VOICE="$(voice_for Luciana pt_BR)"
-make_wav en-US "$EN_VOICE" "$EN_TEXT"
-make_wav pt-BR "$PT_VOICE" "$PT_TEXT"
+if [ -z "$SWEEP" ] || [ ! -f "$WORK/en-US.wav" ] || [ ! -f "$WORK/pt-BR.wav" ]; then
+    make_wav en-US "$EN_VOICE" "$EN_TEXT"
+    make_wav pt-BR "$PT_VOICE" "$PT_TEXT"
+fi
 
 if [ "$COLD" = 1 ]; then
     rm -rf "$HOME/Library/Caches/vo/com.apple.e5rt.e5bundlecache"
@@ -81,15 +106,61 @@ echo "- voices: en-US $EN_VOICE, pt-BR $PT_VOICE"
 for lang in en-US pt-BR; do
     echo "- $lang.wav: $(afinfo "$WORK/$lang.wav" | sed -n 's/estimated duration: \([0-9.]*\).*/\1/p') s"
 done
+# `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
+echo "- parakeet options: ${PARAKEET_OPTS[*]+${PARAKEET_OPTS[*]}}"
+
+if [ -n "$SWEEP" ]; then
+    key="${SWEEP%%=*}"
+    echo
+    echo "## parakeet $key sweep, paced at real time"
+    echo
+    echo "| $key | Lang | Segments | Split | Latency min / median / max (s) | Silence wait median (s) |"
+    echo "|---|---|---|---|---|---|"
+    details=""
+    for lang in en-US pt-BR; do
+        for value in $(echo "${SWEEP#*=}" | tr ',' ' '); do
+            tag="sweep-$key-$value-$lang"
+            env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
+                ${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"} --engine-option "$key=$value" \
+                --input "$WORK/$lang.wav" --json > "$WORK/$tag.jsonl" 2> "$WORK/$tag.err"
+            segments=$(wc -l < "$WORK/$tag.jsonl" | tr -d ' ')
+            latency=$(grep 'realtime' "$WORK/$tag.err" | grep 'eof=false' | field latency | stats | sed 's| | / |g')
+            eof=$(grep 'realtime' "$WORK/$tag.err" | grep -c 'eof=true' || true)
+            wait=$(grep 'cut=silence' "$WORK/$tag.err" | field silence_wait | stats | awk '{print $2}')
+            if [ "$segments" -gt "$SENTENCES" ]; then
+                split="yes, $segments for $SENTENCES sentences"
+            elif [ "$segments" -lt "$SENTENCES" ]; then
+                split="no, merged into $segments"
+            else
+                split="no"
+            fi
+            [ "$eof" -gt 0 ] && latency="$latency ($eof eof left out)"
+            echo "| $value | $lang | $segments | $split | $latency | $wait |"
+            if [ "$segments" -ne "$SENTENCES" ]; then
+                details="$details
+- $key=$value $lang:
+$(jq -r '"  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.jsonl")"
+            fi
+        done
+    done
+    if [ -n "$details" ]; then
+        echo
+        echo "Segments of the runs that did not finalize one segment per sentence:"
+        echo "$details"
+    fi
+    exit 0
+fi
 
 for lang in en-US pt-BR; do
     for engine in apple parakeet; do
         tag="$engine-$lang"
         echo
         echo "## $engine $lang"
+        opts=()
+        [ "$engine" = parakeet ] && opts=(${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"})
         for run in $(seq 1 "$RUNS"); do
             /usr/bin/time -p env VO_TRACE=1 "$VO" --engine "$engine" --src "$lang" \
-                --input "$WORK/$lang.wav" --json > "$WORK/$tag.$run.jsonl" 2> "$WORK/$tag.$run.err"
+                ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.$run.jsonl" 2> "$WORK/$tag.$run.err"
             wall=$(awk '/^real/ {print $2}' "$WORK/$tag.$run.err")
             prepare=$(grep 'prepare=' "$WORK/$tag.$run.err" | field prepare)
             ready=$(grep ' ready=' "$WORK/$tag.$run.err" | field ready)
@@ -100,7 +171,7 @@ for lang in en-US pt-BR; do
         jq -r '"  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
 
         env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
-            --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"
+            ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"
         latency=$(grep 'realtime' "$WORK/$tag.paced.err" | grep 'eof=false' | field latency | stats)
         eof=$(grep 'realtime' "$WORK/$tag.paced.err" | grep -c 'eof=true' || true)
         echo "- paced latency, end of speech to line (min median max): $latency s ($eof eof segment(s) left out)"
