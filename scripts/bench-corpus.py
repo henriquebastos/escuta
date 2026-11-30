@@ -105,6 +105,8 @@ def normalize(text, lang):
     text = unicodedata.normalize("NFC", text.lower())
     text = re.sub(r"(\d)[.,](\d)", r"\1\2", text)  # 3,5 and 3.5 alike
     text = text.replace("%", " percent ")
+    # "ninety-nine" is two number words, but "back-off" and "sexta-feira" are one word.
+    text = re.sub(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-", r"\1 ", text)
     text = text.replace("-", "")
     # Punctuation becomes a "|" token, so a number run never spans two phrases.
     text = re.sub(r"[^\w\s']", " | ", text)
