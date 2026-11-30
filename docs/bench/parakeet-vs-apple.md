@@ -112,3 +112,27 @@ The first run passed the 0.5 s minimum silence to FluidAudio unchanged. FluidAud
 | parakeet | pt-BR | 0.877 / 0.903 / 0.978 | 0.756 / 0.778 / 0.852 | 0.104 / 0.111 / 0.115 |
 
 The text was the same as in the results above.
+
+## min-silence sweep
+
+`scripts/bench.sh --sweep min-silence=0.256,0.3,0.4,0.5,0.7` produced this on 2026-11-30 with the debug build at commit `7a90a36`, on the same machine and the same WAVs as above. Each row is one parakeet run paced at real time (`VO_TRACE_REALTIME=1`) with `--engine-option min-silence=<value>` and no other option changed. Latency is end of speech to finalized line, as above. The silence wait is the median over the utterances cut by silence.
+
+| min-silence (s) | Lang | Segments | Split | Latency min / median / max (s) | Silence wait median (s) |
+|---|---|---|---|---|---|
+| 0.256 | en-US | 5 | no | 0.316 / 0.422 / 0.465 | 0.324 |
+| 0.3 | en-US | 5 | no | 0.573 / 0.674 / 0.723 | 0.580 |
+| 0.4 | en-US | 5 | no | 0.578 / 0.674 / 0.730 | 0.580 |
+| 0.5 | en-US | 5 | no | 0.566 / 0.681 / 0.714 | 0.580 |
+| 0.7 | en-US | 5 | no | 0.865 / 0.962 / 0.984 | 0.836 |
+| 0.256 | pt-BR | 5 | no | 0.362 / 0.398 / 0.439 | 0.256 |
+| 0.3 | pt-BR | 5 | no | 0.616 / 0.646 / 0.690 | 0.512 |
+| 0.4 | pt-BR | 5 | no | 0.601 / 0.628 / 0.714 | 0.512 |
+| 0.5 | pt-BR | 5 | no | 0.648 / 0.676 / 0.768 | 0.512 |
+| 0.7 | pt-BR | 5 | no | 0.899 / 0.940 / 1.003 | 0.768 |
+
+### Observations
+
+- The VAD decides once per 256 ms frame, so `min-silence` takes effect in whole frames. FluidAudio starts the silence clock at the end of the first silent frame and checks it once per frame after that, so a value of `x` seconds cuts after `ceil(x / 0.256)` silent frames. Every value from just above 0.256 up to 0.512 cuts after two frames. That is why 0.3, 0.4 and 0.5 cut every utterance at the same sample, and their latencies differ only by ASR wall-time noise. 0.7 needs three frames and adds about 0.26 s.
+- 0.256, a single silent frame, is the only value below the default that changes anything. It cut 0.26 s earlier on every utterance, gave a median latency of about 0.4 s, and finalized the same text with the same `audio` spans as 0.5. It did not split the last sentence at its commas or its 350 ms pause.
+- No value split a sentence or merged two. The `say` audio has clean, steady pauses, so this says little about natural speech, which can pause inside a sentence for longer than one frame. A single-frame setting would split there.
+- The default stays at 0.5 s. 0.256 is the faster candidate on this audio, but changing the default needs evidence of its split rate on real speech, which the operator's live test will give.
