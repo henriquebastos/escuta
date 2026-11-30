@@ -29,9 +29,10 @@ bridge, the `reopenBackoffDelay` schedule, `AudioInputBuffer` (backpressure and 
 `TranslationWorker` (batching, stall recovery, and error narrowing against a fake backend), and
 `Pipeline` file mode end to end against a scripted `FakeEngine` in `EngineTests` (seq order, audio
 offsets, the file timestamp anchor, trailing segments at end of input, `src.lang` from the segment,
-translation with and without `.ready`, error propagation). The audio / Speech / Translation
-paths require TCC grants and macOS 26 hardware, so they are not unit-tested, and `AppleEngine`
-itself is covered only by the build.
+translation with and without `.ready`, translation lanes built only after `.ready`, the bounded file
+input, non-finite offsets, an engine that ends before draining the file, cancellation, error
+propagation). The audio / Speech / Translation paths require TCC grants and macOS 26 hardware, so
+they are not unit-tested, and `AppleEngine` itself is covered only by the build.
 
 `scripts/test.sh` exists because on a Command Line Tools-only install (no full Xcode) the Swift
 Testing framework and its `lib_TestingInterop` dylib are off the default search / rpath; the script
@@ -115,7 +116,8 @@ The whole pipeline is one TaskGroup orchestrating two parallel channels (mic + s
 - `inputFormat()` is the format the resampler converts to. Capture starts **before** `transcribe`, so audio captured during the engine's warm-up queues in `PCMInput` rather than being lost.
 - `transcribe(channel:input:)` runs one session per channel and yields `.ready` once after warm-up, then `.volatile` and `.finalized(TranscriptSegment)`. The pipeline starts translation warm-up on `.ready` (or on the first event if an engine never sends it), so it does not compete with the engine's own. `.ready` never produces a `RenderEvent`.
 - `TranscriptSegment.start` / `end` are seconds on the engine input timeline and become `audio.start` / `audio.end` directly. `lang` nil means the first `--src` locale. `AppleEngine` always sets it to the `ChunkReconciler` winner, which also picks the translation pair.
-- When the input ends, the engine finalizes trailing speech and finishes its stream. File mode always ends the input at EOF. **Live input never ends when capture stops** (SIGINT, or the reopen budget is spent), exactly as before the seam existed: ending it would let `pipeline.run()` return and race the SIGINT handler for `FinalizeGate` in `Listen.swift`. Live shutdown belongs to the handler, so an engine must not rely on end of input and must stop when its stream is terminated.
+- The live `timestamp` is taken when the pipeline receives a finalized segment. With several `--src` locales that is when the reconciled winner arrives, up to about 300 ms (the `ChunkReconciler` timeout) later than before the seam, when it was taken as the winning candidate was drained. With a single locale the difference is negligible.
+- When the input ends, the engine finalizes trailing speech and finishes its stream. File mode always ends the input at EOF, and if an engine finishes its stream before draining the file, the pipeline closes the input so `run()` still returns. **The live session stays open when capture stops** (SIGINT, or the reopen budget is spent), as before, because the pipeline never ends live input. Ending it would let `pipeline.run()` return and race the SIGINT handler for `FinalizeGate` in `Listen.swift`. Live shutdown belongs to the handler, so an engine must not rely on end of input and must stop when its stream is terminated.
 
 ### Files in `Sources/vo/`
 
