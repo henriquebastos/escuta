@@ -90,6 +90,14 @@ enum EngineSelection: Sendable, Equatable {
         case .external: .external
         }
     }
+
+    /// The `--engine` value that selects this engine, with the command as typed.
+    var flagValue: String {
+        switch self {
+        case .apple, .parakeet: kind.rawValue
+        case .external(let command): Self.externalPrefix + command
+        }
+    }
 }
 
 /// Per-channel PCM feed from the pipeline's resampler to an engine, already converted

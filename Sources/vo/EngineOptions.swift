@@ -130,7 +130,8 @@ func jsonNumber(_ value: Double) -> NSDecimalNumber {
     NSDecimalNumber(string: String(value))
 }
 
-/// The layer an effective value came from. Each later case overrides the earlier ones.
+/// The layer an effective value came from, for an engine option and for the engine
+/// itself (`resolveEngineSelection`). Each later case overrides the earlier ones.
 enum EngineOptionSource: String, Sendable {
     case `default`
     case config
@@ -190,6 +191,19 @@ extension EngineKind {
     /// The engine takes any key and leaves checking it to its command, which vo knows
     /// nothing about. Its schema stays empty.
     var passesOptionsThrough: Bool { self == .external }
+}
+
+/// The engine a run uses. `--engine` wins over the config file's `defaults.engine`,
+/// which wins over apple. Resolved before the options and the `--src` / `--dst` rules,
+/// which both depend on it. A nil `configFile` failed to load (`--doctor` reports it)
+/// and sets no default.
+func resolveEngineSelection(
+    cli: EngineSelection?,
+    configFile: EngineConfigFile?
+) -> (selection: EngineSelection, source: EngineOptionSource) {
+    if let cli { return (cli, .cli) }
+    if let configured = configFile?.defaultEngine { return (configured, .config) }
+    return (.apple, .default)
 }
 
 /// Combine the three layers for `engine`. Later layers win: the schema defaults, the
@@ -346,13 +360,16 @@ func engineConfigFilePath(environment: [String: String], homeDirectory: String) 
     return (base as NSString).appendingPathComponent("vo/config.json")
 }
 
-/// The user's config file, `{"engines": {"<engine>": {"<key>": <value>}}}`.
+/// The user's config file, `{"defaults": {"engine": "<engine>"}, "engines": {"<engine>":
+/// {"<key>": <value>}}}`.
 ///
-/// Other top-level keys are ignored, so a later section (such as defaults for the CLI)
-/// can be added without breaking an older vo that reads the same file.
+/// Other top-level keys are ignored, so a later section can be added without breaking an
+/// older vo that reads the same file.
 struct EngineConfigFile {
     let path: String
     let exists: Bool
+    /// `defaults.engine`, the engine of a run without `--engine`.
+    var defaultEngine: EngineSelection? = nil
     /// Each engine's section as decoded, checked only when that engine resolves its
     /// options.
     private let sections: [EngineKind: Any]
@@ -396,8 +413,9 @@ struct EngineConfigFile {
         guard let object = root as? [String: Any] else {
             throw VoError.invalidConfigFile(path: path, reason: "the top level must be a JSON object, got \(JSONScalar(root)).")
         }
+        let defaultEngine = try parseDefaults(object["defaults"], path: path)
         guard let enginesValue = object["engines"] else {
-            return EngineConfigFile(path: path, exists: true, sections: [:])
+            return EngineConfigFile(path: path, exists: true, defaultEngine: defaultEngine, sections: [:])
         }
         guard let engines = enginesValue as? [String: Any] else {
             throw VoError.invalidConfigFile(
@@ -412,7 +430,32 @@ struct EngineConfigFile {
             }
             sections[engine] = section
         }
-        return EngineConfigFile(path: path, exists: true, sections: sections)
+        return EngineConfigFile(path: path, exists: true, defaultEngine: defaultEngine, sections: sections)
+    }
+
+    /// The `defaults` section, what a flag means when it is not given. Checked on every
+    /// run, since every run reads it.
+    private static func parseDefaults(_ value: Any?, path: String) throws -> EngineSelection? {
+        guard let value else { return nil }
+        guard let defaults = value as? [String: Any] else {
+            throw VoError.invalidConfigFile(
+                path: path, reason: "\"defaults\" must be an object, got \(JSONScalar(value)).")
+        }
+        var engine: EngineSelection?
+        for key in defaults.keys.sorted() {
+            guard key == "engine" else {
+                throw VoError.invalidConfigFile(
+                    path: path, reason: "\"defaults\" has no key \"\(key)\". Known keys: engine.")
+            }
+            let raw = defaults[key]!
+            guard case .string(let text) = JSONScalar(raw), let selection = EngineSelection(argument: text) else {
+                let allowed = EngineSelection.allValueStrings.joined(separator: ", ")
+                throw VoError.invalidConfigFile(
+                    path: path, reason: "\"defaults\": engine takes one of \(allowed), got \(JSONScalar(raw)).")
+            }
+            engine = selection
+        }
+        return engine
     }
 
     /// The values the file sets for `engine`, each checked against its schema.

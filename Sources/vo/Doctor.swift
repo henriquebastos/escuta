@@ -14,6 +14,9 @@ struct DoctorReport: Sendable {
     let configPath: String
     let configExists: Bool
     let configError: String?
+    /// The engine a run with the same flags would use, and the layer that chose it.
+    let engine: EngineSelection
+    let engineSource: EngineOptionSource
     let engineOptions: [EngineOptionsReport]
 }
 
@@ -28,8 +31,9 @@ struct EngineOptionsReport: Sendable {
 }
 
 /// Print a full environment report: OS, speech models, translation languages, audio
-/// devices, engine options. `engineOptionAssignments` apply to `engine` only, as in a run.
-func runDoctor(json: Bool, engine: EngineKind, engineOptionAssignments: [String]) async throws {
+/// devices, the effective engine, engine options. `engine` is nil when `--engine` was not
+/// given. `engineOptionAssignments` apply to the effective engine only, as in a run.
+func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String]) async throws {
     let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments)
     if json {
         try printDoctorJSON(report)
@@ -43,7 +47,7 @@ func runDoctor(json: Bool, engine: EngineKind, engineOptionAssignments: [String]
 
 // MARK: - Gather
 
-private func gatherDoctorReport(engine selected: EngineKind, engineOptionAssignments: [String]) async -> DoctorReport {
+private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String]) async -> DoctorReport {
     let osv = ProcessInfo.processInfo.operatingSystemVersion
     let osStr = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
     let osCompatible = osv.majorVersion >= 26
@@ -61,8 +65,9 @@ private func gatherDoctorReport(engine selected: EngineKind, engineOptionAssignm
     } catch {
         configError = describeError(error)
     }
+    let (engine, engineSource) = resolveEngineSelection(cli: cliEngine, configFile: configFile)
     let engineOptions = engineOptionsReports(
-        configFile: configFile, selected: selected, assignments: engineOptionAssignments)
+        configFile: configFile, selected: engine.kind, assignments: engineOptionAssignments)
 
     return DoctorReport(
         osVersion: osStr,
@@ -76,6 +81,8 @@ private func gatherDoctorReport(engine selected: EngineKind, engineOptionAssignm
         configPath: configPath,
         configExists: configFile?.exists ?? FileManager.default.fileExists(atPath: configPath),
         configError: configError,
+        engine: engine,
+        engineSource: engineSource,
         engineOptions: engineOptions
     )
 }
@@ -147,6 +154,7 @@ private func printDoctorText(_ r: DoctorReport) {
     } else {
         ok("Config file: \(r.configPath) (not found, so code defaults apply)")
     }
+    ok("Engine: \(r.engine.flagValue) (\(r.engineSource.rawValue))")
     for engine in r.engineOptions {
         print("    \(engine.engine.rawValue)")
         if let error = engine.error {
@@ -235,6 +243,7 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
         ] as [String: Any],
         "foundationModels": foundationModelsPayload,
         "config": configPayload,
+        "engine": ["value": r.engine.flagValue, "source": r.engineSource.rawValue],
         "engines": Dictionary(uniqueKeysWithValues: r.engineOptions.map { ($0.engine.rawValue, enginePayload($0)) }),
         "devices": r.inputDevices.map { d -> [String: Any] in
             [

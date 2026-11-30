@@ -4,8 +4,9 @@ import Foundation
 /// Run the live capture loop: mic + speaker -> SpeechTranscriber -> TranslationSession -> Renderer.
 /// When `input` is set, transcribe that file instead. Mic and speaker capture are
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
+/// `engine` is nil when `--engine` was not given, so the config file's default applies.
 func runListen(
-    engine selection: EngineSelection,
+    engine cliEngine: EngineSelection?,
     engineOptionAssignments: [String],
     src: String?,
     dst: String?,
@@ -57,10 +58,12 @@ func runListen(
         }
     }
 
+    let configFile = try EngineConfigFile.load(path: EngineConfigFile.userPath)
+    let selection = resolveEngineSelection(cli: cliEngine, configFile: configFile).selection
     let engineKind = selection.kind
     let engineOptions = try resolveEngineOptions(
         engine: engineKind,
-        configFile: EngineConfigFile.load(path: EngineConfigFile.userPath),
+        configFile: configFile,
         assignments: engineOptionAssignments
     )
 

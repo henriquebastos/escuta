@@ -166,7 +166,7 @@ struct EngineOptionsTests {
     }
 
     @Test func otherTopLevelKeysAreIgnored() throws {
-        let options = try resolve(.parakeet, config: #"{"defaults": {"engine": "parakeet"}}"#)
+        let options = try resolve(.parakeet, config: #"{"later": {"anything": 1}}"#)
         #expect(options.resolved.allSatisfy { $0.source == .default })
     }
 
@@ -281,6 +281,49 @@ struct EngineOptionsTests {
         #expect(message?.hasPrefix(
             "--engine-option min-silence=0.01: min-silence takes a number from 0.032 to 5, got 0.01.") == true)
         #expect(listsEveryParakeetOption(message))
+    }
+
+    // MARK: Default engine
+
+    @Test func configDefaultEngineAppliesUnlessTheCommandLineSetsOne() throws {
+        let file = try configFile(#"{"defaults": {"engine": "parakeet"}}"#)
+        #expect(resolveEngineSelection(cli: nil, configFile: file) == (.parakeet, .config))
+        #expect(resolveEngineSelection(cli: .apple, configFile: file) == (.apple, .cli))
+        #expect(resolveEngineSelection(cli: nil, configFile: try configFile("{}")) == (.apple, .default))
+        #expect(resolveEngineSelection(cli: nil, configFile: nil) == (.apple, .default))
+    }
+
+    @Test func configDefaultEngineTakesAnExternalCommand() throws {
+        let file = try configFile(#"{"defaults": {"engine": "external:~/bin/my engine"}}"#)
+        #expect(file.defaultEngine == .external(command: "~/bin/my engine"))
+        #expect(resolveEngineSelection(cli: nil, configFile: file).selection.flagValue == "external:~/bin/my engine")
+    }
+
+    @Test func configDefaultEngineIsChecked() {
+        func message(_ json: String) -> String? {
+            configError { try configFile(json) }
+        }
+        let takes = "Config file \(configPath): \"defaults\": engine takes one of apple, parakeet, external:<cmd>, got"
+        #expect(message(#"{"defaults": {"engine": "whisper"}}"#) == "\(takes) \"whisper\".")
+        #expect(message(#"{"defaults": {"engine": 3}}"#) == "\(takes) 3.")
+        #expect(message(#"{"defaults": {"engine": "external"}}"#) == "\(takes) \"external\".")
+        #expect(message(#"{"defaults": {"engine": "external:"}}"#) == "\(takes) \"external:\".")
+        #expect(message(#"{"defaults": "parakeet"}"#)
+            == "Config file \(configPath): \"defaults\" must be an object, got \"parakeet\".")
+        #expect(message(#"{"defaults": {"engine": "parakeet", "src": "en-US"}}"#)
+            == "Config file \(configPath): \"defaults\" has no key \"src\". Known keys: engine.")
+    }
+
+    /// The engine options and the `--src` rules follow the engine the config chose, as
+    /// `runListen` resolves them.
+    @Test func configDefaultEngineDrivesOptionsAndSourceRules() throws {
+        let file = try configFile(#"{"defaults": {"engine": "parakeet"}, "engines": {"parakeet": {"pre-roll": 0.3}}}"#)
+        let engine = resolveEngineSelection(cli: nil, configFile: file).selection.kind
+        let options = try resolveEngineOptions(engine: engine, configFile: file, assignments: ["min-silence=0.4"])
+        #expect(effective(options)["pre-roll"] == "0.3 config")
+        #expect(effective(options)["min-silence"] == "0.4 cli")
+        let languages = try resolveSourceLanguages(engine: engine, src: nil, dst: nil, systemDefaultSource: "ja-JP")
+        #expect(languages.sourceLocales.map { $0.identifier(.bcp47) } == ["und"])
     }
 
     // MARK: Doctor

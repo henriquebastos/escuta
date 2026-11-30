@@ -11,8 +11,8 @@ struct Vo: AsyncParsableCommand {
 
     // MARK: - Capture options
 
-    @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout.", valueName: "apple|parakeet|external:<cmd>"))
-    var engine: EngineSelection = .apple
+    @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout. Without it, defaults.engine in the config file ($VO_CONFIG or ~/.config/vo/config.json) applies, else apple.", valueName: "apple|parakeet|external:<cmd>"))
+    var engine: EngineSelection?
 
     @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($VO_CONFIG or ~/.config/vo/config.json). `vo --doctor` lists every engine's options.", valueName: "key=value"))
     var engineOption: [String] = []
@@ -67,7 +67,7 @@ struct Vo: AsyncParsableCommand {
 
     func run() async throws {
         if doctor {
-            try await runDoctor(json: json, engine: engine.kind, engineOptionAssignments: engineOption)
+            try await runDoctor(json: json, engine: engine, engineOptionAssignments: engineOption)
             return
         }
 
@@ -114,11 +114,4 @@ extension EngineSelection: ExpressibleByArgument {
     }
 
     static var allValueStrings: [String] { ["apple", "parakeet", "\(externalPrefix)<cmd>"] }
-
-    var defaultValueDescription: String {
-        switch self {
-        case .apple, .parakeet: kind.rawValue
-        case .external(let command): Self.externalPrefix + command
-        }
-    }
 }
