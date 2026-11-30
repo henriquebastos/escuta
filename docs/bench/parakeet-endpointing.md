@@ -96,8 +96,48 @@ One word is about 0.1% of WER, so WER differences under 0.3% are noise.
 
 `/tmp/vo-negotiation/them.wav` (217 s, en and pt-BR, not in the corpus) used to open with a 13.6 s forced line ending "Base would be", followed by "Let me see". The new build cuts it at its sentence ends (0-6.88, 7.08-12.52, 12.88-19.28 "Base would be let me see, three hundred K, with a fifteen percent target bonus, and options."), gives 32 lines, no forced cut and no empty utterance. One line still ends inside a sentence at a pause ("que a matriz aprovou. / Pela taxa do dia da contratação").
 
+## Onset after a long silence
+
+In a live simulation (`/tmp/vo-advisor-run/sim3-full/mic.wav`, 233 s, the user's lines played from laptop speakers into a Yeti mic and separated by long silences) most lines lost their first 1 to 2 s. "What about the non compete" vanished and "I'll review the written offer and come back to you next week" became "Back to you next week." The replay corpus never showed it, because no pause in it reaches 2 s (its longest run of windows below the pause threshold is 1.66 s, in `en-henrique-standup.hfp`).
+
+Silero v6.0 carries its recurrent state through silence, and the longer the silence the more it damps the next onset. On `keep1c.wav` (1 s of room noise, then "My current setup is a different structure…") the first speech windows score about 0.7. The same audio after 29 s of digital zeros (`pre-zero.wav`) or of room noise from the same mic (`pre-noise.wav`) scores far lower, under `vad-threshold` for most of a second. vo's Core ML calls match the official ONNX v6.0 model (onnxruntime, 64 samples of context, zero initial state), and FluidAudio's `VadManager` handles the state and context the same way, so it is the model and not vo. The ONNX v6.2.1 model damps much less after zeros, but some after noise, and there is no 32 ms Core ML model of it. With the ONNX v6.0 model, an onset after up to about 8 s of silence still crossed 0.6 within 0.1 s, though it scored lower the longer the silence, and after about 12 s it stayed under 0.6.
+
+Mean probability of the first 16 windows (0.5 s) from the speech onset, and how many of them reach 0.6:
+
+| File | vo before | vo after | ONNX v6.0 | ONNX v6.0, reset | ONNX v6.2.1 |
+|---|---|---|---|---|---|
+| keep1c | 0.67 (14) | 0.67 (14) | 0.66 (14) | 0.66 (14) | 0.87 (15) |
+| pre-zero | 0.38 (0) | 0.69 (14) | 0.32 (0) | 0.69 (14) | 0.85 (15) |
+| pre-noise | 0.01 (0) | 0.69 (14) | 0.02 (0) | 0.69 (14) | 0.45 (4) |
+
+The fix resets a channel's Silero state (hidden and cell, not the 64 samples of audio context) after 62 windows in a row (about 2 s) below the pause threshold, and again every 62 windows while the silence lasts (`SileroStateReset`). Any reset interval from 0.5 to 4 s restored the onset with the ONNX model. 2 s is longer than any default pause inside an utterance, so the reset never fires mid-utterance with the default options, and short enough that the state carries about as much silence as after the longest corpus pause (1.7 s), the case the threshold was calibrated on. A reset adds no false start. 29 s of room noise peaked at 0.09 and 29 s of zeros at 0.04, both with no utterance. A lower start threshold after silence was the other option, but the onset scored 0.01 after room noise, so no threshold would have caught it.
+
+First words, before and after:
+
+| File | Before | After |
+|---|---|---|
+| keep1c | My current setup is a different structure… | unchanged |
+| pre-zero | setup is a different structure… | My current setup is a different structure… |
+| pre-noise | is a different structure… | My current setup is a different structure… |
+
+On `sim3-full/mic.wav`, the 9 lines of speaker You in the script:
+
+| Script | Before | After |
+|---|---|---|
+| I'd like to understand the structure first is the three hundred in dollars or reais and per year | And per year? | I'd like to understand the structure first. Is the three hundred in dollars or reais? / And per year? |
+| my current setup is a different structure so the number wouldn't compare I'd rather see your full written proposal first | is a different structure… / I'd rather see your full written proposal first. | My current setup is a different structure… / I'd rather see your full written proposal first. |
+| e se o dólar subir | dólares subir. | E se o dólar subir? |
+| qual taxa exatamente e de que dia | Exatamente. | Qual taxa exatamente e de que via? |
+| what's the strike and the fully diluted share count | And the fully diluted share count. | What's the strike and the fully diluted share count? |
+| earlier you said three hundred now two fifteen which is it | Now 2.15. / Which is it? | Earlier you said three hundred, now two fifteen. Which is it? |
+| what about the non compete | (nothing) | What about the non compete? |
+| is the non compete paid during those twelve months | During three years. | Is the non-compete paid during those 12 months? |
+| I'll review the written offer and come back to you next week | (nothing) | I'll review the written offer and come back to you next week. |
+
+These runs used debug builds of `17fe804` (before) and `e88b7ec` (after) on 2026-11-30. On the corpus the reset never fires, and `scripts/bench-corpus.sh` gave the same text and the same `audio` spans on every clip, unpaced and paced, so WER 1.4%, 88 segments, 0 empty, 1 forced cut, 10 no stop and 4 off-reference are unchanged. Paced latency read 0.30 / 0.61 / 0.86 / 1.05 s (min / median / p90 / max) before and 0.25 / 0.60 / 0.86 / 1.05 s after, the same within run-to-run noise.
+
 ## Limits
 
-- Generated speech, one machine, one run per config. The TTS pauses are cleaner than a meeting's.
+- Generated speech, one machine, one run per config. The TTS pauses are cleaner than a meeting's, and none reaches the 2 s that resets the Silero state, so the corpus does not cover speech after a long silence. The recordings in the section above do.
 - The decay trades longer phrases for more lines. With the same WER, lines are about twice as many and half as long, and a few end at a hesitation ("and uh / That's it").
 - The Silero file came from the Hugging Face `main` branch, unpinned, like the rest of FluidAudio's models. vo now pins `silero-vad-coreml` to `b419383c55c110e2c9271fa6ee0ea83d03c70d96` and `parakeet-tdt-0.6b-v3-coreml` to `7dd20fe6b1797d35f5e3307e8b1732d9a178edfe`, the commits whose files these runs used.
