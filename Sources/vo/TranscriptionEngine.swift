@@ -17,6 +17,10 @@ struct TranscriptSegment: Sendable {
 }
 
 enum EngineEvent: Sendable {
+    /// Warm-up is done. Yielded exactly once, before any `.volatile` / `.finalized`.
+    /// The pipeline starts translation warm-up here so it does not compete with the
+    /// engine's own; it never produces a RenderEvent.
+    case ready
     /// In-progress text for the channel's live region. Never reaches JSONL.
     case volatile(text: String)
     case finalized(TranscriptSegment)
@@ -44,8 +48,17 @@ protocol TranscriptionEngine: Sendable {
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
 }
 
-/// Per-channel PCM feed from the pipeline's resampler to an engine.
-typealias PCMInput = AudioInputBuffer<AVAudioPCMBuffer>
+/// Per-channel PCM feed from the pipeline's resampler to an engine, already converted
+/// to the engine's `inputFormat()`.
+typealias PCMInput = AudioInputBuffer<PCMChunk>
+
+/// One buffer of engine-format PCM. AVAudioPCMBuffer is not Sendable, and Swift 6
+/// region checking rejects an actor queue of bare buffers even under a
+/// `@preconcurrency` import. Unchecked is sound here because the pipeline never touches
+/// a buffer after sending it and engines only read it.
+struct PCMChunk: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+}
 
 /// Async FIFO between an audio producer and its consumer. With a capacity, `send`
 /// suspends while the buffer is full, so a producer with no wall-clock pacing (file

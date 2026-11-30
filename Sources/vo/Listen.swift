@@ -157,6 +157,7 @@ func runListen(
     }
 
     let pipeline = Pipeline(
+        engine: AppleEngine(sourceLocales: sourceLocales),
         sourceLocales: sourceLocales,
         targetLocales: targetLocales,
         renderer: renderer,
