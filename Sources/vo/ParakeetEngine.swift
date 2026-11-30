@@ -22,10 +22,12 @@ struct ParakeetEngine: TranscriptionEngine {
         // The brief asks for under 1 s from end of speech to the finalized line, which
         // leaves no room for FluidAudio's 0.75 s default. The floor is one VAD frame, so
         // the one-frame compensation in fluidAudioMinSilence never goes below zero.
+        // FluidAudio checks the silence once per frame, so a value takes effect as
+        // ceil(value / 0.256) silent frames (docs/bench/parakeet-vs-apple.md).
         EngineOptionSpec(
             key: OptionKey.minSilence,
             kind: .double(default: 0.5, range: sileroFrameSeconds...5),
-            summary: "Seconds of silence after speech that end an utterance."
+            summary: "Seconds of silence after speech that end an utterance, rounded up to whole 256 ms VAD frames."
         ),
         // Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.
         EngineOptionSpec(
