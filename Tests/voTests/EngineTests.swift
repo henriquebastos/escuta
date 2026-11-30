@@ -1,0 +1,274 @@
+@preconcurrency import AVFoundation
+import Foundation
+import Testing
+@testable import vo
+
+/// Total seconds of PCM a `FakeEngine` session consumed before its input ended.
+private actor ConsumedAudio {
+    private(set) var seconds = 0.0
+    func record(_ s: Double) { seconds = s }
+}
+
+/// Engine with a scripted transcript. Each step's events are emitted once the session
+/// has consumed `afterSeconds` of input, and `atEnd` once the input ends, so the script
+/// stays tied to how much audio the pipeline actually delivered.
+private struct FakeEngine: TranscriptionEngine {
+    struct Step: Sendable {
+        let afterSeconds: Double
+        let events: [EngineEvent]
+    }
+
+    var sendsReady = true
+    var steps: [Step] = []
+    var atEnd: [EngineEvent] = []
+    var failure: (any Error & Sendable)? = nil
+    let consumed = ConsumedAudio()
+
+    func prepare() async throws {}
+
+    func inputFormat() async throws -> AVAudioFormat {
+        AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    }
+
+    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
+        AsyncThrowingStream { events in
+            let session = Task {
+                if sendsReady { events.yield(.ready) }
+                var seconds = 0.0
+                var pending = steps[...]
+                for await chunk in input {
+                    seconds += Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate
+                    while let step = pending.first, seconds >= step.afterSeconds {
+                        for event in step.events { events.yield(event) }
+                        pending.removeFirst()
+                    }
+                }
+                await consumed.record(seconds)
+                for event in atEnd { events.yield(event) }
+                if let failure {
+                    events.finish(throwing: failure)
+                } else {
+                    events.finish()
+                }
+            }
+            events.onTermination = { _ in session.cancel() }
+        }
+    }
+}
+
+private struct FakeEngineFailure: Error, Equatable {}
+
+private func segment(
+    _ text: String,
+    start: Double?,
+    end: Double?,
+    lang: String? = nil,
+    confidence: ChunkConfidence? = nil
+) -> EngineEvent {
+    .finalized(TranscriptSegment(text: text, start: start, end: end, lang: lang, confidence: confidence))
+}
+
+/// Write `seconds` of a 440 Hz tone as 16-bit 16 kHz mono WAV into a fresh temp dir.
+private func makeWAV(seconds: Double) throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vo-engine-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appendingPathComponent("input.wav")
+    let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: 16000,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+    ]
+    let frames = AVAudioFrameCount(seconds * 16000)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+    buffer.frameLength = frames
+    let samples = buffer.floatChannelData![0]
+    for i in 0..<Int(frames) {
+        samples[i] = 0.2 * sin(2 * .pi * 440 * Float(i) / 16000)
+    }
+    // Scoped so the file is closed (flushed) before the pipeline opens it.
+    do {
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
+    }
+    return url
+}
+
+/// Run `Pipeline` in file mode over a generated WAV with `engine`, rendering JSONL into
+/// a pipe, and return the parsed lines plus the error `run()` threw, if any.
+private func runFileMode(
+    engine: FakeEngine,
+    seconds: Double = 2.0,
+    translateTo target: String? = nil
+) async throws -> (lines: [[String: Any]], error: Error?) {
+    let url = try makeWAV(seconds: seconds)
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+    let pipe = Pipe()
+    let renderer = StreamRenderer(
+        mode: .jsonl,
+        sourceLang: "en-US",
+        targetLang: target ?? "",
+        translationEnabled: target != nil,
+        showChannelLabel: false,
+        out: pipe.fileHandleForWriting
+    )
+    let pipeline = Pipeline(
+        engine: engine,
+        sourceLocales: [Locale(identifier: "en-US")],
+        targetLocales: target.map { [Locale(identifier: $0)] },
+        renderer: renderer,
+        enableMic: false,
+        enableSpeaker: false,
+        voiceProcessing: false,
+        micDeviceID: nil,
+        speakerDeviceUID: nil,
+        inputURL: url
+    )
+
+    var thrown: Error?
+    do {
+        try await pipeline.run()
+    } catch {
+        thrown = error
+        await renderer.handle(.eof)
+        await renderer.flush()
+    }
+
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
+    let lines = String(decoding: data, as: UTF8.self)
+        .split(separator: "\n")
+        .compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        }
+    return (lines, thrown)
+}
+
+private func src(_ obj: [String: Any]) -> [String: Any]? { obj["src"] as? [String: Any] }
+private func dst(_ obj: [String: Any]) -> [String: Any]? { obj["dst"] as? [String: Any] }
+private func audio(_ obj: [String: Any]) -> [String: Any]? { obj["audio"] as? [String: Any] }
+
+@Suite("Transcription engine through Pipeline file mode")
+struct EngineTests {
+    /// Segments become JSONL in the order the engine finalizes them, with seq assigned
+    /// by the pipeline, audio offsets taken from the segment, and text untouched.
+    @Test func segmentsMapToJSONLInEngineOrder() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [segment("first", start: 0.25, end: 0.75)]),
+            .init(afterSeconds: 1.5, events: [segment("second", start: 1.0, end: 1.375)]),
+        ])
+        let (lines, error) = try await runFileMode(engine: engine)
+        #expect(error == nil)
+        try #require(lines.count == 2)
+
+        #expect(lines.map { $0["seq"] as? Int } == [0, 1])
+        #expect(lines.map { $0["channel"] as? String } == ["file", "file"])
+        #expect(lines.map { src($0)?["text"] as? String } == ["first", "second"])
+        #expect(audio(lines[0])?["start"] as? Double == 0.25)
+        #expect(audio(lines[0])?["end"] as? Double == 0.75)
+        #expect(audio(lines[1])?["start"] as? Double == 1.0)
+        #expect(audio(lines[1])?["end"] as? Double == 1.375)
+    }
+
+    /// File mode anchors timestamp to the local-TZ epoch plus the segment start, and a
+    /// segment with no start falls back to the epoch itself with `audio` omitted.
+    @Test func fileTimestampTracksSegmentStart() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [segment("timed", start: 1.25, end: 1.5)]),
+            .init(afterSeconds: 1.0, events: [segment("untimed", start: nil, end: nil)]),
+        ])
+        let (lines, _) = try await runFileMode(engine: engine)
+        try #require(lines.count == 2)
+
+        #expect((lines[0]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:01.250") == true)
+        #expect((lines[1]["timestamp"] as? String)?.hasPrefix("1970-01-01T00:00:00.000") == true)
+        #expect(audio(lines[1]) == nil)
+    }
+
+    /// Segments the engine only finalizes once the input ends (trailing speech at EOF)
+    /// still reach the output, and the engine saw the whole file before that.
+    @Test func trailingSegmentsAtEndOfInputAreEmitted() async throws {
+        let engine = FakeEngine(
+            steps: [.init(afterSeconds: 0.5, events: [segment("middle", start: 0.1, end: 0.4)])],
+            atEnd: [segment("tail", start: 1.5, end: 2.0)]
+        )
+        let (lines, error) = try await runFileMode(engine: engine, seconds: 2.0)
+        #expect(error == nil)
+        #expect(lines.map { src($0)?["text"] as? String } == ["middle", "tail"])
+        #expect(lines.map { $0["seq"] as? Int } == [0, 1])
+        #expect(abs(await engine.consumed.seconds - 2.0) < 0.001)
+    }
+
+    /// `src.lang` comes from the segment when the engine sets it, and falls back to the
+    /// configured source language when it does not.
+    @Test func srcLangComesFromTheSegment() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [
+                segment("olá", start: 0.1, end: 0.4, lang: "pt-BR"),
+                segment("hello", start: 0.5, end: 0.9),
+            ]),
+        ])
+        let (lines, _) = try await runFileMode(engine: engine)
+        #expect(lines.map { src($0)?["lang"] as? String } == ["pt-BR", "en-US"])
+    }
+
+    /// Confidence passes through unchanged, and a segment without it carries none.
+    @Test func confidencePassesThrough() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [
+                segment("sure", start: 0.1, end: 0.4, confidence: ChunkConfidence(mean: 0.9, min: 0.5)),
+                segment("unsure", start: 0.5, end: 0.9),
+            ]),
+        ])
+        let (lines, _) = try await runFileMode(engine: engine)
+        try #require(lines.count == 2)
+        let confidence = src(lines[0])?["confidence"] as? [String: Any]
+        #expect(confidence?["mean"] as? Double == 0.9)
+        #expect(confidence?["min"] as? Double == 0.5)
+        #expect(src(lines[1])?["confidence"] == nil)
+    }
+
+    /// Volatile previews and `.ready` never reach JSONL and never burn a seq.
+    @Test func volatileAndReadyStayOutOfJSONL() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.25, events: [.volatile(text: "hel"), .volatile(text: "hello wor"), .ready]),
+            .init(afterSeconds: 0.5, events: [segment("hello world", start: 0.0, end: 0.5)]),
+            .init(afterSeconds: 0.75, events: [.volatile(text: "next")]),
+        ])
+        let (lines, _) = try await runFileMode(engine: engine)
+        #expect(lines.count == 1)
+        #expect(lines.first?["seq"] as? Int == 0)
+        #expect(src(lines.first ?? [:])?["text"] as? String == "hello world")
+    }
+
+    /// Translation lanes exist whether or not the engine says `.ready`. A same-language
+    /// pair is echoed without the Translation framework, so this runs without TCC.
+    @Test(arguments: [true, false])
+    func translationRunsWithOrWithoutReady(sendsReady: Bool) async throws {
+        let engine = FakeEngine(
+            sendsReady: sendsReady,
+            steps: [.init(afterSeconds: 0.5, events: [segment("one", start: 0.1, end: 0.4)])],
+            atEnd: [segment("two", start: 1.0, end: 1.5)]
+        )
+        let (lines, error) = try await runFileMode(engine: engine, translateTo: "en-US")
+        #expect(error == nil)
+        #expect(lines.map { dst($0)?["text"] as? String } == ["one", "two"])
+        #expect(lines.map { dst($0)?["lang"] as? String } == ["en-US", "en-US"])
+    }
+
+    /// An engine failure surfaces from `run()`, after the segments it finalized first.
+    @Test func engineErrorPropagatesAfterEarlierSegments() async throws {
+        let engine = FakeEngine(
+            atEnd: [segment("before failure", start: 0.1, end: 0.4)],
+            failure: FakeEngineFailure()
+        )
+        let (lines, error) = try await runFileMode(engine: engine)
+        #expect(error as? FakeEngineFailure == FakeEngineFailure())
+        #expect(lines.map { src($0)?["text"] as? String } == ["before failure"])
+    }
+}
