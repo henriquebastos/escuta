@@ -11,11 +11,24 @@ struct DoctorReport: Sendable {
     let inputDevices: [AudioDeviceInfo]
     let foundationModelsAvailable: Bool
     let foundationModelsReason: String?
+    let configPath: String
+    let configExists: Bool
+    let configError: String?
+    let engineOptions: [EngineOptionsReport]
 }
 
-/// Print a full environment report: OS, speech models, translation languages, audio devices.
-func runDoctor(json: Bool) async throws {
-    let report = await gatherDoctorReport()
+/// One engine's effective options as a run with that engine would see them, or why
+/// they cannot be resolved.
+struct EngineOptionsReport: Sendable {
+    let engine: EngineKind
+    let options: [ResolvedEngineOption]
+    let error: String?
+}
+
+/// Print a full environment report: OS, speech models, translation languages, audio
+/// devices, engine options. `engineOptionAssignments` apply to `engine` only, as in a run.
+func runDoctor(json: Bool, engine: EngineKind, engineOptionAssignments: [String]) async throws {
+    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments)
     if json {
         try printDoctorJSON(report)
     } else {
@@ -28,7 +41,7 @@ func runDoctor(json: Bool) async throws {
 
 // MARK: - Gather
 
-private func gatherDoctorReport() async -> DoctorReport {
+private func gatherDoctorReport(engine selected: EngineKind, engineOptionAssignments: [String]) async -> DoctorReport {
     let osv = ProcessInfo.processInfo.operatingSystemVersion
     let osStr = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
     let osCompatible = osv.majorVersion >= 26
@@ -38,6 +51,17 @@ private func gatherDoctorReport() async -> DoctorReport {
     let devices = (try? collectInputDevices()) ?? []
     let fmStatus = Summarizer.availabilityStatus()
 
+    let configPath = EngineConfigFile.userPath
+    var configFile: EngineConfigFile?
+    var configError: String?
+    do {
+        configFile = try EngineConfigFile.load(path: configPath)
+    } catch {
+        configError = describeError(error)
+    }
+    let engineOptions = engineOptionsReports(
+        configFile: configFile, selected: selected, assignments: engineOptionAssignments)
+
     return DoctorReport(
         osVersion: osStr,
         osCompatible: osCompatible,
@@ -46,8 +70,38 @@ private func gatherDoctorReport() async -> DoctorReport {
         translationLanguages: translation,
         inputDevices: devices,
         foundationModelsAvailable: fmStatus.available,
-        foundationModelsReason: fmStatus.reason
+        foundationModelsReason: fmStatus.reason,
+        configPath: configPath,
+        configExists: configFile?.exists ?? FileManager.default.fileExists(atPath: configPath),
+        configError: configError,
+        engineOptions: engineOptions
     )
+}
+
+/// Every engine's options. `--engine-option` applies to the selected engine only, as it
+/// does in a run. A nil `configFile` failed to load, so no engine resolves.
+func engineOptionsReports(
+    configFile: EngineConfigFile?,
+    selected: EngineKind,
+    assignments: [String]
+) -> [EngineOptionsReport] {
+    EngineKind.allCases.map { engine in
+        guard let configFile else {
+            return EngineOptionsReport(engine: engine, options: [], error: "Not resolved, the config file has an error.")
+        }
+        do {
+            let options = try resolveEngineOptions(
+                engine: engine,
+                configFile: configFile,
+                assignments: engine == selected ? assignments : []
+            )
+            return EngineOptionsReport(engine: engine, options: options.resolved, error: nil)
+        } catch let error as ValidationError {
+            return EngineOptionsReport(engine: engine, options: [], error: error.message)
+        } catch {
+            return EngineOptionsReport(engine: engine, options: [], error: describeError(error))
+        }
+    }
 }
 
 // MARK: - Text output
@@ -82,6 +136,32 @@ private func printDoctorText(_ r: DoctorReport) {
         warn("Foundation Models unavailable: \(r.foundationModelsReason ?? "Unknown reason")")
     }
 
+    section("Engine options")
+    if let error = r.configError {
+        fail(error)
+    } else if r.configExists {
+        ok("Config file: \(r.configPath)")
+    } else {
+        ok("Config file: \(r.configPath) (not found, so code defaults apply)")
+    }
+    for engine in r.engineOptions {
+        print("    \(engine.engine.rawValue)")
+        if let error = engine.error {
+            for line in error.split(separator: "\n") { info("    \(line)") }
+        } else if engine.options.isEmpty {
+            info("  no options")
+        } else {
+            let keyWidth = engine.options.map(\.spec.key.count).max() ?? 0
+            let valueWidth = engine.options.map { "\($0.value) (\($0.source.rawValue))".count }.max() ?? 0
+            for option in engine.options {
+                let key = option.spec.key.padding(toLength: keyWidth, withPad: " ", startingAt: 0)
+                let value = "\(option.value) (\(option.source.rawValue))"
+                    .padding(toLength: valueWidth, withPad: " ", startingAt: 0)
+                info("  \(key)  \(value)  default \(option.spec.defaultValue), \(option.spec.constraint). \(option.spec.summary)")
+            }
+        }
+    }
+
     section("Input devices")
     if r.inputDevices.isEmpty {
         warn("No input devices found.")
@@ -107,6 +187,9 @@ private func printDoctorText(_ r: DoctorReport) {
     } else {
         fail("OS not compatible.")
     }
+    for engine in r.engineOptions where engine.error != nil {
+        warn("--engine \(engine.engine.rawValue) will fail until its options are fixed (see Engine options).")
+    }
 }
 
 // MARK: - JSON output
@@ -117,6 +200,11 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
     ]
     if let reason = r.foundationModelsReason {
         foundationModelsPayload["reason"] = reason
+    }
+
+    var configPayload: [String: Any] = ["path": r.configPath, "exists": r.configExists]
+    if let error = r.configError {
+        configPayload["error"] = error
     }
 
     let payload: [String: Any] = [
@@ -136,6 +224,8 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
             "languages": r.translationLanguages
         ] as [String: Any],
         "foundationModels": foundationModelsPayload,
+        "config": configPayload,
+        "engines": Dictionary(uniqueKeysWithValues: r.engineOptions.map { ($0.engine.rawValue, enginePayload($0)) }),
         "devices": r.inputDevices.map { d -> [String: Any] in
             [
                 "id": Int(d.id),
@@ -153,6 +243,40 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
     if let s = String(data: data, encoding: .utf8) {
         print(s)
     }
+}
+
+private func enginePayload(_ report: EngineOptionsReport) -> [String: Any] {
+    var payload: [String: Any] = ["options": report.options.map(optionPayload)]
+    if let error = report.error {
+        payload["error"] = error
+    }
+    return payload
+}
+
+private func optionPayload(_ option: ResolvedEngineOption) -> [String: Any] {
+    var payload: [String: Any] = [
+        "key": option.spec.key,
+        "description": option.spec.summary,
+        "default": option.spec.defaultValue.jsonObject,
+        "value": option.value.jsonObject,
+        "source": option.source.rawValue,
+    ]
+    switch option.spec.kind {
+    case .double(_, let range):
+        payload["type"] = "number"
+        payload["min"] = jsonNumber(range.lowerBound)
+        payload["max"] = jsonNumber(range.upperBound)
+    case .int(_, let range):
+        payload["type"] = "integer"
+        payload["min"] = range.lowerBound
+        payload["max"] = range.upperBound
+    case .bool:
+        payload["type"] = "boolean"
+    case .choice(_, let allowed):
+        payload["type"] = "string"
+        payload["allowed"] = allowed
+    }
+    return payload
 }
 
 // MARK: - Formatting helpers

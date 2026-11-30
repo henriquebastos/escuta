@@ -116,12 +116,18 @@ enum EngineOptionValue: Sendable, Equatable, CustomStringConvertible {
     /// The value as `JSONSerialization` writes it, for `--doctor --json`.
     var jsonObject: Any {
         switch self {
-        case .double(let value): value
+        case .double(let value): jsonNumber(value)
         case .int(let value): value
         case .bool(let value): value
         case .string(let value): value
         }
     }
+}
+
+/// A Double that `JSONSerialization` writes in its shortest round-trip form. Written
+/// as is, 0.4 comes out as 0.40000000000000002.
+func jsonNumber(_ value: Double) -> NSDecimalNumber {
+    NSDecimalNumber(string: String(value))
 }
 
 /// The layer an effective value came from. Each later case overrides the earlier ones.

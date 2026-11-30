@@ -270,6 +270,26 @@ struct EngineOptionsTests {
         #expect(listsEveryParakeetOption(message))
     }
 
+    // MARK: Doctor
+
+    @Test func doctorAppliesFlagsToTheSelectedEngineOnly() throws {
+        let file = try configFile(#"{"engines": {"parakeet": {"pre-roll": 0.3}}}"#)
+        let reports = engineOptionsReports(configFile: file, selected: .apple, assignments: ["min-silence=0.4"])
+        #expect(reports.map(\.engine) == [.apple, .parakeet])
+        #expect(reports[0].error == "--engine-option min-silence=0.4: engine apple has no options.")
+        #expect(reports[1].error == nil)
+        #expect(reports[1].options.first { $0.spec.key == "pre-roll" }?.source == .config)
+        #expect(reports[1].options.first { $0.spec.key == "min-silence" }?.source == .default)
+
+        let selected = engineOptionsReports(configFile: file, selected: .parakeet, assignments: ["min-silence=0.4"])
+        #expect(selected[1].options.first { $0.spec.key == "min-silence" }?.source == .cli)
+    }
+
+    @Test func doctorResolvesNoEngineWhenTheFileFailedToLoad() {
+        let reports = engineOptionsReports(configFile: nil, selected: .parakeet, assignments: [])
+        #expect(reports.allSatisfy { $0.options.isEmpty && $0.error != nil })
+    }
+
     // MARK: Engines
 
     @Test func appleDeclaresNoOptions() throws {
