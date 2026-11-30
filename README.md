@@ -164,7 +164,7 @@ Several `--src` locales are an `apple` feature. The `parakeet` and `external` en
 | `parakeet` | NVIDIA Parakeet TDT 0.6b v3 through FluidAudio, on-device on the Neural Engine | 25 European languages, `--src` optional | No |
 | `external:<cmd>` | Your command, one process per channel | Whatever the command handles | No |
 
-Without `--engine`, `vo` uses `apple`. Every JSONL line names its engine in `engine`.
+Without `--engine`, `vo` uses `defaults.engine` from the config file (see Engine options), and `apple` when that is not set either. Every JSONL line names its engine in `engine`.
 
 #### Parakeet
 
@@ -186,11 +186,45 @@ In the project's benchmark on an Apple M3 Pro, the median time from end of speec
 
 The first run downloads the models (see Models). It does not need the Speech Recognition permission.
 
+#### Engine options
+
+An engine can take options. Set one for a run with `--engine-option key=value` (repeatable, the last value of a key wins), or for every run in the config file. `vo --doctor` lists each engine's options with the value in effect and where it came from.
+
+The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.json`, and `~/.config/vo/config.json` without either. A missing file is fine, and `vo` never creates it.
+
+```json
+{
+  "defaults": {"engine": "parakeet"},
+  "engines": {
+    "parakeet": {"min-silence": 0.4}
+  }
+}
+```
+
+`defaults.engine` takes any `--engine` value, `external:<cmd>` included, and applies when `--engine` is not given. An option value comes from the engine's built-in default, then the config file, then `--engine-option`, and each later layer wins. An unknown engine or key, or a value of the wrong type or out of range, stops the run with an error that lists the valid options.
+
+`apple` has no options. The `parakeet` options tune where utterances are cut. Times are in seconds.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `min-silence` | 0.5 | 0.032 to 5 | Pause that ends an utterance while its speech is shorter than `silence-decay-start` |
+| `min-silence-floor` | 0.15 | 0.032 to 5 | Pause that ends an utterance once its speech reaches `silence-decay-end` |
+| `silence-decay-start` | 2 | 0 to 14 | Speech after which the required pause starts to shrink |
+| `silence-decay-end` | 6 | 0 to 14 | Speech at which the required pause reaches `min-silence-floor`, shrinking linearly from `silence-decay-start` |
+| `max-utterance` | 14 | 1 to 14 | Speech before an utterance is cut anyway |
+| `cut-lookback` | 3 | 0 to 5 | Span before `max-utterance` searched for the best point for that cut. 0 cuts at the limit |
+| `pre-roll` | 0.5 | 0 to 2 | Audio kept before the detected start of speech |
+| `post-roll` | 0.1 | 0 to 1 | Audio kept after the start of the pause that ends an utterance |
+| `vad-threshold` | 0.6 | 0.1 to 0.99 | Silero speech probability (not a time) that starts speech. A pause starts 0.15 below it. Lower hears quieter speech |
+
+[docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
+
 ### Flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--engine` | `apple` | Transcription engine, `apple`, `parakeet`, or `external:<cmd>` (see Transcription engines) |
+| `--engine` | `apple` | Transcription engine, `apple`, `parakeet`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
+| `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options) |
 | `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
