@@ -45,6 +45,10 @@ struct UtteranceSegmenter {
         /// Audio kept before the first speech frame of an utterance. Silero needs a few
         /// windows to rise, so the word onset sits slightly before that frame.
         var preRollSeconds = 0.5
+        /// Audio kept after the start of the pause that ends an utterance. Parakeet drops
+        /// the last words of an utterance that trails off into half a second of silence,
+        /// and the rest of the pause is only the cut waiting.
+        var postRollSeconds = 0.1
         /// Longest utterance before a forced cut. Parakeet TDT v3 encodes 15 s windows,
         /// so 14 s keeps every utterance inside one window.
         var maxUtteranceSeconds = 14.0
@@ -83,6 +87,7 @@ struct UtteranceSegmenter {
 
     let settings: Settings
     private let preRollSamples: Int
+    private let postRollSamples: Int
     private let maxUtteranceSamples: Int
     private let cutLookbackSamples: Int
 
@@ -110,6 +115,7 @@ struct UtteranceSegmenter {
         self.settings = settings
         let rate = Double(settings.sampleRate)
         preRollSamples = max(0, Int((settings.preRollSeconds * rate).rounded()))
+        postRollSamples = max(0, Int((settings.postRollSeconds * rate).rounded()))
         maxUtteranceSamples = max(1, Int((settings.maxUtteranceSeconds * rate).rounded()))
         // Below the maximum, so a forced cut always leaves a non-empty utterance.
         cutLookbackSamples = min(max(0, Int((settings.cutLookbackSeconds * rate).rounded())), maxUtteranceSamples - 1)
@@ -174,7 +180,7 @@ struct UtteranceSegmenter {
             }
 
             if let pause = pauseStart, cursor - pause >= requiredSilenceSamples(afterSpeech: pause - speechStart) {
-                closed.append(close(from: open, at: cursor, cut: .silence))
+                closed.append(close(from: open, at: min(pause + postRollSamples, cursor), cut: .silence))
                 openStart = nil
             } else if cursor - open >= maxUtteranceSamples {
                 closed.append(forceCut(from: open))

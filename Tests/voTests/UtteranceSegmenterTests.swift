@@ -36,6 +36,7 @@ private func tenthSettings() -> UtteranceSegmenter.Settings {
     settings.sampleRate = 100
     settings.frameSize = 10
     settings.preRollSeconds = 0.3
+    settings.postRollSeconds = 0.1
     settings.maxUtteranceSeconds = 8
     settings.speechThreshold = 0.6
     settings.silenceThreshold = 0.45
@@ -97,7 +98,8 @@ struct UtteranceSegmenterTests {
 
     /// Speech opens an utterance with the pre-roll before its first frame, and a pause
     /// of the minimum length closes it at the frame that completes the pause. The
-    /// utterance keeps the pause, and the decision point is the end of that frame.
+    /// utterance keeps the post-roll of the pause, and the decision point is the end of
+    /// that frame.
     @Test(arguments: [7, 10, 33])
     func pauseClosesUtteranceWithPreRoll(chunkSize: Int) async throws {
         let utterances = await segment(silence(10) + speech(10) + silence(8), chunkSize: chunkSize)
@@ -105,18 +107,20 @@ struct UtteranceSegmenterTests {
         let u = utterances[0]
         #expect(u.cut == .silence)
         #expect(u.startSample == 70)
-        #expect(u.endSample == 250)
+        #expect(u.endSample == 210)
         #expect(u.decidedAtSample == 250)
         #expect(u.start == 0.7)
-        #expect(u.end == 2.5)
+        #expect(u.end == 2.1)
         expectRamps(utterances)
     }
 
     /// The pre-roll cannot reach before the first sample or into the previous utterance.
     @Test func preRollIsClampedToRetainedAudio() async throws {
-        let utterances = await segment(silence(1) + speech(5) + silence(5) + speech(5) + silence(6))
-        #expect(utterances.map(\.startSample) == [0, 110])
-        #expect(utterances.map(\.endSample) == [110, 210])
+        var settings = tenthSettings()
+        settings.postRollSeconds = 0.4
+        let utterances = await segment(silence(1) + speech(5) + silence(5) + speech(5) + silence(6), settings: settings)
+        #expect(utterances.map(\.startSample) == [0, 100])
+        #expect(utterances.map(\.endSample) == [100, 200])
         expectRamps(utterances)
     }
 
@@ -127,7 +131,8 @@ struct UtteranceSegmenterTests {
         // The pause runs through two breaths and closes 5 frames after it started.
         let breathy = await segment(speech(5) + silence(2) + [breath, breath] + silence(1) + speech(3))
         #expect(breathy.map(\.cut) == [.silence, .endOfInput])
-        #expect(breathy.first?.endSample == 100)
+        #expect(breathy.first?.decidedAtSample == 100)
+        #expect(breathy.first?.endSample == 60)
         // A speech frame in the middle restarts the clock, so 4 + 4 frames never close it.
         let spoken = await segment(speech(5) + silence(4) + [0.6] + silence(4) + speech(3))
         #expect(spoken.map(\.cut) == [.endOfInput])
@@ -163,7 +168,8 @@ struct UtteranceSegmenterTests {
         // After 3.5 s of speech the pause needs 0.35 s, which 4 frames (0.4 s) meet.
         let long = await segment(speech(35) + silence(4) + speech(5) + silence(5))
         #expect(long.map(\.cut) == [.silence, .silence])
-        #expect(long.first?.endSample == 390)
+        #expect(long.first?.decidedAtSample == 390)
+        #expect(long.first?.endSample == 360)
         expectRamps(long)
     }
 
@@ -171,7 +177,7 @@ struct UtteranceSegmenterTests {
     @Test func floorEndsTheLongestUtterances() async throws {
         let utterances = await segment(speech(60) + silence(2) + speech(5) + silence(5))
         #expect(utterances.map(\.cut) == [.silence, .silence])
-        #expect(utterances.first?.endSample == 620)
+        #expect(utterances.first?.endSample == 610)
         #expect(utterances.first?.decidedAtSample == 620)
     }
 
@@ -232,7 +238,7 @@ struct UtteranceSegmenterTests {
         let utterances = await segment(speech(79) + silence(4) + speech(5) + silence(5))
         #expect(utterances.map(\.cut) == [.maxLength, .silence])
         #expect(utterances.map(\.startSample) == [0, 800])
-        #expect(utterances.map(\.endSample) == [800, 930])
+        #expect(utterances.map(\.endSample) == [800, 890])
         expectRamps(utterances)
     }
 

@@ -497,12 +497,13 @@ struct EngineTests {
     /// the VAD bounds and no confidence, an empty transcript burns no seq, speech open at
     /// the end of the file is still transcribed, and `lang` falls back to the label.
     @Test func parakeetSessionMapsUtterancesToSegments() async throws {
-        // 512-sample frames. Each pause is the default 0.5 s, 16 frames, and the
-        // default 0.5 s pre-roll reaches back to the start of the file or of the pause.
+        // 512-sample frames. Each pause is the default 0.5 s, 16 frames. An utterance
+        // keeps the first 0.1 s of its pause, and the next one's 0.5 s pre-roll reaches
+        // back to the start of the file or to the end of the previous utterance.
         let speech = { (frames: Int) in [Double](repeating: 1, count: frames) }
         let pause = { (frames: Int) in [Double](repeating: 0, count: frames) }
         let engine = ScriptedUtteranceEngine(
-            probabilities: pause(3) + speech(4) + pause(16) + speech(3) + pause(16) + speech(21),
+            probabilities: pause(3) + speech(20) + pause(16) + speech(3) + pause(16) + speech(5),
             answers: [
                 RecognizedUtterance(text: " first ", tokens: [
                     RecognizedToken(start: 0.25, end: 0.5, confidence: 0.9),
@@ -525,14 +526,14 @@ struct EngineTests {
         #expect(lines.map { src($0)?["lang"] as? String } == ["en-US", "en-US"])
         #expect(lines.map { $0["engine"] as? String } == ["parakeet", "parakeet"])
 
-        #expect(utterances.map(\.startSample) == [0, 23 * 512, 42 * 512])
+        #expect(utterances.map(\.startSample) == [0, 23 * 512 + 1600, 42 * 512 + 1600])
         #expect(abs((audio(lines[0])?["start"] as? Double ?? 0) - 0.25) < 0.001)
         #expect(abs((audio(lines[0])?["end"] as? Double ?? 0) - 0.625) < 0.001)
         let confidence = src(lines[0])?["confidence"] as? [String: Any]
         #expect(confidence?["mean"] as? Double == 0.8)
         #expect(confidence?["min"] as? Double == 0.7)
 
-        #expect(abs((audio(lines[1])?["start"] as? Double ?? 0) - Double(42 * 512) / 16000) < 0.001)
+        #expect(abs((audio(lines[1])?["start"] as? Double ?? 0) - Double(42 * 512 + 1600) / 16000) < 0.001)
         #expect(abs((audio(lines[1])?["end"] as? Double ?? 0) - 2.0) < 0.001)
         #expect(src(lines[1])?["confidence"] == nil)
     }

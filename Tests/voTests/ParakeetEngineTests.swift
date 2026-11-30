@@ -129,6 +129,33 @@ struct ParakeetEngineTests {
         #expect(traces.first?.silenceWait == 0)
     }
 
+    /// An utterance that gives no text yields no segment but is still traced, with
+    /// empty text, so the bench can count false starts.
+    @Test func emptyUtteranceIsTracedWithoutASegment() async throws {
+        let input = PCMInput(capacity: nil)
+        await input.send(try chunk(frames: 2000))
+        await input.finish()
+
+        let (events, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
+        var traces: [UtteranceTrace] = []
+        try await runUtteranceSession(
+            input: input,
+            events: continuation,
+            detect: { _ in 1 },
+            recognize: { _ in RecognizedUtterance(text: " ", tokens: []) },
+            trace: { traces.append($0) }
+        )
+        continuation.finish()
+
+        var finalized = 0
+        for try await event in events {
+            if case .finalized = event { finalized += 1 }
+        }
+        #expect(finalized == 0)
+        #expect(traces.map(\.text) == [""])
+        #expect(traces.first?.line(engine: "parakeet", channel: .mic).hasSuffix("text=\"\"") == true)
+    }
+
     /// Trace timing: the silence wait runs from the end of speech to the cut, and the
     /// live estimate adds the recognition time.
     @Test func traceSplitsLatency() {

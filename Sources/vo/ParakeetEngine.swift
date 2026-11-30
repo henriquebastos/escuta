@@ -21,6 +21,7 @@ struct ParakeetEngine: TranscriptionEngine {
         static let maxUtterance = "max-utterance"
         static let cutLookback = "cut-lookback"
         static let preRoll = "pre-roll"
+        static let postRoll = "post-roll"
         static let vadThreshold = "vad-threshold"
     }
 
@@ -66,6 +67,13 @@ struct ParakeetEngine: TranscriptionEngine {
             kind: .double(default: 0.5, range: 0...2),
             summary: "Seconds of audio kept before the detected start of speech."
         ),
+        // FluidAudio's speech padding. Parakeet drops the last words of an utterance
+        // that ends in the whole pause.
+        EngineOptionSpec(
+            key: OptionKey.postRoll,
+            kind: .double(default: 0.1, range: 0...1),
+            summary: "Seconds of audio kept after the start of the pause that ends an utterance."
+        ),
         // The 32 ms windows read narrowband (Bluetooth HFP) speech at 0.7 to 0.85, so
         // FluidAudio's 0.85, tuned for its 256 ms noisy-OR output, misses it.
         EngineOptionSpec(
@@ -94,6 +102,7 @@ struct ParakeetEngine: TranscriptionEngine {
         settings.maxUtteranceSeconds = options.double(OptionKey.maxUtterance)
         settings.cutLookbackSeconds = options.double(OptionKey.cutLookback)
         settings.preRollSeconds = options.double(OptionKey.preRoll)
+        settings.postRollSeconds = options.double(OptionKey.postRoll)
         let threshold = options.double(OptionKey.vadThreshold)
         settings.speechThreshold = threshold
         // Silero's own hysteresis offset.
@@ -423,14 +432,16 @@ func runUtteranceSession(
             let started = ContinuousClock.now
             let recognized = try await recognize(utterance)
             let elapsed = ContinuousClock.now - started
-            guard let segment = transcriptSegment(for: utterance, recognized: recognized) else { continue }
-            events.yield(.finalized(segment))
+            let segment = transcriptSegment(for: utterance, recognized: recognized)
+            if let segment { events.yield(.finalized(segment)) }
+            // An utterance without text is traced too, with empty text, because it is
+            // how a false start (the VAD opening on noise) shows up.
             if let trace {
                 trace(UtteranceTrace(
                     utterance: utterance,
-                    speechEnd: segment.end ?? utterance.end,
+                    speechEnd: segment?.end ?? utterance.end,
                     recognizeSeconds: elapsed / .seconds(1),
-                    text: segment.text
+                    text: segment?.text ?? ""
                 ))
             }
         }

@@ -59,7 +59,7 @@ private func validationMessage(_ body: () throws -> Any) -> String? {
 
 private let parakeetKeys = [
     "min-silence", "min-silence-floor", "silence-decay-start", "silence-decay-end",
-    "max-utterance", "cut-lookback", "pre-roll", "vad-threshold",
+    "max-utterance", "cut-lookback", "pre-roll", "post-roll", "vad-threshold",
 ]
 
 private func listsEveryParakeetOption(_ message: String?) -> Bool {
@@ -138,6 +138,7 @@ struct EngineOptionsTests {
             "max-utterance": "14 default",
             "cut-lookback": "3 default",
             "pre-roll": "0.5 default",
+            "post-roll": "0.1 default",
             "vad-threshold": "0.6 default",
         ])
         #expect(options.resolved.map(\.spec.key) == parakeetKeys)
@@ -157,6 +158,7 @@ struct EngineOptionsTests {
             "max-utterance": "14 default",
             "cut-lookback": "3 default",
             "pre-roll": "0.3 config",
+            "post-roll": "0.1 default",
             // The last of a repeated flag wins.
             "vad-threshold": "0.7 cli",
         ])
@@ -326,7 +328,7 @@ struct EngineOptionsTests {
             .parakeet,
             cli: [
                 "min-silence=0.3", "min-silence-floor=0.1", "silence-decay-start=2", "silence-decay-end=8",
-                "max-utterance=10", "cut-lookback=1.5", "pre-roll=0.2", "vad-threshold=0.7",
+                "max-utterance=10", "cut-lookback=1.5", "pre-roll=0.2", "post-roll=0.2", "vad-threshold=0.7",
             ])
         let settings = ParakeetEngine(hint: nil, options: options).segmenterSettings
         #expect(settings.minSilenceSeconds == 0.3)
@@ -336,6 +338,7 @@ struct EngineOptionsTests {
         #expect(settings.maxUtteranceSeconds == 10)
         #expect(settings.cutLookbackSeconds == 1.5)
         #expect(settings.preRollSeconds == 0.2)
+        #expect(settings.postRollSeconds == 0.2)
         #expect(settings.speechThreshold == 0.7)
     }
 }
