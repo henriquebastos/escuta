@@ -1,5 +1,5 @@
-//! Command line: `--channel mic|speaker --lang <bcp47> [--model <dir>]`, in
-//! any order. Unknown `--key value` pairs are kept aside so main can log and
+//! Parses `--channel mic|speaker --lang <bcp47> [--model <dir>]`, in any
+//! order. Unknown `--key value` pairs are kept aside so main can log and
 //! skip them, because vo may pass engine options that way later.
 
 use std::ffi::OsString;

@@ -148,7 +148,7 @@ fn emit(
 /// One stderr line per utterance. `est_live_ms` is the silence the VAD waited
 /// for plus the recognizer time, the end-of-speech-to-line latency a live
 /// stream would see. `lag_ms` measures the same from the wall clock and is
-/// only meaningful when stdin arrives at real time (for example `ffmpeg -re`).
+/// only meaningful when stdin is paced at real time from the first byte.
 fn trace(channel: &str, utterance: &Utterance, first_input: Option<Instant>) {
     let wait = utterance.decided_at - utterance.speech_end;
     let asr = utterance.recognize_time.as_secs_f64();
