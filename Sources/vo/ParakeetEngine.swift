@@ -197,8 +197,14 @@ private actor ParakeetModels {
         AppLogger.minimumLevel = .warning
         ModelRegistry.revisionOverrides.merge(parakeetModelRevisions) { _, pinned in pinned }
         let notice = DownloadNotice()
-        let asr = try await AsrModels.downloadAndLoad(version: .v3, progressHandler: notice.handler)
-        let vad = try await SileroWindowModel.load(progressHandler: notice.handler)
+        let asr: AsrModels
+        let vad: SileroWindowModel
+        do {
+            asr = try await AsrModels.downloadAndLoad(version: .v3, progressHandler: notice.handler)
+            vad = try await SileroWindowModel.load(progressHandler: notice.handler)
+        } catch {
+            throw parakeetModelLoadError(error)
+        }
 
         // CoreML pays a one-time cost on each model's first prediction. Paying it here,
         // before any capture, keeps it off the first utterance. The models are shared,
@@ -211,6 +217,14 @@ private actor ParakeetModels {
             of: [Float](repeating: 0, count: SileroWindowModel.windowSize), state: SileroWindowModel.State())
         return Loaded(asr: asr, vad: vad)
     }
+}
+
+/// A network failure while fetching the models gets a message that says an online run
+/// is needed. FluidAudio throws the bare `URLError`, and a cache from before the pinned
+/// revisions also needs one online run to be checked against it.
+func parakeetModelLoadError(_ error: Error) -> Error {
+    guard let urlError = error as? URLError else { return error }
+    return VoError.parakeetModelsUnreachable(underlying: urlError)
 }
 
 /// Prints one line the first time FluidAudio reports that it is fetching a model. A

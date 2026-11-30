@@ -1116,6 +1116,7 @@ enum VoError: Error, CustomStringConvertible {
     case externalEngineNotExecutable(path: String)
     case externalEngineStartFailed(path: String, reason: String)
     case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
+    case parakeetModelsUnreachable(underlying: Error)
 
     var description: String {
         switch self {
@@ -1134,6 +1135,13 @@ enum VoError: Error, CustomStringConvertible {
             let head = "Engine \(engine) on the \(channel.rawValue) channel \(reason)."
             guard !stderrTail.isEmpty else { return head + " It wrote nothing to stderr." }
             return ([head, "Its last stderr lines:"] + stderrTail.map { "  \($0)" }).joined(separator: "\n")
+
+        case .parakeetModelsUnreachable(let underlying):
+            return """
+            Could not reach Hugging Face to fetch or verify the Parakeet and Silero models: \(underlying.localizedDescription)
+            vo needs one online run to download them, or to check a cache left by an earlier vo
+            against the pinned revisions. Later runs need no network.
+            """
 
         case .noCompatibleAudioFormat:
             return "No audio format compatible with the transcription engine is available on this device."

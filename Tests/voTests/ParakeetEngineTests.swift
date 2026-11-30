@@ -214,4 +214,19 @@ struct ParakeetEngineTests {
             Repo.vad.remotePath, "silero-vad-unified-v6.0.0.mlmodelc/model.mil", revision: silero)
         #expect(url.path.contains("/resolve/\(silero)/"))
     }
+
+    /// A network failure while fetching the models becomes the error that asks for one
+    /// online run. Any other failure is reported as it is.
+    @Test func modelLoadNetworkFailureAsksForAnOnlineRun() {
+        let offline = parakeetModelLoadError(URLError(.notConnectedToInternet))
+        guard case VoError.parakeetModelsUnreachable = offline else {
+            Issue.record("expected parakeetModelsUnreachable, got \(offline)")
+            return
+        }
+        let other = parakeetModelLoadError(VoError.noCompatibleAudioFormat)
+        guard case VoError.noCompatibleAudioFormat = other else {
+            Issue.record("expected the error unchanged, got \(other)")
+            return
+        }
+    }
 }
