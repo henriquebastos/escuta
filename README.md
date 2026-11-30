@@ -7,11 +7,13 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 ## Features
 
 - Live transcription via Apple's [`SpeechTranscriber`](https://developer.apple.com/documentation/speech/speechtranscriber) (on-device, no network)
+- Choice of transcription engine via `--engine`. Apple's `SpeechTranscriber` (default), NVIDIA Parakeet TDT 0.6b v3 on the Neural Engine (on-device, models fetched once), or your own command
 - Live translation via [`TranslationSession`](https://developer.apple.com/documentation/translation/translationsession) (on-device)
-- Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` in one process)
+- Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` in one process, `apple` engine)
 - Mic and system speaker captured as separate channels
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Strict source-order output, even when translations arrive out of order
+- `Ctrl-C` finalizes the utterance in progress before exiting
 - TTY and JSONL output modes (auto-detected)
 - Wall-clock timestamps and audio time range per chunk
 - Transcription confidence per chunk (mean + min) in JSONL output
@@ -57,10 +59,14 @@ $ vo --summary min.md                 # Save summary directly to Markdown
 $ vo --summary min.md --summary-prompt "Extract decisions, action items, and key discussion points." # Meeting minutes
 $ vo --select-device                  # Pick & pin the mic / speaker at startup
 $ vo --json | jq                      # JSONL output for piping
+$ vo --engine parakeet                # Transcribe with Parakeet TDT v3 instead
+$ vo --engine external:my-engine      # Transcribe with your own command
 $ vo --doctor                         # Environment diagnostics
 ```
 
-`vo` opens the mic and system audio simultaneously, transcribes each channel with `SpeechTranscriber`, optionally translates each finalized chunk with `TranslationSession`, and prints results as you speak. Press `Ctrl-C` to stop and see a summary.
+`vo` opens the mic and system audio simultaneously, transcribes each channel with the selected engine (`SpeechTranscriber` by default), optionally translates each finalized chunk with `TranslationSession`, and prints results as you speak. Press `Ctrl-C` to stop and see a summary.
+
+On `Ctrl-C`, `vo` stops capture and lets the engine finalize the utterance in progress, so the last sentence still reaches the output and the transcript. It waits up to 3 s for that line and its translation, then finishes as usual. A second `Ctrl-C` exits at once, and an unsaved transcript stays in its temp file under `TMPDIR`.
 
 ### TTY output
 
@@ -86,12 +92,12 @@ Translation lines are shown in dim text under the source. Pairs are emitted in s
 `--json` forces JSONL. When STDOUT is not a TTY, JSONL is selected automatically.
 
 ```jsonl
-{"seq":0,"channel":"mic","timestamp":"2026-06-10T08:34:56.234+09:00","audio":{"start":0.124,"end":1.582},"src":{"lang":"en-US","text":"Hey, Tim.","confidence":{"mean":0.83,"min":0.62}},"dst":{"lang":"ja-JP","text":"ねえ、ティム。"}}
+{"seq":0,"engine":"apple","channel":"mic","timestamp":"2026-06-10T08:34:56.234+09:00","audio":{"start":0.124,"end":1.582},"src":{"lang":"en-US","text":"Hey, Tim.","confidence":{"mean":0.83,"min":0.62}},"dst":{"lang":"ja-JP","text":"ねえ、ティム。"}}
 ```
 
-`dst` is present only when `--dst` is given. `seq` is monotonic across both channels. `audio.start` / `audio.end` come from `SpeechTranscriber.Result.range`.
+`dst` is present only when `--dst` is given. `seq` is monotonic across both channels. `engine` names the transcription engine that produced the line (see Transcription engines). `audio.start` / `audio.end` come from the engine's segment times (`SpeechTranscriber.Result.range` for `apple`, token timings for `parakeet`).
 
-`src.confidence` reports the transcription's per-chunk confidence, with `mean` weighted across the chunk and `min` taken from its least-confident run. This is acoustic confidence rather than a correctness guarantee, so a low `min` is a useful cue that a chunk is worth re-listening to. There is no counterpart for `dst`, because the translation framework exposes no quality score. The object is omitted only when no confidence value is available.
+`src.confidence` reports the transcription's per-chunk confidence, with `mean` weighted across the chunk and `min` taken from its least-confident run (for `parakeet`, the mean and lowest token probability). This is acoustic confidence rather than a correctness guarantee, so a low `min` is a useful cue that a chunk is worth re-listening to. There is no counterpart for `dst`, because the translation framework exposes no quality score. The object is omitted only when no confidence value is available.
 
 ### Live interpretation with `say`
 
@@ -119,7 +125,7 @@ A pinned device that is unplugged mid-session goes quiet rather than rebuilding,
 
 ### Transcribing from a file
 
-`--input PATH` reads an on-disk audio file and feeds it through the same `SpeechTranscriber` + `TranslationSession` pipeline as live capture. Any format `AVAudioFile` accepts works (wav, m4a, mp3, caf, aiff, and so on). Processing is bounded by what the analyzer can do per chunk rather than by the file's playback length, so a long recording finishes in a fraction of its runtime on Apple Silicon.
+`--input PATH` reads an on-disk audio file and feeds it through the same engine + `TranslationSession` pipeline as live capture. Any format `AVAudioFile` accepts works (wav, m4a, mp3, caf, aiff, and so on). Processing is bounded by what the analyzer can do per chunk rather than by the file's playback length, so a long recording finishes in a fraction of its runtime on Apple Silicon.
 
 ```console
 $ vo --input meeting.m4a --src en-US --dst ja-JP > meeting.jsonl
@@ -150,11 +156,105 @@ $ vo --src en-US,ja-JP --dst ja-JP,ja-JP   # English in to ja, Japanese in passt
 $ vo --src en-US,ja-JP                     # transcribe-only, language auto-picked per utterance
 ```
 
+Several `--src` locales are an `apple` feature. The `parakeet` and `external` engines take one `--src` locale at most.
+
+### Transcription engines
+
+`--engine` picks the engine that turns speech into text. Capture, translation, and output work the same with each.
+
+| Engine | Runs | Languages | In-progress preview |
+|--------|------|-----------|---------------------|
+| `apple` (default) | Apple's `SpeechTranscriber`, on-device | Each `--src` locale, which must be in `SpeechTranscriber.supportedLocales` | Yes |
+| `parakeet` | NVIDIA Parakeet TDT 0.6b v3 through FluidAudio, on-device on the Neural Engine | 25 European languages, `--src` optional | No |
+| `external:<cmd>` | Your command, one process per channel | Whatever the command handles | No |
+
+Without `--engine`, `vo` uses `defaults.engine` from the config file (see Engine options), and `apple` when that is not set either. Every JSONL line names its engine in `engine`.
+
+#### Parakeet
+
+```console
+$ vo --engine parakeet                           # any of its languages, src.lang is und
+$ vo --engine parakeet --src pt-BR --dst en-US   # label as pt-BR and translate to English
+$ vo --engine parakeet --input meeting.m4a       # transcribe a file
+```
+
+`parakeet` runs NVIDIA's [Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) through [FluidAudio](https://github.com/FluidInference/FluidAudio) and Core ML. Silero VAD cuts each channel's audio into utterances at pauses, and each utterance is transcribed whole. A line appears once its utterance ends, so the live view shows no in-progress fragment.
+
+The model transcribes the 25 European languages it was trained on, whatever `--src` says, and it does not report which language it heard. So `--src` follows different rules than with `apple`.
+
+- `--src` is optional and takes one locale. It becomes `src.lang` on every line. For most European languages it also narrows the decoder to that language's script, which keeps out tokens of another alphabet but does not pick between languages that share one.
+- Without `--src`, `src.lang` is `und` (undetermined).
+- `--dst` needs an explicit `--src`, the language to translate from. Translation uses the same on-device `TranslationSession` as `apple`.
+
+In the project's benchmark on an Apple M3 Pro, the median time from end of speech to finalized line was 0.54 to 0.59 s for `parakeet` and 1.08 to 1.12 s for `apple` on the same generated speech. On natural speech `parakeet` took 0.61 s at the median and 0.86 s at the 90th percentile. See [docs/bench/parakeet-vs-apple.md](docs/bench/parakeet-vs-apple.md) and [docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md).
+
+The first run downloads the models (see Models). It does not need the Speech Recognition permission.
+
+#### Engine options
+
+An engine can take options. Set one for a run with `--engine-option key=value` (repeatable, the last value of a key wins), or for every run in the config file. `vo --doctor` lists each engine's options with the value in effect and where it came from.
+
+The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.json`, and `~/.config/vo/config.json` without either. A missing file is fine, and `vo` never creates it.
+
+```json
+{
+  "defaults": {"engine": "parakeet"},
+  "engines": {
+    "parakeet": {"min-silence": 0.4}
+  }
+}
+```
+
+`defaults.engine` takes any `--engine` value, `external:<cmd>` included, and applies when `--engine` is not given. An option value comes from the engine's built-in default, then the config file, then `--engine-option`, and each later layer wins. An unknown engine or key, or a value of the wrong type or out of range, stops the run with an error that lists the valid options.
+
+`apple` has no options. The `parakeet` options tune where utterances are cut. Times are in seconds.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `min-silence` | 0.5 | 0.032 to 5 | Pause that ends an utterance while its speech is shorter than `silence-decay-start` |
+| `min-silence-floor` | 0.15 | 0.032 to 5 | Pause that ends an utterance once its speech reaches `silence-decay-end` |
+| `silence-decay-start` | 2 | 0 to 14 | Speech after which the required pause starts to shrink |
+| `silence-decay-end` | 6 | 0 to 14 | Speech at which the required pause reaches `min-silence-floor`, shrinking linearly from `silence-decay-start` |
+| `max-utterance` | 14 | 1 to 14 | Speech before an utterance is cut anyway |
+| `cut-lookback` | 3 | 0 to 5 | Span before `max-utterance` searched for the best point for that cut. 0 cuts at the limit |
+| `pre-roll` | 0.5 | 0 to 2 | Audio kept before the detected start of speech |
+| `post-roll` | 0.1 | 0 to 1 | Audio kept after the start of the pause that ends an utterance |
+| `vad-threshold` | 0.6 | 0.1 to 0.99 | Silero speech probability (not a time) that starts speech. A pause starts 0.15 below it. Lower hears quieter speech |
+
+[docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
+
+`external` accepts any key and passes it to its command (see External engines).
+
+#### External engines
+
+`--engine external:<cmd>` runs a transcriber you provide. `<cmd>` is a path (`~` is expanded) or a name looked up in `PATH`. `vo` checks that it exists and is executable before capture starts, then starts it once per channel.
+
+```
+<cmd> --channel mic|speaker|file --lang <bcp47|und> [--key value]...
+```
+
+- `--channel` is `file` with `--input`. `--lang` is the `--src` locale, or `und` without one. Each engine option, from `--engine-option key=value` or the config file's `engines.external` section, follows as `--key value`. `channel` and `lang` are reserved.
+- stdin carries the audio as raw PCM, 16 kHz, mono, signed 16-bit little-endian, continuous.
+- stdout carries one JSON object per line, one per finalized segment, for example `{"start":0.0,"end":2.28,"text":"Hello.","lang":"en-US","confidence":0.92}`. Only `text` is required. Times are seconds from the first sample on stdin, and `vo` maps them to the session timeline. A `confidence` from 0 to 1 becomes both `src.confidence.mean` and `min`. A line that is not such an object is skipped with a warning on stderr.
+- An optional `{"ready":true}` line, once the model is loaded, tells `vo` to start its translation warm-up. An engine that never writes it still works.
+- stderr is for logs. `vo` forwards each line to its own stderr as `[engine <channel>] <line>`.
+- When the input ends (the end of an `--input` file, or Ctrl-C), `vo` closes stdin. The command should finalize what it holds, write its last lines, and exit 0. A non-zero exit, or any exit before `vo` closed stdin, ends the run with an error showing the exit status and the last stderr lines. A command still running when `vo` stops gets SIGTERM, then SIGKILL 2 s later.
+
+The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend on where the command is installed. The full contract is in [CLAUDE.md](CLAUDE.md#external-engine-contract).
+
+[examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs. Its README covers the build and the model download.
+
+```console
+$ vo --engine external:/path/to/engine-rs/target/release/engine-rs --src en-US
+```
+
 ### Flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--src` | system locale | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales` |
+| `--engine` | `apple` | Transcription engine, `apple`, `parakeet`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
+| `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options) |
+| `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
 | `--no-speaker` | (off, speaker on) | Disable system audio capture |
@@ -173,7 +273,9 @@ $ vo --src en-US,ja-JP                     # transcribe-only, language auto-pick
 
 - macOS 26+
 - Apple Silicon (Neural Engine)
-- TCC permissions: Microphone, Speech Recognition, and Audio Recording (speaker capture is on by default; disable it with `--no-speaker`)
+- TCC permissions: Microphone, Speech Recognition (`apple` engine only), and Audio Recording (speaker capture is on by default; disable it with `--no-speaker`)
+- `--engine parakeet`: about 470 MB of disk for its models, and network access on the first run (see Models)
+- `--engine external:<cmd>`: whatever the command needs
 
 ### Permissions attach to vo, not your terminal
 
@@ -189,6 +291,7 @@ This relies on a private macOS API and only applies to the released / `scripts/b
 `vo` runs entirely on-device, so the speech and translation models for your languages must be present locally.
 
 - **Speech model** (`--src`): downloaded automatically on first run. `vo` prints `Downloading speech model for <locale>…` to stderr and blocks until it finishes, so the first launch takes a few extra seconds.
+- **Parakeet models** (`--engine parakeet` only): Parakeet TDT 0.6b v3 and Silero VAD, about 470 MB, downloaded from Hugging Face on first use. `vo` prints `Downloading Parakeet TDT v3 and Silero VAD models…` to stderr and caches them in `~/Library/Application Support/FluidAudio/Models`. Both are pinned to fixed Hugging Face commits, so an upstream change cannot alter the transcription. A cache left by an earlier `vo` or another FluidAudio app needs one online run to be checked against those commits. Offline, that run exits with a message saying so. After it, runs make no network request. The cache is shared with other FluidAudio apps, and one that does not pin the same commits may replace the files, after which `vo` needs another online run. The first run of each new `vo` build also compiles the models for the Neural Engine, which takes about 16 s on an M3 Pro.
 - **Translation model** (`--src` → `--dst`): cannot be downloaded by `vo`. macOS only installs translation languages through a system UI, so install the pair yourself via **System Settings > General > Language & Region > Translation Languages**, then re-run. If the pair is missing, `vo` exits at startup with instructions instead of failing on every line.
 
 Run `vo --doctor` to see which speech models are installed and which translation languages are available on this device.
@@ -209,6 +312,8 @@ Run `vo --doctor` first. It reports the macOS version, which speech models are i
 **The mic keeps re-transcribing what the speakers play.** That is acoustic feedback between the speaker and the mic. Use headphones, drop one side with `--no-mic` / `--no-speaker`, or enable `--voice-processing` (echo cancellation, at the cost of lower system volume).
 
 **Output is JSONL when you expected the live view, or the reverse.** `vo` prints the ANSI live view only when STDOUT is a TTY and emits JSONL otherwise, so piping or redirecting switches it to JSONL. Pass `--json` to force JSONL explicitly. The startup banner and the per-channel device lines appear only in the TTY view.
+
+**`--engine parakeet` exits saying it could not reach Hugging Face.** The Parakeet models are not cached yet, or the cache has not been checked against the pinned commits (see Models). Run `vo --engine parakeet` once with network access. Later runs work offline.
 
 **Translation is missing or shows `[translation failed]`.** A missing or unsupported `--src → --dst` model is caught at startup, where `vo` exits with install instructions rather than running. Install the pair via System Settings > General > Language & Region > Translation Languages (see Models), then re-run. A `[translation failed: <error>]` line is a different case. It is a runtime failure of that one chunk's translation, with the cause in the message, while the rest of the session keeps going. Transcription itself works without `--dst`.
 

@@ -35,10 +35,11 @@ enum EngineEvent: Sendable {
 ///
 /// `transcribe` runs one session per channel. It consumes `input` and, once `input`
 /// ends, finalizes any trailing speech and finishes the returned stream. File mode
-/// always ends its input at EOF. Live input may never end: the pipeline, not the
-/// engine, owns live shutdown (the SIGINT handler exits the process), so an engine must
-/// not rely on end-of-input arriving and must stop when the returned stream is
-/// terminated by its consumer.
+/// ends its input at EOF, and Ctrl-C ends every input (`Pipeline.drain(timeout:)`), so
+/// the speech an engine holds then still reaches the transcript. The drain is bounded
+/// and the SIGINT handler then exits the process, so an engine must not rely on its
+/// stream being read to the end and must stop when the stream is terminated by its
+/// consumer.
 protocol TranscriptionEngine: Sendable {
     /// The options a user can set for this engine. Static so `--doctor` and option
     /// validation can read it without building an engine. The engine receives the
@@ -53,9 +54,9 @@ protocol TranscriptionEngine: Sendable {
     func inputFormat() async throws -> AVAudioFormat
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
     /// Release what outlives the process's own exit, such as child processes. Called
-    /// once on Ctrl-C, after capture stops and before the process exits. A session
-    /// stopped this way leaves its stream open, because live shutdown belongs to the
-    /// SIGINT handler.
+    /// on Ctrl-C after the drain has ended or timed out, and before the process exits.
+    /// A session stopped this way leaves its stream open, because shutdown belongs to
+    /// the SIGINT handler.
     func shutdown() async
 }
 
@@ -87,6 +88,14 @@ enum EngineSelection: Sendable, Equatable {
         case .apple: .apple
         case .parakeet: .parakeet
         case .external: .external
+        }
+    }
+
+    /// The `--engine` value that selects this engine, with the command as typed.
+    var flagValue: String {
+        switch self {
+        case .apple, .parakeet: kind.rawValue
+        case .external(let command): Self.externalPrefix + command
         }
     }
 }

@@ -53,6 +53,8 @@ private struct FakeEngine: TranscriptionEngine {
     /// After stopping early, keep the stream open until its consumer terminates it
     /// instead of finishing it.
     var holdsStreamOpen = false
+    /// Pause after each chunk, so a file run lasts long enough to be drained midway.
+    var chunkDelay: Duration? = nil
     let observed = EngineObservations()
     let ready = ReadyFlag()
 
@@ -78,9 +80,10 @@ private struct FakeEngine: TranscriptionEngine {
                         for event in step.events { events.yield(event) }
                         pending.removeFirst()
                     }
+                    await observed.record(seconds)
                     if let limit = stopsReadingAfterSeconds, seconds >= limit { break }
+                    if let chunkDelay { try? await Task.sleep(for: chunkDelay) }
                 }
-                await observed.record(seconds)
                 if holdsStreamOpen {
                     await observed.markHoldingStreamOpen()
                     // Cancelled through onTermination when the consumer goes away.
@@ -224,7 +227,8 @@ private func runFileMode(
     engine: some TranscriptionEngine,
     seconds: Double = 2.0,
     translateTo target: String? = nil,
-    onTranslationLanesStarted: (@Sendable () -> Void)? = nil
+    onTranslationLanesStarted: (@Sendable () -> Void)? = nil,
+    duringRun: (@Sendable (Pipeline) async -> Void)? = nil
 ) async throws -> (lines: [[String: Any]], error: Error?) {
     let url = try makeWAV(seconds: seconds)
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -253,10 +257,13 @@ private func runFileMode(
         onTranslationLanesStarted: onTranslationLanesStarted
     )
 
+    let concurrent = duringRun.map { action in Task { await action(pipeline) } }
     var thrown: Error?
     do {
         try await pipeline.run()
+        await concurrent?.value
     } catch {
+        concurrent?.cancel()
         thrown = error
         await renderer.handle(.eof)
         await renderer.flush()
@@ -271,6 +278,16 @@ private func runFileMode(
             (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
         }
     return (lines, thrown)
+}
+
+/// What `Pipeline.drain(timeout:)` returned and how long it took.
+private actor DrainResult {
+    struct Value: Sendable {
+        let complete: Bool
+        let elapsed: Duration
+    }
+    private(set) var value: Value?
+    func record(complete: Bool, elapsed: Duration) { value = Value(complete: complete, elapsed: elapsed) }
 }
 
 /// What a file-mode run produced, in a Sendable form that can leave a Task.
@@ -501,6 +518,120 @@ struct EngineTests {
         }
         let finished = try #require(outcome, "run() did not return after cancellation")
         #expect(finished.error is CancellationError)
+    }
+
+    /// Ctrl-C's drain ends the input midway through the file, and the utterance the
+    /// engine only finalizes at end of input still reaches the output, before the file
+    /// would have run out.
+    @Test func drainFinalizesTheUtteranceTheEngineHolds() async throws {
+        let engine = FakeEngine(
+            steps: [.init(afterSeconds: 0.25, events: [segment("first", start: 0.0, end: 0.25)])],
+            atEnd: [segment("held", start: 0.5, end: 1.0)],
+            chunkDelay: .milliseconds(20)
+        )
+        let drained = DrainResult()
+        let outcome = try await withDeadline(seconds: 20) {
+            let (lines, error) = try await runFileMode(engine: engine, seconds: 30.0, duringRun: { pipeline in
+                while await engine.observed.seconds < 1.0 {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                let started = ContinuousClock.now
+                let complete = await pipeline.drain(timeout: .seconds(3))
+                await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
+            })
+            return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
+        }
+        let finished = try #require(outcome, "run() did not return after the drain")
+        #expect(finished.error == nil)
+        #expect(finished.texts == ["first", "held"])
+        let result = try #require(await drained.value)
+        #expect(result.complete)
+        #expect(result.elapsed < .seconds(3))
+        // The input that was queued when the drain began is still fed, about 2.5 s.
+        #expect(await engine.observed.seconds < 10.0)
+    }
+
+    /// An engine that does not finish its stream when the input ends cannot hold Ctrl-C
+    /// past the drain timeout.
+    @Test func drainGivesUpAfterItsTimeout() async throws {
+        let engine = FakeEngine(stopsReadingAfterSeconds: 0.5, holdsStreamOpen: true)
+        let drained = DrainResult()
+        let outcome = try await withDeadline(seconds: 10) {
+            let run = Task {
+                _ = try await runFileMode(engine: engine, seconds: 10.0, duringRun: { pipeline in
+                    while await !engine.observed.holdingStreamOpen {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    let started = ContinuousClock.now
+                    let complete = await pipeline.drain(timeout: .milliseconds(300))
+                    await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
+                })
+            }
+            while await drained.value == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            run.cancel()
+            _ = try? await run.value
+            return await drained.value
+        }
+        let returned = try #require(outcome, "the drain did not return")
+        let result = try #require(returned)
+        #expect(!result.complete)
+        #expect(result.elapsed >= .milliseconds(300))
+        #expect(result.elapsed < .seconds(2))
+    }
+
+    /// An external engine is drained through its normal end of input: its stdin closes
+    /// midway through the file, and the line it writes after that arrives. The fake
+    /// reads at about ten times real time, so the whole file would take seconds.
+    @Test func drainClosesAnExternalEngineStdin() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-drain-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("fake-engine").path
+        try #"""
+        #!/bin/sh
+        DIR="$(dirname "$0")"
+        echo '{"ready":true}'
+        total=0
+        while :; do
+          dd bs=16000 count=1 of="$DIR/chunk" 2>/dev/null
+          size=$(wc -c < "$DIR/chunk")
+          [ "$size" -gt 0 ] || break
+          total=$((total + size))
+          echo "$total" > "$DIR/progress"
+          sleep 0.05
+        done
+        echo "$total" > "$DIR/total"
+        echo '{"start":0.5,"end":1,"text":"after stdin closed"}'
+        """#.write(toFile: script, atomically: true, encoding: .utf8)
+        chmod(script, 0o755)
+
+        let engine = ExternalEngine(command: script, language: "und", log: { _ in })
+        let drained = DrainResult()
+        let progress = dir.appendingPathComponent("progress")
+        let seconds = 30.0
+        let outcome = try await withDeadline(seconds: 20) {
+            let (lines, error) = try await runFileMode(engine: engine, seconds: seconds, duringRun: { pipeline in
+                while !FileManager.default.fileExists(atPath: progress.path) {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                let started = ContinuousClock.now
+                let complete = await pipeline.drain(timeout: .seconds(3))
+                await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
+            })
+            return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
+        }
+        let finished = try #require(outcome, "run() did not return after the drain")
+        #expect(finished.error == nil)
+        #expect(finished.texts == ["after stdin closed"])
+        let result = try #require(await drained.value)
+        #expect(result.complete)
+        let total = try #require(Int(try String(contentsOf: dir.appendingPathComponent("total"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(total > 0)
+        #expect(total < Int(seconds * 16000 * 2) / 2)
     }
 
     /// File mode feeds the engine through a bounded input, which is what keeps memory

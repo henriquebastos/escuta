@@ -10,7 +10,7 @@ This is the evidence for step 2 of `docs/brief.md`. `scripts/bench.sh --cold` pr
 | OS | macOS 26.6.2 (25G83) |
 | vo | 0.11.0, debug build (`swift build`) |
 | apple | SpeechAnalyzer + SpeechTranscriber as shipped with macOS 25G83, on-device assets for en-US and pt-BR |
-| parakeet | FluidAudio 0.18.5. Parakeet TDT 0.6b v3 CoreML (`FluidInference/parakeet-tdt-0.6b-v3-coreml`, FluidAudio's default int8 encoder) and Silero VAD v6.2.1 (`FluidInference/silero-vad-coreml`, `silero-vad-unified-256ms-v6.2.1`). FluidAudio fetches both from the Hugging Face `main` branch, unpinned, so these are the files as of 2026-11-29 |
+| parakeet | FluidAudio 0.18.5. Parakeet TDT 0.6b v3 CoreML (`FluidInference/parakeet-tdt-0.6b-v3-coreml`, FluidAudio's default int8 encoder) and Silero VAD v6.2.1 (`FluidInference/silero-vad-coreml`, `silero-vad-unified-256ms-v6.2.1`). FluidAudio fetched both from the Hugging Face `main` branch, unpinned, so these are the files as of 2026-11-29. vo now pins them to those commits (`7dd20fe6b1797d35f5e3307e8b1732d9a178edfe` and `b419383c55c110e2c9271fa6ee0ea83d03c70d96`) |
 | Parakeet settings | 0.5 s minimum silence, 14 s maximum utterance, 0.5 s pre-roll, VAD threshold 0.85 (FluidAudio default) |
 | en-US audio | `say -v Samantha`, 5 sentences, 1.5 s pauses, 28.0 s |
 | pt-BR audio | `say -v Luciana`, 5 sentences, 1.5 s pauses, 34.3 s |

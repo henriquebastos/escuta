@@ -118,12 +118,12 @@ struct SourceLanguagesTests {
 
     // MARK: CLI
 
-    /// Vo keeps --src nil when it is not given, so the rules can tell an explicit
-    /// --src from the default.
+    /// Vo keeps --src and --engine nil when they are not given, so the rules can tell
+    /// an explicit --src from the default and the config file can choose the engine.
     @Test func srcIsNilUnlessGiven() throws {
         #expect(try Vo.parse([]).src == nil)
         #expect(try Vo.parse(["--src", "pt-BR"]).src == "pt-BR")
-        #expect(try Vo.parse([]).engine == .apple)
+        #expect(try Vo.parse([]).engine == nil)
         #expect(try Vo.parse(["--engine", "parakeet"]).engine == .parakeet)
     }
 
@@ -131,7 +131,7 @@ struct SourceLanguagesTests {
     /// command, is refused by the parser.
     @Test func externalEngineTakesItsCommandAfterTheColon() throws {
         #expect(try Vo.parse(["--engine", "external:~/bin/engine-rs"]).engine == .external(command: "~/bin/engine-rs"))
-        #expect(try Vo.parse(["--engine", "external:engine-rs"]).engine.kind == .external)
+        #expect(try Vo.parse(["--engine", "external:engine-rs"]).engine?.kind == .external)
         #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external"]) }
         #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external:"]) }
         #expect(throws: (any Error).self) { try Vo.parse(["--engine", "whisper"]) }

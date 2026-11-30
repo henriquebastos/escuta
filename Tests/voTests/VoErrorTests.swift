@@ -180,4 +180,16 @@ struct VoErrorTests {
         #expect(msg.contains("Failed to generate summary"))
         #expect(msg.contains("Context window exceeded"))
     }
+
+    /// Unreachable model downloads name the network error and say one online run is
+    /// needed, also for a cache that predates the pinned revisions.
+    @Test func parakeetModelsUnreachableAsksForAnOnlineRun() {
+        let err = VoError.parakeetModelsUnreachable(underlying: URLError(.notConnectedToInternet))
+        let msg = err.description
+
+        #expect(msg.contains("Hugging Face"))
+        #expect(msg.contains(URLError(.notConnectedToInternet).localizedDescription))
+        #expect(msg.contains("one online run"))
+        #expect(msg.contains("pinned revisions"))
+    }
 }

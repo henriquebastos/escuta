@@ -100,4 +100,4 @@ One word is about 0.1% of WER, so WER differences under 0.3% are noise.
 
 - Generated speech, one machine, one run per config. The TTS pauses are cleaner than a meeting's.
 - The decay trades longer phrases for more lines. With the same WER, lines are about twice as many and half as long, and a few end at a hesitation ("and uh / That's it").
-- The Silero file comes from the Hugging Face `main` branch, unpinned, like the rest of FluidAudio's models.
+- The Silero file came from the Hugging Face `main` branch, unpinned, like the rest of FluidAudio's models. vo now pins `silero-vad-coreml` to `b419383c55c110e2c9271fa6ee0ea83d03c70d96` and `parakeet-tdt-0.6b-v3-coreml` to `7dd20fe6b1797d35f5e3307e8b1732d9a178edfe`, the commits whose files these runs used.
