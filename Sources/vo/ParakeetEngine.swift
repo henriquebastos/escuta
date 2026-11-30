@@ -164,6 +164,16 @@ struct ParakeetEngine: TranscriptionEngine {
 /// lines a second per channel, to tune the endpointing options on real audio.
 private let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
 
+/// The Hugging Face commits vo loads its models from, keyed by repository. FluidAudio
+/// fetches `main` by default, so an upstream push would silently change transcription
+/// and endpointing, which docs/bench calibrated against. The Silero entry also covers
+/// the 32 ms model vo loads from that repository. Moving a revision is a model change
+/// that needs the bench rerun.
+let parakeetModelRevisions: [String: String] = [
+    Repo.parakeetV3.remotePath: "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
+    Repo.vad.remotePath: "b419383c55c110e2c9271fa6ee0ea83d03c70d96",
+]
+
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
 /// happens once even when callers race.
 private actor ParakeetModels {
@@ -185,6 +195,7 @@ private actor ParakeetModels {
         // FluidAudio's debug builds mirror every log line, transcript text included, to
         // stderr. Warnings and errors are enough next to vo's own notices.
         AppLogger.minimumLevel = .warning
+        ModelRegistry.revisionOverrides.merge(parakeetModelRevisions) { _, pinned in pinned }
         let notice = DownloadNotice()
         let asr = try await AsrModels.downloadAndLoad(version: .v3, progressHandler: notice.handler)
         let vad = try await SileroWindowModel.load(progressHandler: notice.handler)

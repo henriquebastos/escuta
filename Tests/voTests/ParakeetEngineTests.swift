@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import FluidAudio
 import Foundation
 import Testing
 @testable import vo
@@ -198,5 +199,19 @@ struct ParakeetEngineTests {
         let settings = ParakeetEngine(hint: nil, options: options).segmenterSettings
         #expect(settings.speechThreshold == 0.1)
         #expect(settings.silenceThreshold == 0.01)
+    }
+
+    /// Both repositories vo downloads from are pinned to a full commit hash, never a
+    /// branch, so FluidAudio's file URLs resolve that commit.
+    @Test func modelRevisionsPinBothRepositoriesToCommits() throws {
+        #expect(Set(parakeetModelRevisions.keys) == [Repo.parakeetV3.remotePath, Repo.vad.remotePath])
+        for revision in parakeetModelRevisions.values {
+            #expect(revision.count == 40)
+            #expect(revision.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+        }
+        let silero = try #require(parakeetModelRevisions[Repo.vad.remotePath])
+        let url = try ModelRegistry.resolveModel(
+            Repo.vad.remotePath, "silero-vad-unified-v6.0.0.mlmodelc/model.mil", revision: silero)
+        #expect(url.path.contains("/resolve/\(silero)/"))
     }
 }
