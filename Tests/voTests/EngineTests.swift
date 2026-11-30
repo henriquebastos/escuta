@@ -3,10 +3,13 @@ import Foundation
 import Testing
 @testable import vo
 
-/// Total seconds of PCM a `FakeEngine` session consumed before its input ended.
+/// Total seconds of PCM a `FakeEngine` session consumed before its input ended, and
+/// whether it is holding its stream open after stopping early.
 private actor ConsumedAudio {
     private(set) var seconds = 0.0
+    private(set) var holdingStreamOpen = false
     func record(_ s: Double) { seconds = s }
+    func markHoldingStreamOpen() { holdingStreamOpen = true }
 }
 
 /// Engine with a scripted transcript. Each step's events are emitted once the session
@@ -25,6 +28,9 @@ private struct FakeEngine: TranscriptionEngine {
     /// Stop reading the input once this much has been consumed and finish the stream,
     /// as an engine whose session ends early would. Nil reads until the input ends.
     var stopsReadingAfterSeconds: Double? = nil
+    /// After stopping early, keep the stream open until its consumer terminates it
+    /// instead of finishing it.
+    var holdsStreamOpen = false
     let consumed = ConsumedAudio()
 
     func prepare() async throws {}
@@ -48,6 +54,11 @@ private struct FakeEngine: TranscriptionEngine {
                     if let limit = stopsReadingAfterSeconds, seconds >= limit { break }
                 }
                 await consumed.record(seconds)
+                if holdsStreamOpen {
+                    await consumed.markHoldingStreamOpen()
+                    // Cancelled through onTermination when the consumer goes away.
+                    try? await Task.sleep(for: .seconds(3600))
+                }
                 for event in atEnd { events.yield(event) }
                 if let failure {
                     events.finish(throwing: failure)
@@ -327,5 +338,25 @@ struct EngineTests {
         #expect(finished.error == nil)
         #expect(finished.texts == ["early"])
         #expect(await engine.consumed.seconds < 1.0)
+    }
+
+    /// Cancelling a file-mode run whose engine is still open makes `run()` throw
+    /// CancellationError, so the channel takes its error path (translators cancelled)
+    /// rather than the normal end that waits for pending translations.
+    @Test func cancelledRunThrowsCancellation() async throws {
+        let engine = FakeEngine(stopsReadingAfterSeconds: 0.5, holdsStreamOpen: true)
+        let outcome = try await withDeadline(seconds: 10) {
+            let run = Task {
+                let (lines, error) = try await runFileMode(engine: engine, seconds: 10.0)
+                return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
+            }
+            while await !engine.consumed.holdingStreamOpen {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            run.cancel()
+            return try await run.value
+        }
+        let finished = try #require(outcome, "run() did not return after cancellation")
+        #expect(finished.error is CancellationError)
     }
 }

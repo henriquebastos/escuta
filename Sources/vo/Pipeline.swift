@@ -348,6 +348,9 @@ struct Pipeline {
                 lanes: lanes,
                 timestampFor: { _ in Date() }
             )
+            // A cancelled consumer sees the event stream end rather than throw, so take
+            // the catch path here instead of waiting on in-flight translations.
+            try Task.checkCancellation()
         } catch {
             resampler.cancel()
             await input.finish()
@@ -678,6 +681,8 @@ struct Pipeline {
                 // as audio.start = 0 (the local-TZ epoch), not Unix epoch 00:00Z.
                 timestampFor: { start in localEpoch.addingTimeInterval(start ?? 0) }
             )
+            // See runChannel for why a cancelled channel must throw here.
+            try Task.checkCancellation()
         } catch {
             resampler.cancel()
             // Close the bounded input so a resampler suspended in `send` (input full at
