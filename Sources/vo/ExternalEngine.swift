@@ -153,8 +153,9 @@ private func runExternalEngineSession(
     let inputEnded = await writer.value
     await process.closeStdin()
 
-    // A child stopped by shutdown (Ctrl-C) leaves the stream open, because the SIGINT
-    // handler owns live shutdown and a finished stream would let pipeline.run() race it.
+    // A child stopped by shutdown (Ctrl-C, once the drain has ended or timed out) leaves
+    // the stream open. Its exit is not a failure to report, and the SIGINT handler
+    // finalizes the session.
     // A cancelled session has lost its consumer.
     if process.terminationRequested || Task.isCancelled { return }
     if status == 0 && inputEnded {

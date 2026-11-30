@@ -216,25 +216,32 @@ func runListen(
         }
     }
 
-    // pipeline.cancel() lets pipeline.run() below return, so after SIGINT the natural
-    // completion path races the handler to finalizeSession. The gate makes exactly one
-    // of them finalize (a double run would print the save prompt and summary twice and
-    // have two readLine calls fighting over stdin).
+    // The Ctrl-C drain ends the engine inputs, which lets pipeline.run() below return,
+    // and a file can reach EOF on its own. The gate makes exactly one of the handler and
+    // the natural completion path finalize (a double run would print the save prompt
+    // and summary twice and have two readLine calls fighting over stdin).
     let finalizeGate = FinalizeGate()
 
     let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
     signalSource.setEventHandler {
         Task {
-            // Stop the audio sources before the save prompt blocks. Otherwise mic
-            // and speaker capture keep running for as long as the user is reading
-            // the prompt, which is wasted work and a small privacy footgun.
-            await pipeline.cancel()
+            // Claimed before the drain, so the natural path that the drain releases
+            // parks instead of finalizing, and a Ctrl-C during the drain exits hard.
             guard await finalizeGate.claim() else {
-                // Finalization is already underway (a repeat Ctrl-C, likely at the
-                // save prompt). Abort hard but leave the temp file in place so the
-                // captured session is still recoverable.
+                // Finalization is already underway (a repeat Ctrl-C, during the drain
+                // or at the save prompt). Abort hard but leave the temp file in place
+                // so the captured session is still recoverable.
+                await pipeline.cancel()
                 Foundation.exit(130)
             }
+            // Stop the audio sources before the save prompt blocks, and let the engines
+            // finalize what they still hold, so the last sentence before Ctrl-C reaches
+            // the transcript. Capture stopping first also means the mic is off while
+            // the user reads the prompt.
+            let drainStarted = ContinuousClock.now
+            let drained = await pipeline.drain(timeout: Pipeline.drainTimeout)
+            emitTrace(String(format: "vo trace: drain=%.3f complete=%@", (ContinuousClock.now - drainStarted) / .seconds(1), drained ? "true" : "false"))
+            await pipeline.cancel()
             await renderer.handle(.eof)
             await renderer.flush()
             let count = await renderer.utteranceCount
@@ -252,9 +259,15 @@ func runListen(
     signal(SIGINT, SIG_IGN)
     signalSource.resume()
 
-    try await pipeline.run()
+    var runError: Error?
+    do {
+        try await pipeline.run()
+    } catch {
+        runError = error
+    }
 
     if await finalizeGate.claim() {
+        if let runError { throw runError }
         let count = await renderer.utteranceCount
         await finalizeSession(
             sessionLog: sessionLog,
@@ -266,7 +279,9 @@ func runListen(
         )
     } else {
         // The SIGINT handler claimed finalization and will exit the process.
-        // Returning here would tear it down mid-prompt, so park until that exit.
+        // Returning or throwing here would tear it down mid-drain or mid-prompt, so
+        // report a failure the drain surfaced and park until that exit.
+        if let runError { emitProgress(describeError(runError)) }
         // The handler calls Foundation.exit long before one interval elapses, so
         // a long interval (rather than once per second) just avoids needless
         // wakeups while we wait. The loop reparks if the sleep is ever cancelled.

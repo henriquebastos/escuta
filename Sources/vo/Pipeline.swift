@@ -90,6 +90,69 @@ actor StopRegistry {
     }
 }
 
+/// Ends every running channel's engine input on Ctrl-C and reports when the channels
+/// have drained, so the speech an engine still holds (an utterance not yet cut, a
+/// volatile tail, a child's buffered audio) is finalized the way it is at file EOF
+/// instead of being lost.
+actor ChannelDrain {
+    private var draining = false
+    private var nextChannelID = 0
+    private var running: Set<Int> = []
+    private var inputEnders: [Int: @Sendable () async -> Void] = [:]
+    private var nextWaiterID = 0
+    private var waiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+
+    /// Register a channel whose engine session is running, with how to end its input.
+    /// Once a drain has begun, the input ends at once, so a channel that finished
+    /// starting after Ctrl-C does not hold the drain until its timeout.
+    func channelStarted(endInput: @escaping @Sendable () async -> Void) -> Int {
+        let id = nextChannelID
+        nextChannelID += 1
+        running.insert(id)
+        if draining {
+            Task { await endInput() }
+        } else {
+            inputEnders[id] = endInput
+        }
+        return id
+    }
+
+    /// The channel has forwarded its last event and its translations have landed.
+    func channelEnded(_ id: Int) {
+        running.remove(id)
+        inputEnders[id] = nil
+        guard running.isEmpty else { return }
+        let all = waiters.values
+        waiters.removeAll()
+        for waiter in all { waiter.resume(returning: true) }
+    }
+
+    /// End every channel's input, then wait until every channel has ended or `timeout`
+    /// has passed. True when they all ended. The inputs end in their own tasks, so one
+    /// that cannot end (a capture stuck in a reopen backoff) cannot stall the timeout.
+    func drain(timeout: Duration) async -> Bool {
+        if !draining {
+            draining = true
+            for endInput in inputEnders.values { Task { await endInput() } }
+            inputEnders.removeAll()
+        }
+        if running.isEmpty { return true }
+        let id = nextWaiterID
+        nextWaiterID += 1
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            self.expire(id)
+        }
+        let drained = await withCheckedContinuation { waiters[id] = $0 }
+        timer.cancel()
+        return drained
+    }
+
+    private func expire(_ id: Int) {
+        waiters.removeValue(forKey: id)?.resume(returning: false)
+    }
+}
+
 /// Coordinates a channel's device-follow rebind between the device-change callback
 /// (which fires on the main queue, where DefaultDeviceChangeListener installs it) and
 /// the feeder task that pulls audio buffers.
@@ -189,6 +252,8 @@ struct Pipeline {
     /// Lets callers (notably the SIGINT handler in Listen.swift) stop every active
     /// audio source without having to wait for `run()` to unwind on its own.
     let stops: StopRegistry = StopRegistry()
+    /// Ends the channels' engine inputs on Ctrl-C (`drain(timeout:)`).
+    let drains: ChannelDrain = ChannelDrain()
     /// Called each time a channel builds its translation lanes. Tests use it to check
     /// that lanes wait for the engine's `.ready`, which no output reveals.
     var onTranslationLanesStarted: (@Sendable () -> Void)? = nil
@@ -264,10 +329,26 @@ struct Pipeline {
         await renderer.flush()
     }
 
+    /// How long Ctrl-C waits for the engines to finalize the speech they hold. Parakeet
+    /// decodes a held utterance in about 0.2 s, and the last chunk's translation takes
+    /// about as long again, so 3 s covers a slower engine (a CPU external engine on a
+    /// long utterance) while Ctrl-C still feels immediate. An engine that needs longer
+    /// is likely wedged, and the caller then stops it with `cancel()`.
+    static let drainTimeout = Duration.seconds(3)
+
+    /// Stop every audio source, end each channel's engine input so the engine finalizes
+    /// its trailing speech as at file EOF, and wait for the channels to forward it and
+    /// for its translations to land. True when every channel ended within `timeout`.
+    /// Ending the input lets `run()` return, so the caller has to own finalization
+    /// before calling this (Listen.swift claims its FinalizeGate first).
+    func drain(timeout: Duration) async -> Bool {
+        await stops.stopAll()
+        return await drains.drain(timeout: timeout)
+    }
+
     /// Stop every registered audio source, then let the engine release what would
-    /// outlive vo (an external engine's child processes). Idempotent. Use this to halt
-    /// the mic and speaker captures before the SIGINT handler blocks on an interactive
-    /// prompt.
+    /// outlive vo (an external engine's child processes). Idempotent. Runs after
+    /// `drain(timeout:)`, or alone on a repeat Ctrl-C that exits at once.
     func cancel() async {
         await stops.stopAll()
         await engine.shutdown()
@@ -347,6 +428,13 @@ struct Pipeline {
             makeCapture: makeCapture
         )
 
+        // The drain stops capture first, so the resampler ends once it has fed what the
+        // capture delivered, and only then does the input end.
+        let drainID = await drains.channelStarted(endInput: {
+            await resampler.value
+            await input.finish()
+        })
+
         let lanes = TranslationLanes(make: makeTranslationLanes)
         do {
             try await forwardEngineEvents(
@@ -364,6 +452,7 @@ struct Pipeline {
             await input.finish()
             lanes.cancel()
             await stopper()
+            await drains.channelEnded(drainID)
             throw error
         }
 
@@ -371,6 +460,7 @@ struct Pipeline {
         await input.finish()
         await stopper()
         await lanes.finish()
+        await drains.channelEnded(drainID)
     }
 
     /// Map one channel's engine events onto the renderer and the translation lanes.
@@ -560,11 +650,10 @@ struct Pipeline {
                 guard let reopened = await reopenCapture(channel: channel, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
-            // Leave `input` open when capture stops (SIGINT, or the reopen budget is
-            // spent). Ending it would make the engine finalize and let pipeline.run()
-            // return, racing the SIGINT handler for Listen.swift's FinalizeGate: if the
-            // natural path won, the handler would take its repeat-Ctrl-C branch and
-            // exit(130) under the save prompt. Live shutdown belongs to the handler.
+            // Leave `input` open when capture stops. Ending it lets pipeline.run() return
+            // once every channel has, so a spent reopen budget would end the session on
+            // its own while vo still looks live. Only the Ctrl-C drain ends it, after the
+            // SIGINT handler has claimed finalization in Listen.swift.
         }
     }
 
@@ -696,6 +785,10 @@ struct Pipeline {
             return cal.date(from: DateComponents(year: 1970, month: 1, day: 1)) ?? Date(timeIntervalSince1970: 0)
         }()
 
+        // Stopping the source ends the input through the resampler, after the buffer it
+        // is feeding, as at EOF.
+        let drainID = await drains.channelStarted(endInput: { source.stop() })
+
         let lanes = TranslationLanes(make: makeTranslationLanes)
         do {
             try await forwardEngineEvents(
@@ -719,6 +812,7 @@ struct Pipeline {
             await input.finish()
             lanes.cancel()
             await stopper()
+            await drains.channelEnded(drainID)
             throw error
         }
 
@@ -729,6 +823,7 @@ struct Pipeline {
         // input already ended.
         await input.finish()
         await lanes.finish()
+        await drains.channelEnded(drainID)
         // The engine usually finished because the input ended. If the input ended on a
         // read failure, that failure is still pending on the resampler's value; rethrow
         // it here so a corrupt / truncated file does not surface as a clean exit.
