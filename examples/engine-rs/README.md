@@ -4,18 +4,19 @@ An example external transcription engine for vo, in Rust. It runs NVIDIA Parakee
 
 ## Contract
 
-vo starts one process per channel.
+vo starts one process per channel. `file` is the channel of `vo --input`.
 
 ```
-engine-rs --channel mic|speaker --lang <bcp47> [--model <dir>]
+engine-rs --channel mic|speaker|file --lang <bcp47> [--model <dir>]
 ```
 
 - stdin carries raw PCM, 16 kHz, mono, signed 16-bit little-endian, continuous.
 - stdout carries one JSON object per line, finalized segments only, for example `{"start":0.0,"end":2.28,"text":"..."}`. Times are seconds from the first sample written to stdin. The contract also allows `lang` and `confidence`, but transcribe-rs's Parakeet result has neither, so this engine never writes them.
+- Once the model is loaded and warmed up, the engine writes `{"ready":true}` as its first stdout line. The line is optional in the contract. vo uses it to start its own translation warm-up only after the engine's, and an engine that never writes it still works.
 - stderr carries logs.
 - A fatal error exits non-zero (1). Bad usage exits 2 with a message. When stdin closes, the engine transcribes any open speech, writes its last line and exits 0.
 
-Flags can come in any order. Unknown `--key value` pairs are logged to stderr and ignored, so vo can pass engine options later. `--lang` is accepted but not used for decoding, because Parakeet v3 has no language input (transcribe-rs documents `ParakeetParams.language` as unused). The model transcribes its 25 European languages whatever `--lang` says.
+Flags can come in any order. Unknown `--key value` pairs are logged to stderr and ignored. vo passes each `--engine-option key=value` (and each key of the config file's `engines.external` section) as `--key value`, and this engine has no options of its own yet. `--lang` is accepted but not used for decoding, because Parakeet v3 has no language input (transcribe-rs documents `ParakeetParams.language` as unused). The model transcribes its 25 European languages whatever `--lang` says.
 
 Segmentation uses transcribe-rs's `SmoothedVad` over `EnergyVad`, with 30 ms frames, RMS threshold 0.01, 60 ms onset, 450 ms hangover, 300 ms pre-roll, and a forced cut at 14 s of speech. Each utterance is decoded whole and becomes one line. Its span comes from Parakeet's token times, offset by the utterance start.
 
@@ -49,6 +50,7 @@ ffmpeg -v error -i /tmp/x.wav -f s16le -ac 1 -ar 16000 - | cargo run --release -
 Expected stdout, from a run on an M3 Pro:
 
 ```
+{"ready":true}
 {"start":0.0,"end":2.28,"text":"The meeting starts at 9 tomorrow morning."}
 {"start":3.6,"end":6.52,"text":"Please bring the quarterly report and your laptop."}
 {"start":7.8,"end":10.64,"text":"We will finish before lunch if everyone is on time."}
@@ -62,7 +64,7 @@ stderr gets one line per utterance with the cut reason, the VAD bounds, the sile
 vo --engine external:/path/to/engine-rs/target/release/engine-rs
 ```
 
-vo adds `--channel` and `--lang` itself.
+vo adds `--channel` and `--lang` itself, and writes the engine as `external:engine-rs` in every JSONL record.
 
 ## Known limits
 

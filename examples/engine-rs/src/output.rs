@@ -2,6 +2,10 @@
 //! `lang` and `confidence` are optional in the contract and left out, because
 //! transcribe-rs's Parakeet result carries neither.
 
+/// The optional handshake line, written once after the model is loaded and
+/// warmed up.
+pub const READY_LINE: &str = "{\"ready\":true}\n";
+
 use serde::Serialize;
 
 use crate::segmenter::Segment;
@@ -50,6 +54,13 @@ mod tests {
         assert_eq!(parsed["start"], 1.235);
         assert_eq!(parsed["end"], 2.0);
         assert_eq!(parsed.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn ready_line_is_one_json_object() {
+        assert!(READY_LINE.ends_with('\n'));
+        let parsed: serde_json::Value = serde_json::from_str(READY_LINE.trim_end()).unwrap();
+        assert_eq!(parsed, serde_json::json!({"ready": true}));
     }
 
     #[test]

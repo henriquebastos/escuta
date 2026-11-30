@@ -1,14 +1,15 @@
-//! Parses `--channel mic|speaker --lang <bcp47> [--model <dir>]`, in any
+//! Parses `--channel mic|speaker|file --lang <bcp47> [--model <dir>]`, in any
 //! order. Unknown `--key value` pairs are kept aside so main can log and
 //! skip them, because vo may pass engine options that way later.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "usage: engine-rs --channel mic|speaker --lang <bcp47> [--model <dir>]
+pub const USAGE: &str = "usage: engine-rs --channel mic|speaker|file --lang <bcp47> [--model <dir>]
 
 Reads 16 kHz mono s16le PCM on stdin and writes one JSON line per finalized
-segment on stdout. --model defaults to $VO_ENGINE_RS_MODEL, then to
+segment on stdout, after one {\"ready\":true} line once the model is
+loaded. --model defaults to $VO_ENGINE_RS_MODEL, then to
 models/parakeet-tdt-0.6b-v3-int8 next to the crate's Cargo.toml.";
 
 pub const MODEL_ENV: &str = "VO_ENGINE_RS_MODEL";
@@ -17,6 +18,8 @@ pub const MODEL_ENV: &str = "VO_ENGINE_RS_MODEL";
 pub enum Channel {
     Mic,
     Speaker,
+    /// vo's `--input` mode.
+    File,
 }
 
 impl Channel {
@@ -24,6 +27,7 @@ impl Channel {
         match self {
             Channel::Mic => "mic",
             Channel::Speaker => "speaker",
+            Channel::File => "file",
         }
     }
 }
@@ -68,7 +72,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 channel = Some(match value.as_str() {
                     "mic" => Channel::Mic,
                     "speaker" => Channel::Speaker,
-                    _ => return Err(format!("--channel must be mic or speaker, not '{value}'")),
+                    "file" => Channel::File,
+                    _ => return Err(format!("--channel must be mic, speaker or file, not '{value}'")),
                 })
             }
             "lang" if value.trim().is_empty() => return Err("--lang is empty".into()),
@@ -135,6 +140,13 @@ mod tests {
             o.ignored,
             [("beam".into(), "4".into()), ("x".into(), "y".into())]
         );
+    }
+
+    #[test]
+    fn file_channel_is_accepted() {
+        let o = run(&["--channel", "file", "--lang", "und"]);
+        assert_eq!(o.channel, Channel::File);
+        assert_eq!(o.channel.as_str(), "file");
     }
 
     #[test]

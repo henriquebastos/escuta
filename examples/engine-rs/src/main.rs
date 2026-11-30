@@ -92,6 +92,9 @@ fn run(channel: &str, recognizer: &mut ParakeetRecognizer) -> Result<(), Failure
     let mut segmenter = Segmenter::new(SegmenterConfig::live());
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
+    // The model is loaded and warm, so vo can start its translation warm-up
+    // without competing with ours.
+    write_line(&mut stdout, output::READY_LINE)?;
     // 4096 bytes is 128 ms of audio, and read returns early with whatever
     // the pipe holds, so this does not add latency.
     let mut buffer = [0u8; 4096];
@@ -133,16 +136,20 @@ fn emit(
     first_input: Option<Instant>,
 ) -> Result<(), Failure> {
     for segment in &utterance.segments {
-        stdout
-            .write_all(output::json_line(segment).as_bytes())
-            .and_then(|()| stdout.flush())
-            .map_err(|error| match error.kind() {
-                ErrorKind::BrokenPipe => Failure::StdoutClosed,
-                _ => Failure::Fatal(format!("writing stdout failed: {error}")),
-            })?;
+        write_line(stdout, &output::json_line(segment))?;
     }
     trace(channel, utterance, first_input);
     Ok(())
+}
+
+fn write_line(stdout: &mut impl Write, line: &str) -> Result<(), Failure> {
+    stdout
+        .write_all(line.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|error| match error.kind() {
+            ErrorKind::BrokenPipe => Failure::StdoutClosed,
+            _ => Failure::Fatal(format!("writing stdout failed: {error}")),
+        })
 }
 
 /// One stderr line per utterance. `est_live_ms` is the silence the VAD waited
