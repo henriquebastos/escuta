@@ -59,6 +59,7 @@ $ vo --summary min.md --summary-prompt "Extract decisions, action items, and key
 $ vo --select-device                  # Pick & pin the mic / speaker at startup
 $ vo --json | jq                      # JSONL output for piping
 $ vo --engine parakeet                # Transcribe with Parakeet TDT v3 instead
+$ vo --engine external:my-engine      # Transcribe with your own command
 $ vo --doctor                         # Environment diagnostics
 ```
 
@@ -218,6 +219,31 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 | `vad-threshold` | 0.6 | 0.1 to 0.99 | Silero speech probability (not a time) that starts speech. A pause starts 0.15 below it. Lower hears quieter speech |
 
 [docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
+
+`external` accepts any key and passes it to its command (see External engines).
+
+#### External engines
+
+`--engine external:<cmd>` runs a transcriber you provide. `<cmd>` is a path (`~` is expanded) or a name looked up in `PATH`. `vo` checks that it exists and is executable before capture starts, then starts it once per channel.
+
+```
+<cmd> --channel mic|speaker|file --lang <bcp47|und> [--key value]...
+```
+
+- `--channel` is `file` with `--input`. `--lang` is the `--src` locale, or `und` without one. Each engine option, from `--engine-option key=value` or the config file's `engines.external` section, follows as `--key value`. `channel` and `lang` are reserved.
+- stdin carries the audio as raw PCM, 16 kHz, mono, signed 16-bit little-endian, continuous.
+- stdout carries one JSON object per line, one per finalized segment, for example `{"start":0.0,"end":2.28,"text":"Hello.","lang":"en-US","confidence":0.92}`. Only `text` is required. Times are seconds from the first sample on stdin, and `vo` maps them to the session timeline. A `confidence` from 0 to 1 becomes both `src.confidence.mean` and `min`. A line that is not such an object is skipped with a warning on stderr.
+- An optional `{"ready":true}` line, once the model is loaded, tells `vo` to start its translation warm-up. An engine that never writes it still works.
+- stderr is for logs. `vo` forwards each line to its own stderr as `[engine <channel>] <line>`.
+- When the input ends (the end of an `--input` file, or Ctrl-C), `vo` closes stdin. The command should finalize what it holds, write its last lines, and exit 0. A non-zero exit, or any exit before `vo` closed stdin, ends the run with an error showing the exit status and the last stderr lines. A command still running when `vo` stops gets SIGTERM, then SIGKILL 2 s later.
+
+The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend on where the command is installed. The full contract is in [CLAUDE.md](CLAUDE.md#external-engine-contract).
+
+[examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs. Its README covers the build and the model download.
+
+```console
+$ vo --engine external:/path/to/engine-rs/target/release/engine-rs --src en-US
+```
 
 ### Flags
 
