@@ -420,6 +420,10 @@ struct Pipeline {
                     srcLangOverride: srcLang,
                     dstLangOverride: dstLangByLocale[srcLang]
                 ))
+                // With --dst set, a segment lang that has no lane never gets a translation,
+                // so it would hold the ordered commit (and every later chunk) until EOF.
+                // AppleEngine only reports configured --src locales, so it cannot happen
+                // today. Engines that detect language have to resolve this.
                 lanes.lane(forSource: srcLang)?.builder.yield(TranslationItem(seq: seq, text: segment.text))
             }
         }
