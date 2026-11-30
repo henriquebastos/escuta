@@ -23,12 +23,16 @@ Keep the output format of the current `vo` unchanged: same JSONL (`seq`, `channe
 
 ## External engine contract (first version)
 
-One child process per channel, spawned by `vo` with the command from `--engine external:<cmd>` plus `--channel mic|speaker` and `--lang <bcp47>`.
+One child process per channel, spawned by `vo` with the command from `--engine external:<cmd>` plus `--channel mic|speaker|file` (`file` in `--input` mode) and `--lang <bcp47>` (`und` without `--src`). `<cmd>` is an executable path (`~` expanded) or a name looked up in `PATH`, checked before capture starts. Each `--engine-option key=value`, and each key of the config file's `engines.external` section, follows as `--key value`, config keys first in key order, then CLI keys.
 
 - stdin: raw PCM, 16 kHz, mono, little-endian Int16, continuous. `vo` converts with AVAudioConverter.
 - stdout: one JSON object per line, finalized segments only: `{"start": s, "end": s, "text": "...", "lang": "pt-BR", "confidence": 0.0-1.0}` (`lang` and `confidence` optional). Times are seconds from the first sample written.
-- stderr: logs. Exit non-zero on fatal error; `vo` reports it and stops that channel.
-- `vo` closes stdin at shutdown and waits a bounded time for the last lines.
+- The engine may print `{"ready":true}` once its model is loaded, an optional and backward compatible handshake. `vo` starts its translation warm-up then. An engine that never prints it still works.
+- stderr: logs. `vo` forwards each line to its own stderr as `[engine <channel>] <line>`, never to stdout.
+- Exit non-zero on fatal error; `vo` ends that channel with an error naming the status and the last stderr lines, which ends the run. An exit before `vo` closed stdin is reported the same way, even with status 0.
+- `vo` closes stdin at the end of an `--input` file and reads stdout to the end. On Ctrl-C it sends SIGTERM to each child's process group and SIGKILL after 2 s.
+
+`vo` skips a stdout line that is not a JSON object with a string `text`, with one warning on stderr. It takes `lang` only when the engine reports it, normalized to BCP-47, and a `confidence` scalar becomes both `src.confidence.mean` and `.min`. Missing times omit `audio`. The JSONL `engine` field is `external:<basename of cmd>`.
 
 Keep it this simple until a second external engine needs more.
 
