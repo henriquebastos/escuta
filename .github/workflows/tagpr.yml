@@ -8,6 +8,7 @@ on:
 
 jobs:
   tagpr:
+    if: github.repository == 'k1LoW/vo'
     runs-on: ubuntu-latest
     outputs:
       tagpr-tag: ${{ steps.run-tagpr.outputs.tag }}

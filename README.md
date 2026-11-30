@@ -23,28 +23,47 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 
 ## Install
 
-**homebrew tap:**
+This fork publishes binaries at [henriquebastos/vo releases](https://github.com/henriquebastos/vo/releases). They require **macOS 26 or later and Apple Silicon (arm64)**. Intel Macs are not supported.
 
-```console
-$ brew install k1LoW/tap/vo
+Install the pinned v0.12.0 release into your user-writable `~/.local/bin`. The checksum is checked before extraction. It detects download corruption, but is not an independent proof of authenticity because it comes from the same release.
+
+```sh
+(
+  set -eu
+  work="$(mktemp -d /tmp/vo-install.XXXXXX)"
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
+  base="https://github.com/henriquebastos/vo/releases/download/v0.12.0"
+  archive="vo_v0.12.0_darwin_arm64.tar.gz"
+  curl --fail --location --output "$archive" "$base/$archive"
+  curl --fail --location --output "$archive.sha256" "$base/$archive.sha256"
+  shasum -a 256 -c "$archive.sha256"
+  tar -xzf "$archive"
+  codesign --verify --strict vo
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 vo "$HOME/.local/bin/vo"
+)
 ```
 
-> [!IMPORTANT]
-> `vo` is distributed as an ad-hoc signed binary. macOS attaches `com.apple.quarantine` to the downloaded tarball at the network-stack layer, so the formula runs `xattr -cr` against the installed binary in its `install` step to strip the attribute. Without this step, Gatekeeper would block the binary from launching on first run.
+The binary is **ad-hoc signed, not notarized by Apple**. Gatekeeper may block a quarantined download. Only if you trust this release, remove the quarantine attribute from this binary, and only when it exists.
 
-**manually:**
-
-Download the binary from the [releases page](https://github.com/k1LoW/vo/releases), then strip the quarantine attribute and place it on your `PATH`.
-
-```console
-$ tar -xzf vo_*_darwin_arm64.tar.gz
-$ xattr -cr vo
-$ chmod +x vo
-$ mv vo /usr/local/bin/
+```sh
+if xattr -p com.apple.quarantine "$HOME/.local/bin/vo" >/dev/null 2>&1; then
+  xattr -d com.apple.quarantine "$HOME/.local/bin/vo"
+fi
 ```
 
-> [!IMPORTANT]
-> `xattr -cr` strips `com.apple.quarantine` that macOS attaches to downloaded archives. Without it, Gatekeeper blocks the ad-hoc signed binary from launching.
+Add `~/.local/bin` to your `PATH`. For the default macOS zsh, put this line in `~/.zshrc` and open a new terminal, or run it in the current terminal.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+vo --version
+vo --doctor
+```
+
+macOS asks for the permissions needed by the selected engine and channels, including Microphone, Speech Recognition and Audio Recording. Ad-hoc signatures change between builds, so permissions may prompt again after an update. This fork uses `io.github.henriquebastos.vo`, a separate permission identity from upstream.
+
+Maintainers can follow [Releasing this fork](docs/releases.md).
 
 ## Usage
 

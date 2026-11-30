@@ -1,0 +1,121 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'henriquebastos/vo'
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate tag and runner
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a plain vX.Y.Z tag' >&2
+            exit 1
+          fi
+          test "$(uname -m)" = arm64
+
+      - name: Resolve release commit
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHA="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+          if [[ "$EVENT_NAME" == push ]]; then
+            test "$SHA" = "$EVENT_SHA"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+
+      - name: Test
+        run: ./scripts/test.sh
+
+      - name: Build signed release binary
+        run: ./scripts/build.sh
+
+      - name: Verify and package
+        id: package
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          BIN="$(swift build -c release --arch arm64 --show-bin-path)/vo"
+          STAGE="$(mktemp -d "$RUNNER_TEMP/vo-release.XXXXXX")"
+          export VO_CONFIG="$STAGE/missing-config.json"
+          test "$("$BIN" --version)" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)" = "$VERSION"
+          test "$(lipo -archs "$BIN")" = arm64
+          codesign --verify --strict "$BIN"
+          "$BIN" --help
+          "$BIN" --doctor
+          mkdir "$STAGE/package" "$STAGE/extracted"
+          cp "$BIN" "$STAGE/package/vo"
+          cp LICENSE README.md "$STAGE/package/"
+          ARCHIVE="vo_v${VERSION}_darwin_arm64.tar.gz"
+          cd "$STAGE"
+          tar -C package -czf "$ARCHIVE" vo LICENSE README.md
+          shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+          shasum -a 256 -c "$ARCHIVE.sha256"
+          tar -xzf "$ARCHIVE" -C extracted
+          cmp package/vo extracted/vo
+          test "$(extracted/vo --version)" = "$VERSION"
+          test "$(lipo -archs extracted/vo)" = arm64
+          codesign --verify --strict extracted/vo
+          echo "archive=$STAGE/$ARCHIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload draft assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          if DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft)"; then
+            if [[ "$DRAFT" != true ]]; then
+              echo 'Refusing to modify a published release' >&2
+              exit 1
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --generate-notes
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          gh release edit "$TAG" --draft=false

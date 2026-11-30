@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>io.github.k1low.vo</string>
+    <string>io.github.henriquebastos.vo</string>
     <key>CFBundleName</key>
     <string>vo</string>
     <key>CFBundleExecutable</key>
     <string>vo</string>
     <key>CFBundleVersion</key>
-    <string>0.11.0</string>
+    <string>0.12.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.11.0</string>
+    <string>0.12.0</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>ja</string>
     <key>LSMinimumSystemVersion</key>
