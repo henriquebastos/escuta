@@ -215,8 +215,9 @@ final class SpeakerCapture: @unchecked Sendable {
 
     private func startUnchecked() async throws {
         // Global system-output tap. vo never plays audio, so there is nothing of
-        // our own to exclude from the mix.
-        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        // our own to exclude from the mix. A live simulation excludes the player that
+        // stands in for the user's voice, so its audio reaches only the mic.
+        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
         tapDescription.uuid = UUID()
         tapDescription.muteBehavior = .unmuted
         tapDescription.isPrivate = true
@@ -477,5 +478,37 @@ final class FileSource: @unchecked Sendable {
         lock.lock()
         stopped = true
         lock.unlock()
+    }
+}
+
+/// Parses `VO_TAP_EXCLUDE_PIDS`, a comma-separated pid list, ignoring blanks and junk.
+func parseTapExcludedPIDs(_ value: String?) -> [pid_t] {
+    guard let value else { return [] }
+    return value.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }.filter { $0 > 0 }
+}
+
+/// The Core Audio process objects of the pids in `VO_TAP_EXCLUDE_PIDS`. A test harness
+/// sets it to a player that plays the user's lines out loud, so the mic hears them and
+/// the speaker tap does not, as with headphones. A pid that Core Audio does not know
+/// yet (a process that has not opened audio output) is reported and skipped.
+private func tapExcludedProcesses() -> [AudioObjectID] {
+    parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"]).compactMap { pid in
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var qualifier = pid
+        var object = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            UInt32(MemoryLayout<pid_t>.size), &qualifier, &size, &object
+        )
+        guard status == noErr, object != kAudioObjectUnknown else {
+            emitProgress("VO_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, not excluded")
+            return nil
+        }
+        return object
     }
 }
