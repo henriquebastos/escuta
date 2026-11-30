@@ -14,8 +14,8 @@ struct Vo: AsyncParsableCommand {
     @Option(name: .long, help: "Transcription engine. apple uses the on-device SpeechTranscriber. parakeet is not available in this build yet.")
     var engine: EngineKind = .apple
 
-    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. Defaults to your system locale.")
-    var src: String = systemDefaultSourceLocale()
+    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it.")
+    var src: String?
 
     @Option(name: .long, help: "Target locale(s), BCP-47, comma-separated and position-paired with --src (e.g. --src en-US,ja-JP --dst ja-JP,en-US for bidirectional interpretation). Omit to skip translation.")
     var dst: String?

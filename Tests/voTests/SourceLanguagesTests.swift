@@ -1,0 +1,113 @@
+import ArgumentParser
+import Foundation
+import Testing
+@testable import vo
+
+private func resolve(_ engine: EngineKind, src: String?, dst: String? = nil) throws -> SourceLanguages {
+    try resolveSourceLanguages(engine: engine, src: src, dst: dst, systemDefaultSource: "en-BR")
+}
+
+private func ids(_ locales: [Locale]?) -> [String]? {
+    locales?.map { $0.identifier(.bcp47) }
+}
+
+/// The ValidationError message `body` throws, or nil when it throws something else
+/// or nothing.
+private func validationMessage(_ body: () throws -> SourceLanguages) -> String? {
+    do {
+        _ = try body()
+        return nil
+    } catch let error as ValidationError {
+        return error.message
+    } catch {
+        return nil
+    }
+}
+
+@Suite("Engine-specific --src / --dst rules")
+struct SourceLanguagesTests {
+    // MARK: apple
+
+    @Test func appleWithoutSrcUsesTheSystemDefault() throws {
+        let languages = try resolve(.apple, src: nil)
+        #expect(ids(languages.sourceLocales) == ["en-BR"])
+        #expect(languages.targetLocales == nil)
+        #expect(languages.hint == nil)
+    }
+
+    @Test func appleTakesEveryExplicitSrcAsARequirement() throws {
+        let languages = try resolve(.apple, src: "en-US, ja-JP", dst: "ja-JP,en-US")
+        #expect(ids(languages.sourceLocales) == ["en-US", "ja-JP"])
+        #expect(ids(languages.targetLocales) == ["ja-JP", "en-US"])
+        #expect(languages.hint == nil)
+    }
+
+    /// --dst pairs with the default --src when --src is omitted, as before.
+    @Test func appleDstPairsWithTheDefaultSrc() throws {
+        let languages = try resolve(.apple, src: nil, dst: "ja-JP")
+        #expect(ids(languages.sourceLocales) == ["en-BR"])
+        #expect(ids(languages.targetLocales) == ["ja-JP"])
+    }
+
+    @Test func appleRejectsADstCountMismatch() {
+        let message = validationMessage { try resolve(.apple, src: "en-US", dst: "ja-JP,fr-FR") }
+        #expect(message?.contains("same number of locales") == true)
+    }
+
+    @Test func appleRejectsDuplicateAndEmptySrc() {
+        #expect(validationMessage { try resolve(.apple, src: "en-US,en-US") }?.contains("duplicate") == true)
+        #expect(validationMessage { try resolve(.apple, src: "en-US,") }?.contains("empty") == true)
+    }
+
+    // MARK: parakeet
+
+    /// An explicit --src is both the hint and the src.lang label, and it is not checked
+    /// against SpeechTranscriber (pl-PL is not one of its locales).
+    @Test func parakeetExplicitSrcIsHintAndLabel() throws {
+        let languages = try resolve(.parakeet, src: "pl-PL")
+        #expect(ids(languages.sourceLocales) == ["pl-PL"])
+        #expect(languages.hint?.identifier(.bcp47) == "pl-PL")
+        #expect(languages.targetLocales == nil)
+    }
+
+    /// Without --src there is no hint and the label is "und", never the system default.
+    @Test func parakeetWithoutSrcIsUndetermined() throws {
+        let languages = try resolve(.parakeet, src: nil)
+        #expect(ids(languages.sourceLocales) == ["und"])
+        #expect(languages.hint == nil)
+        #expect(languages.targetLocales == nil)
+    }
+
+    @Test func parakeetRejectsMoreThanOneSrc() {
+        let message = validationMessage { try resolve(.parakeet, src: "en-US,pt-BR") }
+        #expect(message?.contains("takes one --src locale (got 2)") == true)
+    }
+
+    @Test func parakeetDstNeedsAnExplicitSrc() {
+        let message = validationMessage { try resolve(.parakeet, src: nil, dst: "en-US") }
+        #expect(message?.contains("needs an explicit --src") == true)
+    }
+
+    @Test func parakeetDstPairsWithTheExplicitSrc() throws {
+        let languages = try resolve(.parakeet, src: "pt-BR", dst: "en-US")
+        #expect(ids(languages.sourceLocales) == ["pt-BR"])
+        #expect(ids(languages.targetLocales) == ["en-US"])
+        #expect(languages.hint?.identifier(.bcp47) == "pt-BR")
+    }
+
+    @Test func parakeetRejectsADstCountMismatch() {
+        let message = validationMessage { try resolve(.parakeet, src: "pt-BR", dst: "en-US,ja-JP") }
+        #expect(message?.contains("same number of locales") == true)
+    }
+
+    // MARK: CLI
+
+    /// Vo keeps --src nil when it is not given, so the rules can tell an explicit
+    /// --src from the default.
+    @Test func srcIsNilUnlessGiven() throws {
+        #expect(try Vo.parse([]).src == nil)
+        #expect(try Vo.parse(["--src", "pt-BR"]).src == "pt-BR")
+        #expect(try Vo.parse([]).engine == .apple)
+        #expect(try Vo.parse(["--engine", "parakeet"]).engine == .parakeet)
+    }
+}

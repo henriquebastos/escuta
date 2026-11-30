@@ -6,7 +6,7 @@ import Foundation
 /// bypassed and the file feeds the same pipeline with end-to-end backpressure.
 func runListen(
     engine engineKind: EngineKind,
-    src: String,
+    src: String?,
     dst: String?,
     json: Bool,
     mic: Bool,
@@ -71,17 +71,14 @@ func runListen(
     // still checks Speech Recognition).
     Responsibility.reexecAsResponsibleProcess()
 
-    let sourceLocales = try parseLocaleList(src, flag: "--src")
-    let targetLocales: [Locale]?
-    if let dst {
-        let parsed = try parseLocaleList(dst, flag: "--dst")
-        guard parsed.count == sourceLocales.count else {
-            throw ValidationError("--dst must have the same number of locales as --src (got \(sourceLocales.count) source, \(parsed.count) target).")
-        }
-        targetLocales = parsed
-    } else {
-        targetLocales = nil
-    }
+    let languages = try resolveSourceLanguages(
+        engine: engineKind,
+        src: src,
+        dst: dst,
+        systemDefaultSource: systemDefaultSourceLocale()
+    )
+    let sourceLocales = languages.sourceLocales
+    let targetLocales = languages.targetLocales
     // For multi-source mode the renderer carries dummy defaults; every finalized
     // chunk arrives with srcLang / dstLang overrides set by the reconciler. For
     // single-source mode the defaults are what JSONL uses, so pass the actual id.
@@ -416,6 +413,70 @@ private func bannerLanguagePair(sourceLocales: [Locale], targetLocales: [Locale]
         return "\(srcStr) → \(dstStr)"
     }
     return srcStr
+}
+
+/// Source and target languages of a run, resolved from `--engine`, `--src` and `--dst`.
+struct SourceLanguages {
+    /// Non-empty. The first entry labels `src.lang` when a segment carries no language
+    /// of its own, and each entry pairs with `targetLocales` by position. `apple` runs
+    /// one transcriber per entry and requires each to be a SpeechTranscriber locale.
+    let sourceLocales: [Locale]
+    let targetLocales: [Locale]?
+    /// Language suggested to an engine that detects the language itself. Nil for
+    /// `apple`, which takes `sourceLocales` as requirements instead.
+    let hint: Locale?
+}
+
+/// BCP-47 "undetermined", the `src.lang` label of an engine that detects the language
+/// itself when the user named none.
+let undeterminedLanguage = "und"
+
+/// Apply the engine's `--src` / `--dst` rules. `src` is nil when `--src` was not given,
+/// in which case `apple` falls back to `systemDefaultSource`. Locales are not checked
+/// against any engine's supported list here. `AppleEngine.prepare()` does that for
+/// `apple`, and `parakeet` takes `--src` only as a hint and a label.
+func resolveSourceLanguages(
+    engine: EngineKind,
+    src: String?,
+    dst: String?,
+    systemDefaultSource: String
+) throws -> SourceLanguages {
+    let sourceLocales: [Locale]
+    let hint: Locale?
+    switch engine {
+    case .apple:
+        sourceLocales = try parseLocaleList(src ?? systemDefaultSource, flag: "--src")
+        hint = nil
+    case .parakeet:
+        if let src {
+            let parsed = try parseLocaleList(src, flag: "--src")
+            guard parsed.count == 1 else {
+                throw ValidationError("--engine parakeet takes one --src locale (got \(parsed.count)). It detects the language per utterance, so --src is only a hint.")
+            }
+            sourceLocales = parsed
+            hint = parsed[0]
+        } else {
+            // Translating needs a known source language for the pair, and parakeet
+            // only learns one from --src.
+            if dst != nil {
+                throw ValidationError("--dst with --engine parakeet needs an explicit --src, the language to translate from.")
+            }
+            sourceLocales = [Locale(identifier: undeterminedLanguage)]
+            hint = nil
+        }
+    }
+
+    let targetLocales: [Locale]?
+    if let dst {
+        let parsed = try parseLocaleList(dst, flag: "--dst")
+        guard parsed.count == sourceLocales.count else {
+            throw ValidationError("--dst must have the same number of locales as --src (got \(sourceLocales.count) source, \(parsed.count) target).")
+        }
+        targetLocales = parsed
+    } else {
+        targetLocales = nil
+    }
+    return SourceLanguages(sourceLocales: sourceLocales, targetLocales: targetLocales, hint: hint)
 }
 
 /// Split a comma-separated locale list flag value into trimmed Locale instances.
