@@ -24,7 +24,7 @@ Segmentation uses transcribe-rs's `SmoothedVad` over `EnergyVad`, with 30 ms fra
 
 ```sh
 cargo build --release   # target/release/engine-rs
-cargo test              # segmentation, framing, CLI and JSON tests, no model needed
+cargo test              # segmentation, framing, CLI, JSON and cache path tests, no model or network needed
 ```
 
 The build needs network once. The `ort` crate downloads a prebuilt static ONNX Runtime 1.24.2 for aarch64-apple-darwin (8.4 MB compressed, 85 MB unpacked) from `cdn.pyke.io` into `~/Library/Caches/ort.pyke.io`, and links it into the binary. `Cargo.toml` pins `ort` to 2.0.0-rc.12, because transcribe-rs 0.3.12 does not compile against later release candidates.
@@ -32,12 +32,14 @@ The build needs network once. The `ort` crate downloads a prebuilt static ONNX R
 ## Model
 
 ```sh
-./scripts/fetch-model.sh
+cargo run --release -- --fetch-model
 ```
 
-This downloads `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `nemo128.onnx` and `vocab.txt` (about 670 MB) from [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) at a fixed revision, checks their SHA-256, and puts them in `models/parakeet-tdt-0.6b-v3-int8/`. The model is NVIDIA's [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0, so redistributing it requires attribution to NVIDIA.
+This downloads `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `nemo128.onnx` and `vocab.txt` (about 670 MB) from [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) at a fixed revision into the Hugging Face Hub cache, checks their SHA-256, and prints the snapshot folder on stdout. Progress goes to stderr. The model is NVIDIA's [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0, so redistributing it requires attribution to NVIDIA.
 
-The engine looks for the model in `--model <dir>`, then in `$VO_ENGINE_RS_MODEL`, then in `models/parakeet-tdt-0.6b-v3-int8` next to this crate's `Cargo.toml` (an absolute path compiled into the binary).
+The cache is `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`, the order of the Python `huggingface_hub` library, and the files land in its standard layout (`blobs/`, `snapshots/<revision>/`, `refs/`) through the [hf-hub](https://crates.io/crates/hf-hub) crate. So every checkout shares one copy, and any other tool that asks for the same repository and revision reuses it. `--fetch-model` on a complete snapshot checks the four files again (about 0.3 s on an M3 Pro) and downloads nothing. A file whose checksum does not match is downloaded again.
+
+The engine looks for the model in `--model <dir>`, then in `$VO_ENGINE_RS_MODEL`, then in the cached snapshot of the pinned revision. A run never downloads, so with the model cached it makes no network request. A missing model is a fatal error that points to `--fetch-model`, because vo starts the mic and speaker engines together, and a 670 MB download inside each would race for the same files and hold both channels for minutes. A run checks only that the four files are present. Hashing them would add about 0.3 s per channel to a model load of about 0.5 s.
 
 ## Try it
 
