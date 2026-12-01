@@ -286,7 +286,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --src en-US
 | `--summary-prompt <prompt>` | (none) | Custom prompt or instructions for the AI summary |
 | `--doctor` | | Print full environment diagnostics and exit |
 
-`vo --doctor` lists supported locales, installed speech models, available translation languages, and audio input devices. Run it first if something behaves unexpectedly.
+`vo --doctor` lists supported locales, installed speech models, each engine's models with their status, location and size, available translation languages, and audio input devices. Run it first if something behaves unexpectedly.
 
 ## Requirements
 
@@ -313,7 +313,7 @@ This relies on a private macOS API and only applies to the released / `scripts/b
 - **Parakeet models** (`--engine parakeet` only): Parakeet TDT 0.6b v3 and Silero VAD, about 470 MB, downloaded from Hugging Face on first use. `vo` prints `Downloading Parakeet TDT v3 and Silero VAD models…` to stderr and caches them in `~/Library/Application Support/FluidAudio/Models`. Both are pinned to fixed Hugging Face commits, so an upstream change cannot alter the transcription. A cache left by an earlier `vo` or another FluidAudio app needs one online run to be checked against those commits. Offline, that run exits with a message saying so. After it, runs make no network request. The cache is shared with other FluidAudio apps, and one that does not pin the same commits may replace the files, after which `vo` needs another online run. The first run of each new `vo` build also compiles the models for the Neural Engine, which takes about 16 s on an M3 Pro.
 - **Translation model** (`--src` → `--dst`): cannot be downloaded by `vo`. macOS only installs translation languages through a system UI, so install the pair yourself via **System Settings > General > Language & Region > Translation Languages**, then re-run. If the pair is missing, `vo` exits at startup with instructions instead of failing on every line.
 
-Run `vo --doctor` to see which speech models are installed and which translation languages are available on this device.
+Run `vo --doctor` to see which speech models are installed, whether the Parakeet models are cached and checked against their pinned commits, and which translation languages are available on this device. It only reads, so it never downloads a model.
 
 > [!NOTE]
 > Downloading a translation language in System Settings does **not** auto-download the matching speech model, and vice versa. They are separate assets.
