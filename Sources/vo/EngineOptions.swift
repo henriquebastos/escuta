@@ -194,7 +194,7 @@ extension EngineKind {
 }
 
 /// The engine a run uses. `--engine` wins over the config file's `defaults.engine`,
-/// which wins over apple. Resolved before the options and the `--src` / `--dst` rules,
+/// which wins over parakeet. Resolved before the options and the `--src` / `--dst` rules,
 /// which both depend on it. A nil `configFile` failed to load (`--doctor` reports it)
 /// and sets no default.
 func resolveEngineSelection(
@@ -203,7 +203,7 @@ func resolveEngineSelection(
 ) -> (selection: EngineSelection, source: EngineOptionSource) {
     if let cli { return (cli, .cli) }
     if let configured = configFile?.defaultEngine { return (configured, .config) }
-    return (.apple, .default)
+    return (.parakeet, .default)
 }
 
 /// Combine the three layers for `engine`. Later layers win: the schema defaults, the
