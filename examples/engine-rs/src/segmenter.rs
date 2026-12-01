@@ -27,6 +27,13 @@ pub struct Piece {
 pub trait Recognizer {
     /// `samples` are 16 kHz mono f32 in [-1, 1], one whole utterance.
     fn recognize(&mut self, samples: &[f32]) -> Result<Vec<Piece>, BoxError>;
+
+    /// The first run allocates and optimizes, so it is done on silence
+    /// before stdin is read and the first utterance is not delayed.
+    fn warm_up(&mut self) -> Result<(), BoxError> {
+        self.recognize(&vec![0.0; SAMPLE_RATE])?;
+        Ok(())
+    }
 }
 
 /// A finalized line, times in seconds from the first sample written to stdin.

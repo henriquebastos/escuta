@@ -7,7 +7,7 @@ use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams, TimestampGran
 use transcribe_rs::onnx::Quantization;
 
 use crate::model;
-use crate::segmenter::{BoxError, Piece, Recognizer, SAMPLE_RATE};
+use crate::segmenter::{BoxError, Piece, Recognizer};
 
 pub struct ParakeetRecognizer {
     model: ParakeetModel,
@@ -30,13 +30,6 @@ impl ParakeetRecognizer {
             timestamp_granularity: Some(TimestampGranularity::Token),
         };
         Ok(ParakeetRecognizer { model, params })
-    }
-
-    /// The first ONNX Runtime run allocates and optimizes, so it is done on
-    /// silence before stdin is read and the first utterance is not delayed.
-    pub fn warm_up(&mut self) -> Result<(), BoxError> {
-        self.recognize(&vec![0.0; SAMPLE_RATE])?;
-        Ok(())
     }
 }
 
