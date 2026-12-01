@@ -7,18 +7,45 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use hf_hub::api::sync::ApiBuilder;
+use hf_hub::api::sync::{Api, ApiBuilder};
 use hf_hub::{Cache, Repo, RepoType};
 
 use crate::segmenter::BoxError;
 
 pub const MODEL_ENV: &str = "VO_ENGINE_RS_MODEL";
 
+/// A Hugging Face model repository at a fixed revision. The revision plus
+/// the SHA-256 checks mean an upstream re-export cannot change a model under
+/// a working build.
+pub struct Repository {
+    pub id: &'static str,
+    pub revision: &'static str,
+}
+
+impl Repository {
+    fn repo(&self) -> Repo {
+        Repo::with_revision(
+            self.id.to_string(),
+            RepoType::Model,
+            self.revision.to_string(),
+        )
+    }
+
+    /// The snapshot folder of the pinned revision. Its name is the commit
+    /// hash itself, so finding it needs neither the `refs` folder nor the
+    /// network.
+    pub fn snapshot_dir(&self, hub: &Path) -> PathBuf {
+        Cache::new(hub.to_path_buf())
+            .repo(self.repo())
+            .pointer_path(self.revision)
+    }
+}
+
 /// The int8 ONNX export of NVIDIA Parakeet TDT 0.6b v3 (CC-BY-4.0).
-pub const REPO: &str = "istupakov/parakeet-tdt-0.6b-v3-onnx";
-/// A fixed revision plus SHA-256 checks, so an upstream re-export cannot
-/// change the model under a working build.
-pub const REVISION: &str = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
+pub const PARAKEET: Repository = Repository {
+    id: "istupakov/parakeet-tdt-0.6b-v3-onnx",
+    revision: "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+};
 
 pub struct ModelFile {
     pub name: &'static str,
@@ -26,7 +53,7 @@ pub struct ModelFile {
 }
 
 /// The files `ParakeetModel::load` reads with `Quantization::Int8`.
-pub const FILES: [ModelFile; 4] = [
+pub const PARAKEET_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "encoder-model.int8.onnx",
         sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
@@ -82,18 +109,6 @@ pub fn hub_cache_dir(env: &HubEnv) -> Option<PathBuf> {
     Some(hf_home.join("hub"))
 }
 
-fn repo() -> Repo {
-    Repo::with_revision(REPO.to_string(), RepoType::Model, REVISION.to_string())
-}
-
-/// The snapshot folder of the pinned revision. Its name is the commit hash
-/// itself, so finding it needs neither the `refs` folder nor the network.
-pub fn snapshot_dir(hub: &Path) -> PathBuf {
-    Cache::new(hub.to_path_buf())
-        .repo(repo())
-        .pointer_path(REVISION)
-}
-
 /// `--model`, else `$VO_ENGINE_RS_MODEL`, else the cached snapshot. None only
 /// when nothing places the Hub cache.
 pub fn model_dir(
@@ -102,7 +117,7 @@ pub fn model_dir(
     hub: Option<&Path>,
 ) -> Option<PathBuf> {
     flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| hub.map(snapshot_dir))
+        .or_else(|| hub.map(|hub| PARAKEET.snapshot_dir(hub)))
 }
 
 pub fn sha256_hex(path: &Path) -> io::Result<String> {
@@ -146,19 +161,37 @@ fn discard(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-/// Downloads every file the snapshot lacks or holds with a wrong checksum,
-/// and checks each downloaded file. A complete snapshot needs no network.
-/// Progress goes to stderr.
+/// Downloads every Parakeet file the snapshot lacks or holds with a wrong
+/// checksum. A complete snapshot needs no network. Progress goes to stderr.
 pub fn fetch(hub: &Path) -> Result<PathBuf, BoxError> {
-    let snapshot = snapshot_dir(hub);
-    let mut api = None;
-    for file in &FILES {
-        let path = snapshot.join(file.name);
+    let mut downloader = Downloader::new(hub);
+    for file in &PARAKEET_FILES {
+        downloader.file(&PARAKEET, file)?;
+    }
+    Ok(PARAKEET.snapshot_dir(hub))
+}
+
+/// Builds the Hub client only when a file is missing, so a complete cache
+/// never touches the network.
+struct Downloader<'a> {
+    hub: &'a Path,
+    api: Option<Api>,
+}
+
+impl<'a> Downloader<'a> {
+    fn new(hub: &'a Path) -> Self {
+        Downloader { hub, api: None }
+    }
+
+    /// Returns the snapshot path of `file` once it holds the pinned bytes,
+    /// downloading it when it is missing or its checksum does not match.
+    fn file(&mut self, repository: &Repository, file: &ModelFile) -> Result<PathBuf, BoxError> {
+        let path = repository.snapshot_dir(self.hub).join(file.name);
         if path.is_file() {
             match verify(&path, file.sha256) {
                 Ok(()) => {
                     note(format_args!("{} is already cached", file.name));
-                    continue;
+                    return Ok(path);
                 }
                 Err(message) => {
                     note(format_args!("{message}, downloading it again"));
@@ -166,28 +199,28 @@ pub fn fetch(hub: &Path) -> Result<PathBuf, BoxError> {
                 }
             }
         }
-        let api = match &mut api {
+        let api = match &mut self.api {
             Some(api) => api,
             None => {
-                let mut builder = ApiBuilder::from_cache(Cache::new(hub.to_path_buf()));
+                let mut builder = ApiBuilder::from_cache(Cache::new(self.hub.to_path_buf()));
                 if let Some(endpoint) = std::env::var("HF_ENDPOINT").ok().filter(|v| !v.is_empty())
                 {
                     builder = builder.with_endpoint(endpoint);
                 }
-                api.insert(builder.build()?)
+                self.api.insert(builder.build()?)
             }
         };
         note(format_args!(
-            "downloading {} from {REPO} at {REVISION}",
-            file.name
+            "downloading {} from {} at {}",
+            file.name, repository.id, repository.revision
         ));
-        api.repo(repo()).download(file.name)?;
+        api.repo(repository.repo()).download(file.name)?;
         if let Err(message) = verify(&path, file.sha256) {
             discard(&path);
             return Err(message.into());
         }
+        Ok(path)
     }
-    Ok(snapshot)
 }
 
 fn note(message: std::fmt::Arguments) {
@@ -244,7 +277,7 @@ mod tests {
     #[test]
     fn snapshot_is_the_pinned_commit_folder() {
         assert_eq!(
-            snapshot_dir(Path::new("/hub")),
+            PARAKEET.snapshot_dir(Path::new("/hub")),
             PathBuf::from(
                 "/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx/snapshots/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
             )
@@ -260,7 +293,10 @@ mod tests {
             Some(PathBuf::from("/flag"))
         );
         assert_eq!(model_dir(None, env, Some(hub)), Some(PathBuf::from("/env")));
-        assert_eq!(model_dir(None, os(""), Some(hub)), Some(snapshot_dir(hub)));
+        assert_eq!(
+            model_dir(None, os(""), Some(hub)),
+            Some(PARAKEET.snapshot_dir(hub))
+        );
         assert_eq!(model_dir(None, None, None), None);
     }
 

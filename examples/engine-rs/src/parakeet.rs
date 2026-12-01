@@ -18,7 +18,7 @@ impl ParakeetRecognizer {
     pub fn load(model_dir: &Path) -> Result<Self, BoxError> {
         // load falls back to FP32 file names when the int8 ones are missing,
         // which would fail later with a less useful message.
-        for file in &model::FILES {
+        for file in &model::PARAKEET_FILES {
             if !model_dir.join(file.name).is_file() {
                 return Err(format!("{} has no {}", model_dir.display(), file.name).into());
             }
