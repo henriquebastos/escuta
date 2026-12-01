@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 
 This fork publishes binaries at [henriquebastos/vo releases](https://github.com/henriquebastos/vo/releases). They require **macOS 26 or later and Apple Silicon (arm64)**. Intel Macs are not supported.
 
-Install the pinned v0.12.1 release into your user-writable `~/.local/bin`. The checksum is checked before extraction. It detects download corruption, but is not an independent proof of authenticity because it comes from the same release.
+Install the pinned v0.12.2 release into your user-writable `~/.local/bin`. The checksum is checked before extraction. It detects download corruption, but is not an independent proof of authenticity because it comes from the same release.
 
 ```sh
 (
@@ -33,8 +33,8 @@ Install the pinned v0.12.1 release into your user-writable `~/.local/bin`. The c
   work="$(mktemp -d /tmp/vo-install.XXXXXX)"
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  base="https://github.com/henriquebastos/vo/releases/download/v0.12.1"
-  archive="vo_v0.12.1_darwin_arm64.tar.gz"
+  base="https://github.com/henriquebastos/vo/releases/download/v0.12.2"
+  archive="vo_v0.12.2_darwin_arm64.tar.gz"
   curl --fail --location --output "$archive" "$base/$archive"
   curl --fail --location --output "$archive.sha256" "$base/$archive.sha256"
   shasum -a 256 -c "$archive.sha256"
