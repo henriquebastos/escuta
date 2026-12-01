@@ -57,6 +57,10 @@ struct ExternalEngine: TranscriptionEngine {
         _ = try executablePath()
     }
 
+    /// vo downloads nothing for an external engine. Its command loads its own model
+    /// after it starts, in `transcribe`.
+    func preparesWithoutDownload() async -> Bool { true }
+
     func executablePath() throws -> String {
         try resolveExternalEngineExecutable(command, searchPath: ProcessInfo.processInfo.environment["PATH"])
     }
