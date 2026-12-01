@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Bench parakeet's endpointing on the realistic corpus in docs/bench/corpus.json:
-# WER, segments, forced and mid-phrase cuts, and live latency per clip.
+# Bench an engine that cuts utterances with Silero VAD (parakeet or whisperkit) on the
+# realistic corpus in docs/bench/corpus.json: WER, segments, forced and mid-phrase
+# cuts, and live latency per clip.
 #
-# Usage: scripts/bench-corpus.sh [--label NAME] [--no-paced] [--engine-option KEY=VALUE]...
+# Usage: scripts/bench-corpus.sh [--engine NAME] [--label NAME] [--no-paced] [--engine-option KEY=VALUE]...
+#   --engine         the engine to run (default parakeet).
 #   --label          name of this config, and of its output directory (default "default").
 #   --no-paced       skip the runs paced at real time, so no latency, about 10x faster.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
@@ -24,11 +26,13 @@ VO="${VO:-$ROOT/.build/debug/vo}"
 CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
 WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
 MANIFEST="$ROOT/docs/bench/corpus.json"
+ENGINE=parakeet
 LABEL=default
 PACED=1
 OPTS=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --engine) ENGINE="$2"; shift ;;
         --label) LABEL="$2"; shift ;;
         --no-paced) PACED=0 ;;
         --engine-option) OPTS+=(--engine-option "$2"); shift ;;
@@ -48,7 +52,7 @@ clips() {
         | $m.variants.applied_to[] as $id | $m.clips[] | select(.id == $id) | "\(.id).\($v) \(.lang)"' "$MANIFEST"
 }
 
-echo "- $LABEL: binary $VO, options: ${OPTS[*]+${OPTS[*]}}" >&2
+echo "- $LABEL: binary $VO, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
 clips | while read -r clip lang; do
     wav="$CORPUS/$clip.wav"
     if [ ! -f "$wav" ]; then
@@ -57,10 +61,10 @@ clips | while read -r clip lang; do
     fi
     echo "  $clip" >&2
     # `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
-    env VO_TRACE=1 "$VO" --engine parakeet --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+    env VO_TRACE=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
         --input "$wav" --json > "$OUT/$clip.jsonl" 2> "$OUT/$clip.err" < /dev/null
     if [ "$PACED" = 1 ]; then
-        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
             --input "$wav" --json > "$OUT/$clip.paced.jsonl" 2> "$OUT/$clip.paced.err" < /dev/null
     fi
 done

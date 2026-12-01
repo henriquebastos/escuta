@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score parakeet runs of scripts/bench-corpus.sh against docs/bench/corpus.json.
+"""Score the runs of scripts/bench-corpus.sh against docs/bench/corpus.json.
 
 Usage: scripts/bench-corpus.py MANIFEST RUN_DIR...
 
