@@ -189,6 +189,14 @@ Several `--src` locales are an `apple` feature. The `parakeet` and `external` en
 
 Without `--engine`, `vo` uses `defaults.engine` from the config file (see Engine options), and `apple` when that is not set either. Every JSONL line names its engine in `engine`.
 
+#### Choosing an engine
+
+- **`parakeet`** for English and the other European languages that Parakeet TDT 0.6b v3 covers. The 25 languages are Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian and Ukrainian (listed in [NVIDIA's model card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) and in [FluidAudio's Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml)). In the project's benchmark it shows a line about 0.6 s after speech ends, where `apple` takes about 1.1 s. On the project's natural-speech corpus (English and Brazilian Portuguese, with noise and Bluetooth-quality audio) its word error rate was 1.4%. It downloads its models from Hugging Face once (see Models).
+- **`apple`** for Japanese, Korean, Mandarin and Cantonese, which Parakeet does not cover, and when no model should come from Hugging Face. The speech model comes from Apple, and macOS manages it. It is also the engine for several `--src` locales with the best match per line, and for the in-progress preview. `vo --doctor` lists the locales `SpeechTranscriber` supports on your Mac.
+- **`external:<cmd>`** for any other model, for example Whisper, or for a language that neither built-in engine covers. The command owns its model (see External engines).
+
+`vo --doctor` shows each engine's models under Models. It tells you if they are installed, where they are and how much disk they use. Add `--src` to see the Apple speech model of other locales, for example `vo --doctor --src ja-JP,en-US`.
+
 #### Parakeet
 
 ```console
