@@ -70,6 +70,7 @@ extension TranscriptionEngine {
 enum EngineKind: String, CaseIterable, Sendable {
     case apple
     case parakeet
+    case whisperkit
     case external
 }
 
@@ -77,6 +78,7 @@ enum EngineKind: String, CaseIterable, Sendable {
 enum EngineSelection: Sendable, Equatable {
     case apple
     case parakeet
+    case whisperkit
     /// `external:<cmd>`. The command is kept as typed; `ExternalEngine` expands `~` and
     /// searches `PATH` when it is prepared.
     case external(command: String)
@@ -87,6 +89,7 @@ enum EngineSelection: Sendable, Equatable {
         switch self {
         case .apple: .apple
         case .parakeet: .parakeet
+        case .whisperkit: .whisperkit
         case .external: .external
         }
     }
@@ -94,7 +97,7 @@ enum EngineSelection: Sendable, Equatable {
     /// The `--engine` value that selects this engine, with the command as typed.
     var flagValue: String {
         switch self {
-        case .apple, .parakeet: kind.rawValue
+        case .apple, .parakeet, .whisperkit: kind.rawValue
         case .external(let command): Self.externalPrefix + command
         }
     }

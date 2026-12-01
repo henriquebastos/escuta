@@ -13,75 +13,8 @@ import FluidAudio
 /// resolved `--src` (or `und`). A `--src` hint only narrows the decoder to that
 /// language's script.
 struct ParakeetEngine: TranscriptionEngine {
-    enum OptionKey {
-        static let minSilence = "min-silence"
-        static let minSilenceFloor = "min-silence-floor"
-        static let silenceDecayStart = "silence-decay-start"
-        static let silenceDecayEnd = "silence-decay-end"
-        static let maxUtterance = "max-utterance"
-        static let cutLookback = "cut-lookback"
-        static let preRoll = "pre-roll"
-        static let postRoll = "post-roll"
-        static let vadThreshold = "vad-threshold"
-    }
-
-    /// The defaults come from the corpus bench in docs/bench/parakeet-endpointing.md.
-    static let optionSchema: [EngineOptionSpec] = [
-        // The brief asks for under 1 s from end of speech to the finalized line, so the
-        // pause that ends a short utterance stays at half a second.
-        EngineOptionSpec(
-            key: OptionKey.minSilence,
-            kind: .double(default: 0.5, range: sileroWindowSeconds...5),
-            summary: "Seconds of pause that end an utterance while its speech is shorter than silence-decay-start."
-        ),
-        // Speakers who run on pause for 150 to 250 ms between sentences, so a long
-        // utterance needs a shorter pause to end before the forced cut.
-        EngineOptionSpec(
-            key: OptionKey.minSilenceFloor,
-            kind: .double(default: 0.15, range: sileroWindowSeconds...5),
-            summary: "Seconds of pause that end an utterance once its speech reaches silence-decay-end."
-        ),
-        EngineOptionSpec(
-            key: OptionKey.silenceDecayStart,
-            kind: .double(default: 2, range: 0...14),
-            summary: "Seconds of speech after which the pause that ends an utterance starts to shrink."
-        ),
-        EngineOptionSpec(
-            key: OptionKey.silenceDecayEnd,
-            kind: .double(default: 6, range: 0...14),
-            summary: "Seconds of speech at which that pause reaches min-silence-floor, shrinking linearly from silence-decay-start."
-        ),
-        // Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.
-        EngineOptionSpec(
-            key: OptionKey.maxUtterance,
-            kind: .double(default: 14, range: 1...14),
-            summary: "Seconds of speech before an utterance is cut anyway."
-        ),
-        EngineOptionSpec(
-            key: OptionKey.cutLookback,
-            kind: .double(default: 3, range: 0...5),
-            summary: "Seconds before max-utterance searched for the quietest point to put a forced cut. 0 cuts at the limit."
-        ),
-        EngineOptionSpec(
-            key: OptionKey.preRoll,
-            kind: .double(default: 0.5, range: 0...2),
-            summary: "Seconds of audio kept before the detected start of speech."
-        ),
-        // FluidAudio's speech padding. Parakeet drops the last words of an utterance
-        // that ends in the whole pause.
-        EngineOptionSpec(
-            key: OptionKey.postRoll,
-            kind: .double(default: 0.1, range: 0...1),
-            summary: "Seconds of audio kept after the start of the pause that ends an utterance."
-        ),
-        // The 32 ms windows read narrowband (Bluetooth HFP) speech at 0.7 to 0.85, so
-        // FluidAudio's 0.85, tuned for its 256 ms noisy-OR output, misses it.
-        EngineOptionSpec(
-            key: OptionKey.vadThreshold,
-            kind: .double(default: 0.6, range: 0.1...0.99),
-            summary: "Silero speech probability that starts speech. A pause starts 0.15 below it. Lower hears quieter speech."
-        ),
-    ]
+    /// Parakeet TDT v3 encodes 15 s windows, so 14 s keeps every utterance inside one.
+    static let optionSchema = endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: 14)
 
     let name = EngineKind.parakeet.rawValue
     /// From `--src`. Passed to the decoder as a script filter when FluidAudio has one
@@ -93,21 +26,7 @@ struct ParakeetEngine: TranscriptionEngine {
     init(hint: Locale?, options: EngineOptions) {
         precondition(options.engine == .parakeet)
         self.hint = hint
-        var settings = UtteranceSegmenter.Settings()
-        settings.frameSize = SileroWindowModel.windowSize
-        settings.minSilenceSeconds = options.double(OptionKey.minSilence)
-        settings.minSilenceFloorSeconds = options.double(OptionKey.minSilenceFloor)
-        settings.silenceDecayStartSeconds = options.double(OptionKey.silenceDecayStart)
-        settings.silenceDecayEndSeconds = options.double(OptionKey.silenceDecayEnd)
-        settings.maxUtteranceSeconds = options.double(OptionKey.maxUtterance)
-        settings.cutLookbackSeconds = options.double(OptionKey.cutLookback)
-        settings.preRollSeconds = options.double(OptionKey.preRoll)
-        settings.postRollSeconds = options.double(OptionKey.postRoll)
-        let threshold = options.double(OptionKey.vadThreshold)
-        settings.speechThreshold = threshold
-        // Silero's own hysteresis offset.
-        settings.silenceThreshold = max(0.01, threshold - 0.15)
-        segmenterSettings = settings
+        segmenterSettings = UtteranceSegmenter.Settings(endpointing: options)
     }
 
     /// Download (first run only), load and warm both models, so the first utterance of
@@ -161,10 +80,6 @@ struct ParakeetEngine: TranscriptionEngine {
     }
 }
 
-/// `VO_TRACE_VAD=1` writes every Silero window's speech probability to stderr, about 31
-/// lines a second per channel, to tune the endpointing options on real audio.
-private let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
-
 /// The Hugging Face commits vo loads its models from, keyed by repository. FluidAudio
 /// fetches `main` by default, so an upstream push would silently change transcription
 /// and endpointing, which docs/bench calibrated against. The Silero entry also covers
@@ -172,7 +87,7 @@ private let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"
 /// that needs the bench rerun.
 let parakeetModelRevisions: [String: String] = [
     Repo.parakeetV3.remotePath: "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
-    Repo.vad.remotePath: "b419383c55c110e2c9271fa6ee0ea83d03c70d96",
+    Repo.vad.remotePath: sileroModelRevision,
 ]
 
 /// The cache folders a parakeet run loads from, for `vo --doctor`. The required files
@@ -186,13 +101,7 @@ let parakeetCachedModels: [CachedModelSpec] = [
         requiredEntries: ModelNames.ASR.requiredModelsV3().union([ModelNames.ASR.vocabularyFile]),
         pinnedRevision: parakeetModelRevisions[Repo.parakeetV3.remotePath]
     ),
-    CachedModelSpec(
-        name: "Silero VAD v6.0, 32 ms windows",
-        format: "Core ML",
-        directory: MLModelConfigurationUtils.defaultModelsDirectory(for: .vad),
-        requiredEntries: ModelNames.VAD.requiredModels.union([SileroWindowModel.fileName]),
-        pinnedRevision: parakeetModelRevisions[Repo.vad.remotePath]
-    ),
+    sileroCachedModel,
 ]
 
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
@@ -217,7 +126,7 @@ private actor ParakeetModels {
         // stderr. Warnings and errors are enough next to vo's own notices.
         AppLogger.minimumLevel = .warning
         ModelRegistry.revisionOverrides.merge(parakeetModelRevisions) { _, pinned in pinned }
-        let notice = DownloadNotice()
+        let notice = DownloadNotice(message: "Downloading Parakeet TDT v3 and Silero VAD models… (first run only)")
         let asr: AsrModels
         let vad: SileroWindowModel
         do {
@@ -250,9 +159,14 @@ func parakeetModelLoadError(_ error: Error) -> Error {
 
 /// Prints one line the first time FluidAudio reports that it is fetching a model. A
 /// cached model reports only its compile phase, so warm runs stay quiet.
-private final class DownloadNotice: @unchecked Sendable {
+final class DownloadNotice: @unchecked Sendable {
+    private let message: String
     private let lock = NSLock()
     private var announced = false
+
+    init(message: String) {
+        self.message = message
+    }
 
     var handler: ProgressHandler {
         { [self] progress in
@@ -273,159 +187,8 @@ private final class DownloadNotice: @unchecked Sendable {
             return !announced
         }
         if first {
-            emitProgress("Downloading Parakeet TDT v3 and Silero VAD models… (first run only)")
+            emitProgress(message)
         }
-    }
-}
-
-/// Silero VAD v6 over one 32 ms window per call, shared by every channel.
-///
-/// FluidAudio's `VadManager` drives only the 256 ms model, whose output is the noisy-OR
-/// of its eight 32 ms windows. A 256 ms frame then reads as speech when any 32 ms of it
-/// does, so pauses under about half a second vanish and natural speech runs into the
-/// forced cut (docs/bench/parakeet-endpointing.md). The 32 ms model from the same
-/// repository keeps them. `VadManager` pads every chunk to 4096 samples, so it cannot
-/// feed this model, and vo calls Core ML directly. The actor serializes predictions on
-/// the shared model, as `VadManager` does.
-private actor SileroWindowModel {
-    static let fileName = "silero-vad-unified-v6.0.0.mlmodelc"
-    static let windowSize = 512
-    static let contextSize = 64
-    static let stateSize = 128
-
-    /// One channel's recurrent state and the tail of its previous window, which the
-    /// model reads before the new one.
-    struct State: Sendable {
-        var hidden = [Float](repeating: 0, count: stateSize)
-        var cell = [Float](repeating: 0, count: stateSize)
-        var context = [Float](repeating: 0, count: contextSize)
-    }
-
-    private let model: MLModel
-
-    private init(model: MLModel) {
-        self.model = model
-    }
-
-    static func load(progressHandler: ProgressHandler?) async throws -> SileroWindowModel {
-        // The model is tiny, so it runs on the CPU and leaves the Neural Engine to
-        // Parakeet. FluidAudio downloads it next to its own Silero file the first time.
-        let models = try await ModelHub.loadModels(
-            .vad,
-            modelNames: [fileName],
-            directory: MLModelConfigurationUtils.defaultModelsDirectory(),
-            computeUnits: .cpuOnly,
-            progressHandler: progressHandler
-        )
-        guard let model = models[fileName] else { throw VadError.modelLoadingFailed }
-        return SileroWindowModel(model: model)
-    }
-
-    /// Speech probability of `window` and the state for the next window. A short last
-    /// window is padded by repeating its last sample, as `VadManager` pads a short chunk.
-    func probability(of window: [Float], state: State) throws -> (Double, State) {
-        var samples = Array(window.prefix(Self.windowSize))
-        if samples.count < Self.windowSize {
-            samples += [Float](repeating: samples.last ?? 0, count: Self.windowSize - samples.count)
-        }
-        let output = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [
-            "audio_input": try Self.multiArray(state.context + samples),
-            "hidden_state": try Self.multiArray(state.hidden),
-            "cell_state": try Self.multiArray(state.cell),
-        ]))
-        let next = State(
-            hidden: try Self.floats(output, "new_hidden_state", count: Self.stateSize),
-            cell: try Self.floats(output, "new_cell_state", count: Self.stateSize),
-            context: Array(samples.suffix(Self.contextSize))
-        )
-        return (Double(try Self.floats(output, "vad_output", count: 1)[0]), next)
-    }
-
-    private static func multiArray(_ values: [Float]) throws -> MLMultiArray {
-        let array = try MLMultiArray(shape: [1, NSNumber(value: values.count)], dataType: .float32)
-        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
-        values.withUnsafeBufferPointer { pointer.update(from: $0.baseAddress!, count: values.count) }
-        return array
-    }
-
-    private static func floats(_ output: MLFeatureProvider, _ name: String, count: Int) throws -> [Float] {
-        guard let array = output.featureValue(for: name)?.multiArrayValue,
-              array.dataType == .float32, array.count >= count
-        else {
-            throw VadError.modelProcessingFailed("no \(name) output")
-        }
-        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
-        return Array(UnsafeBufferPointer(start: pointer, count: count))
-    }
-}
-
-/// Length of one Silero VAD window.
-let sileroWindowSeconds = Double(SileroWindowModel.windowSize) / Double(VadManager.sampleRate)
-
-/// When a channel's Silero state goes back to zero.
-///
-/// Silero VAD v6.0 carries its recurrent state through silence, and the longer the
-/// silence the more that state damps the next onset. After 29 s of silence or room
-/// noise, the first half second of moderate room-recorded speech scores 0.01 to 0.4
-/// instead of 0.7, under `vad-threshold`, so the first words of the utterance were
-/// lost. The official ONNX v6.0 model scores the same, so this is the model and not
-/// vo's state handling. v6.2 damps less, but no 32 ms Core ML model of it exists. A
-/// fresh state after a short silence scores the onset as one after a second of
-/// silence does, the case the endpointing was calibrated on, since no pause in the
-/// corpus reaches two seconds (docs/bench/parakeet-endpointing.md).
-struct SileroStateReset {
-    /// Windows below `silenceThreshold` in a row that reset the state. Two seconds is
-    /// longer than any default pause inside an utterance and short enough that no
-    /// damping shows yet.
-    static let quietWindows = 62
-
-    let silenceThreshold: Double
-    private var quietRun = 0
-
-    init(silenceThreshold: Double) {
-        self.silenceThreshold = silenceThreshold
-    }
-
-    /// Whether the state should reset after a window scored `probability`. A long
-    /// silence resets it every `quietWindows` windows.
-    mutating func shouldReset(after probability: Double) -> Bool {
-        guard probability < silenceThreshold else {
-            quietRun = 0
-            return false
-        }
-        quietRun += 1
-        guard quietRun >= Self.quietWindows else { return false }
-        quietRun = 0
-        return true
-    }
-}
-
-/// One channel's speech detector over the shared Silero model. Owned by one session task.
-private final class SileroSpeechDetector {
-    private let model: SileroWindowModel
-    private var state = SileroWindowModel.State()
-    private var reset: SileroStateReset
-    private let trace: ((String) -> Void)?
-    private var processed = 0
-
-    init(model: SileroWindowModel, silenceThreshold: Double, trace: ((String) -> Void)?) {
-        self.model = model
-        self.reset = SileroStateReset(silenceThreshold: silenceThreshold)
-        self.trace = trace
-    }
-
-    func probability(_ frame: [Float]) async throws -> Double {
-        let (probability, next) = try await model.probability(of: frame, state: state)
-        state = next
-        if reset.shouldReset(after: probability) {
-            // The context is audio, not memory, so the next window still reads it.
-            state = SileroWindowModel.State(context: next.context)
-        }
-        if let trace {
-            trace(String(format: "start=%.3f p=%.3f", Double(processed) / Double(VadManager.sampleRate), probability))
-        }
-        processed += frame.count
-        return probability
     }
 }
 
@@ -467,6 +230,8 @@ private final class ParakeetRecognizer {
 struct RecognizedUtterance: Sendable {
     let text: String
     let tokens: [RecognizedToken]
+    /// BCP-47 language the model identified, nil when it identifies none or was told one.
+    var lang: String? = nil
 }
 
 /// One recognized token. Times are seconds from the start of the utterance.
@@ -568,7 +333,7 @@ func transcriptSegment(for utterance: Utterance, recognized: RecognizedUtterance
         text: text,
         start: start,
         end: end,
-        lang: nil,
+        lang: recognized.lang,
         confidence: tokenConfidence(recognized.tokens.map(\.confidence))
     )
 }

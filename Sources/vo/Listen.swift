@@ -156,6 +156,8 @@ func runListen(
         engine = AppleEngine(sourceLocales: sourceLocales)
     case .parakeet:
         engine = ParakeetEngine(hint: languages.hint, options: engineOptions)
+    case .whisperkit:
+        engine = try WhisperKitEngine(source: languages.hint, options: engineOptions)
     case .external(let command):
         engine = ExternalEngine(
             command: command,
@@ -470,7 +472,8 @@ let undeterminedLanguage = "und"
 /// Apply the engine's `--src` / `--dst` rules. `src` is nil when `--src` was not given,
 /// in which case `apple` falls back to `systemDefaultSource`. Locales are not checked
 /// against any engine's supported list here. `AppleEngine.prepare()` does that for
-/// `apple`, and `parakeet` and `external` take `--src` only as a hint and a label.
+/// `apple`, `WhisperKitEngine` checks its language against Whisper's, and `parakeet`
+/// and `external` take `--src` only as a hint and a label.
 func resolveSourceLanguages(
     engine: EngineKind,
     src: String?,
@@ -483,11 +486,14 @@ func resolveSourceLanguages(
     case .apple:
         sourceLocales = try parseLocaleList(src ?? systemDefaultSource, flag: "--src")
         hint = nil
-    case .parakeet, .external:
+    case .parakeet, .whisperkit, .external:
         if let src {
             let parsed = try parseLocaleList(src, flag: "--src")
             guard parsed.count == 1 else {
-                throw ValidationError("--engine \(engine.rawValue) takes one --src locale (got \(parsed.count)). It does not require a language, so --src is only a hint and the src.lang label.")
+                let role = engine == .whisperkit
+                    ? "the language Whisper transcribes in and the src.lang label"
+                    : "only a hint and the src.lang label"
+                throw ValidationError("--engine \(engine.rawValue) takes one --src locale (got \(parsed.count)). It does not require a language, so --src is \(role).")
             }
             sourceLocales = parsed
             hint = parsed[0]

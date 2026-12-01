@@ -121,6 +121,26 @@ func directorySize(at directory: URL) -> Int64? {
     return total
 }
 
+/// Sum of the files under `directory` with symbolic links resolved, each target counted
+/// once, or nil when it does not exist. A Hugging Face Hub snapshot holds only links to
+/// its blobs, so `directorySize` would read it as empty.
+func resolvedDirectorySize(at directory: URL) -> Int64? {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue,
+        let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)
+    else { return nil }
+    var seen: Set<String> = []
+    var total: Int64 = 0
+    for case let item as URL in enumerator {
+        let target = item.resolvingSymlinksInPath()
+        guard let values = try? target.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+            values.isRegularFile == true, seen.insert(target.path).inserted
+        else { continue }
+        total += Int64(values.fileSize ?? 0)
+    }
+    return total
+}
+
 /// Decimal units, as Finder shows sizes, with one decimal from kB up.
 func formatByteCount(_ bytes: Int64) -> String {
     if bytes < 1000 { return "\(bytes) B" }

@@ -192,4 +192,21 @@ struct VoErrorTests {
         #expect(msg.contains("one online run"))
         #expect(msg.contains("pinned revisions"))
     }
+
+    /// An unreachable Whisper download names the model and the network error and says
+    /// one online run is needed.
+    @Test func whisperKitModelsUnreachableAsksForAnOnlineRun() {
+        let err = VoError.whisperKitModelsUnreachable(model: "small", underlying: URLError(.notConnectedToInternet))
+        let msg = err.description
+
+        #expect(msg.contains("Whisper model small"))
+        #expect(msg.contains("Silero VAD"))
+        #expect(msg.contains(URLError(.notConnectedToInternet).localizedDescription))
+        #expect(msg.contains("one online run"))
+    }
+
+    @Test func whisperKitModelsUnavailableNamesTheModelAndReason() {
+        let err = VoError.whisperKitModelsUnavailable(model: "tiny", reason: "it is gone.")
+        #expect(err.description == "Could not prepare the Whisper model tiny: it is gone.")
+    }
 }

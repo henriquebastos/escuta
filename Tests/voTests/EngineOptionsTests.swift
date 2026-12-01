@@ -181,8 +181,8 @@ struct EngineOptionsTests {
 
     @Test func unknownEngineInFileFailsWhicheverEngineRuns() {
         for engine in EngineKind.allCases {
-            let message = configError { try resolve(engine, config: #"{"engines": {"whisperkit": {}}}"#) }
-            #expect(message == "Config file \(configPath): \"engines\" names unknown engine \"whisperkit\". Known engines: apple, parakeet, external.")
+            let message = configError { try resolve(engine, config: #"{"engines": {"whisper": {}}}"#) }
+            #expect(message == "Config file \(configPath): \"engines\" names unknown engine \"whisper\". Known engines: apple, parakeet, whisperkit, external.")
         }
     }
 
@@ -303,7 +303,7 @@ struct EngineOptionsTests {
         func message(_ json: String) -> String? {
             configError { try configFile(json) }
         }
-        let takes = "Config file \(configPath): \"defaults\": engine takes one of apple, parakeet, external:<cmd>, got"
+        let takes = "Config file \(configPath): \"defaults\": engine takes one of apple, parakeet, whisperkit, external:<cmd>, got"
         #expect(message(#"{"defaults": {"engine": "whisper"}}"#) == "\(takes) \"whisper\".")
         #expect(message(#"{"defaults": {"engine": 3}}"#) == "\(takes) 3.")
         #expect(message(#"{"defaults": {"engine": "external"}}"#) == "\(takes) \"external\".")
@@ -331,7 +331,7 @@ struct EngineOptionsTests {
     @Test func doctorAppliesFlagsToTheSelectedEngineOnly() throws {
         let file = try configFile(#"{"engines": {"parakeet": {"pre-roll": 0.3}}}"#)
         let reports = engineOptionsReports(configFile: file, selected: .apple, assignments: ["min-silence=0.4"])
-        #expect(reports.map(\.engine) == [.apple, .parakeet, .external])
+        #expect(reports.map(\.engine) == [.apple, .parakeet, .whisperkit, .external])
         #expect(reports[0].error == "--engine-option min-silence=0.4: engine apple has no options.")
         #expect(reports[1].error == nil)
         #expect(reports[1].options.first { $0.spec.key == "pre-roll" }?.source == .config)

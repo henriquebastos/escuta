@@ -7,7 +7,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 ## Features
 
 - Live transcription on-device with NVIDIA Parakeet TDT 0.6b v3 on the Neural Engine (models fetched once), or Apple's [`SpeechTranscriber`](https://developer.apple.com/documentation/speech/speechtranscriber)
-- Choice of transcription engine via `--engine`. NVIDIA Parakeet TDT 0.6b v3 (default), Apple's `SpeechTranscriber`, or your own command
+- Choice of transcription engine via `--engine`. NVIDIA Parakeet TDT 0.6b v3 (default), Apple's `SpeechTranscriber`, OpenAI Whisper through WhisperKit on the Neural Engine (models fetched once), or your own command
 - Live translation via [`TranslationSession`](https://developer.apple.com/documentation/translation/translationsession) (on-device)
 - Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--engine apple --src en-US,ja-JP --dst ja-JP,en-US` in one process)
 - Mic and system speaker captured as separate channels
@@ -79,6 +79,7 @@ $ vo --summary min.md --summary-prompt "Extract decisions, action items, and key
 $ vo --select-device                  # Pick & pin the mic / speaker at startup
 $ vo --json | jq                      # JSONL output for piping
 $ vo --engine apple                   # Transcribe with Apple's SpeechTranscriber instead
+$ vo --engine whisperkit              # Transcribe with Whisper through WhisperKit
 $ vo --engine external:my-engine      # Transcribe with your own command
 $ vo --doctor                         # Environment diagnostics
 ```
@@ -114,9 +115,9 @@ Translation lines are shown in dim text under the source. Pairs are emitted in s
 {"seq":0,"engine":"parakeet","channel":"mic","timestamp":"2026-06-10T08:34:56.234+09:00","audio":{"start":0.124,"end":1.582},"src":{"lang":"en-US","text":"Hey, Tim.","confidence":{"mean":0.83,"min":0.62}},"dst":{"lang":"ja-JP","text":"ねえ、ティム。"}}
 ```
 
-`dst` is present only when `--dst` is given. `seq` is monotonic across both channels. `engine` names the transcription engine that produced the line (see Transcription engines). `audio.start` / `audio.end` come from the engine's segment times (`SpeechTranscriber.Result.range` for `apple`, token timings for `parakeet`).
+`dst` is present only when `--dst` is given. `seq` is monotonic across both channels. `engine` names the transcription engine that produced the line (see Transcription engines). `audio.start` / `audio.end` come from the engine's segment times (`SpeechTranscriber.Result.range` for `apple`, token timings for `parakeet`, word timings for `whisperkit`).
 
-`src.confidence` reports the transcription's per-chunk confidence, with `mean` weighted across the chunk and `min` taken from its least-confident run (for `parakeet`, the mean and lowest token probability). This is acoustic confidence rather than a correctness guarantee, so a low `min` is a useful cue that a chunk is worth re-listening to. There is no counterpart for `dst`, because the translation framework exposes no quality score. The object is omitted only when no confidence value is available.
+`src.confidence` reports the transcription's per-chunk confidence, with `mean` weighted across the chunk and `min` taken from its least-confident run (for `parakeet`, the mean and lowest token probability, for `whisperkit`, the mean and lowest word probability). This is acoustic confidence rather than a correctness guarantee, so a low `min` is a useful cue that a chunk is worth re-listening to. There is no counterpart for `dst`, because the translation framework exposes no quality score. The object is omitted only when no confidence value is available.
 
 ### Live interpretation with `say`
 
@@ -175,7 +176,7 @@ $ vo --engine apple --src en-US,ja-JP --dst ja-JP,ja-JP   # English in to ja, Ja
 $ vo --engine apple --src en-US,ja-JP                     # transcribe-only, language auto-picked per utterance
 ```
 
-Several `--src` locales are an `apple` feature. The `parakeet` and `external` engines take one `--src` locale at most.
+Several `--src` locales are an `apple` feature. The `parakeet`, `whisperkit` and `external` engines take one `--src` locale at most.
 
 ### Transcription engines
 
@@ -185,6 +186,7 @@ Several `--src` locales are an `apple` feature. The `parakeet` and `external` en
 |--------|------|-----------|---------------------|
 | `parakeet` (default) | NVIDIA Parakeet TDT 0.6b v3 through FluidAudio, on-device on the Neural Engine | 25 European languages, `--src` optional | No |
 | `apple` | Apple's `SpeechTranscriber`, on-device | Each `--src` locale, which must be in `SpeechTranscriber.supportedLocales` | Yes |
+| `whisperkit` | OpenAI Whisper through WhisperKit, on-device on the Neural Engine | About 100 languages, `--src` optional | No |
 | `external:<cmd>` | Your command, one process per channel | Whatever the command handles | No |
 
 Without `--engine`, `vo` uses `defaults.engine` from the config file (see Engine options), and `parakeet` when that is not set either. Every JSONL line names its engine in `engine`.
@@ -193,7 +195,8 @@ Without `--engine`, `vo` uses `defaults.engine` from the config file (see Engine
 
 - **`parakeet`**, the default, for English and the other European languages that Parakeet TDT 0.6b v3 covers. The 25 languages are Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian and Ukrainian (listed in [NVIDIA's model card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) and in [FluidAudio's Core ML conversion](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml)). In the project's benchmark it shows a line about 0.6 s after speech ends, where `apple` takes about 1.1 s. On the project's natural-speech corpus (English and Brazilian Portuguese, with noise and Bluetooth-quality audio) its word error rate was 1.4%. It downloads its models from Hugging Face once (see Models).
 - **`apple`** for Japanese, Korean, Mandarin and Cantonese, which Parakeet does not cover, and when no model should come from Hugging Face. The speech model comes from Apple, and macOS manages it. It is also the engine for several `--src` locales with the best match per line, and for the in-progress preview. `vo --doctor` lists the locales `SpeechTranscriber` supports on your Mac.
-- **`external:<cmd>`** for any other model, or for a language that neither built-in engine covers. The command owns its model (see External engines). The example engine in `examples/engine-rs` runs Parakeet on the CPU or, with `--engine-option asr=whisper`, Whisper large-v3-turbo through whisper.cpp. Whisper covers about 100 languages and detects the language of each utterance when `--src` is not given. In the project's corpus it had a word error rate of 2.2% at about 1.0 s after speech ends ([docs/bench/whisper-vs-parakeet.md](docs/bench/whisper-vs-parakeet.md)).
+- **`whisperkit`** for the about 100 languages Whisper covers, built in and on the Neural Engine, with the language of each line detected when `--src` is not given. The default model `small` had a word error rate of 2.8% on the project's corpus, with a line about 1.0 s after speech ends at the median. `--engine-option model=large-v3-v20240930_turbo_632MB` brought it to 2.0% (1.9% for the larger `large-v3-v20240930_turbo`) at about 1.25 s ([docs/bench/whisperkit.md](docs/bench/whisperkit.md)). It downloads the chosen model into the Hugging Face Hub cache once (see Models).
+- **`external:<cmd>`** for any other model, or for a language that no built-in engine covers. The command owns its model (see External engines). The example engine in `examples/engine-rs` runs Parakeet on the CPU or, with `--engine-option asr=whisper`, Whisper large-v3-turbo through whisper.cpp. Whisper covers about 100 languages and detects the language of each utterance when `--src` is not given. In the project's corpus it had a word error rate of 2.2% at about 1.0 s after speech ends ([docs/bench/whisper-vs-parakeet.md](docs/bench/whisper-vs-parakeet.md)).
 
 `vo --doctor` shows each engine's models under Models. It tells you if they are installed, where they are and how much disk they use. Add `--src` to see the Apple speech model of other locales, for example `vo --doctor --src ja-JP,en-US`.
 
@@ -217,6 +220,27 @@ In the project's benchmark on an Apple M3 Pro, the median time from end of speec
 
 The first run downloads the models (see Models). It does not need the Speech Recognition permission.
 
+#### WhisperKit
+
+```console
+$ vo --engine whisperkit                                   # Whisper identifies the language of each line
+$ vo --engine whisperkit --src pt-BR --dst en-US           # transcribe Portuguese, translate to English
+$ vo --engine whisperkit --engine-option model=large-v3-v20240930_turbo_632MB   # more accurate, slower
+```
+
+`whisperkit` runs an OpenAI [Whisper](https://github.com/openai/whisper) model through Argmax's [WhisperKit](https://github.com/argmaxinc/WhisperKit) and Core ML. As with `parakeet`, Silero VAD cuts each channel's audio into utterances at pauses, and each utterance is transcribed whole, so the live view shows no in-progress fragment. The endpointing options are the same.
+
+- `--src` is optional and takes one locale, whose language Whisper must know. Whisper transcribes in that language, and `src.lang` is the `--src` locale.
+- Without `--src`, Whisper identifies the language of each utterance, and `src.lang` is that language (for example `en` or `pt`). It can change from line to line.
+- `--dst` needs an explicit `--src`, the language to translate from.
+- An English-only model (a `model` that ends in `.en`) accepts only an English `--src`.
+
+The `model` option picks a folder of [argmaxinc/whisperkit-coreml](https://huggingface.co/argmaxinc/whisperkit-coreml). The choices are `tiny`, `tiny.en`, `base`, `base.en`, `small` (default), `small.en`, `medium`, `medium.en`, `large-v3`, `large-v3_947MB`, `large-v3_turbo`, `large-v3_turbo_954MB`, `large-v3-v20240930`, `large-v3-v20240930_547MB`, `large-v3-v20240930_626MB`, `large-v3-v20240930_turbo` and `large-v3-v20240930_turbo_632MB`. `large-v3-v20240930` is OpenAI's large-v3 turbo, and a size suffix marks a compressed variant.
+
+In the project's benchmark on an Apple M3 Pro, the median time from end of speech to finalized line was 0.99 s with `small` (WER 2.8%) and 1.25 s with `large-v3-v20240930_turbo_632MB` (WER 2.0%), against 0.65 s for `parakeet` (WER 1.4%) on the same speech. See [docs/bench/whisperkit.md](docs/bench/whisperkit.md).
+
+The first run downloads the model (see Models). It does not need the Speech Recognition permission.
+
 #### Engine options
 
 An engine can take options. Set one for a run with `--engine-option key=value` (repeatable, the last value of a key wins), or for every run in the config file. `vo --doctor` lists each engine's options with the value in effect and where it came from.
@@ -234,7 +258,7 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 
 `defaults.engine` takes any `--engine` value, `external:<cmd>` included, and applies when `--engine` is not given. An option value comes from the engine's built-in default, then the config file, then `--engine-option`, and each later layer wins. An unknown engine or key, or a value of the wrong type or out of range, stops the run with an error that lists the valid options.
 
-`apple` has no options. The `parakeet` options tune where utterances are cut. Times are in seconds.
+`apple` has no options. The `parakeet` options tune where utterances are cut. `whisperkit` takes the same options, with `max-utterance` up to 29, plus `model` (see WhisperKit). Times are in seconds.
 
 | Key | Default | Range | Meaning |
 |-----|---------|-------|---------|
@@ -280,9 +304,9 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--engine` | `parakeet` | Transcription engine, `apple`, `parakeet`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
+| `--engine` | `parakeet` | Transcription engine, `apple`, `parakeet`, `whisperkit`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
 | `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options) |
-| `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet` and `external` take one optional locale |
+| `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet`, `whisperkit` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
 | `--no-speaker` | (off, speaker on) | Disable system audio capture |
@@ -303,6 +327,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 - Apple Silicon (Neural Engine)
 - TCC permissions: Microphone, Speech Recognition (`apple` engine only), and Audio Recording (speaker capture is on by default; disable it with `--no-speaker`)
 - `--engine parakeet` (the default): about 470 MB of disk for its models, and network access on the first run (see Models)
+- `--engine whisperkit`: 140 MB to 1.5 GB of disk for the chosen Whisper model (464 MB for the default `small`), and network access on the first run (see Models)
 - `--engine external:<cmd>`: whatever the command needs
 
 ### Permissions attach to vo, not your terminal
@@ -320,6 +345,7 @@ This relies on a private macOS API and only applies to the released / `scripts/b
 
 - **Speech model** (`--engine apple` only, per `--src`): downloaded automatically on first run. `vo` prints `Downloading speech model for <locale>…` to stderr and blocks until it finishes, so the first launch takes a few extra seconds.
 - **Parakeet models** (`--engine parakeet`, the default): Parakeet TDT 0.6b v3 and Silero VAD, about 470 MB, downloaded from Hugging Face on first use. `vo` prints `Downloading Parakeet TDT v3 and Silero VAD models…` to stderr and caches them in `~/Library/Application Support/FluidAudio/Models`. Both are pinned to fixed Hugging Face commits, so an upstream change cannot alter the transcription. A cache left by an earlier `vo` or another FluidAudio app needs one online run to be checked against those commits. Offline, that run exits with a message saying so. After it, runs make no network request. The cache is shared with other FluidAudio apps, and one that does not pin the same commits may replace the files, after which `vo` needs another online run. The first run of each new `vo` build also compiles the models for the Neural Engine, which takes about 16 s on an M3 Pro.
+- **Whisper models** (`--engine whisperkit` only): the chosen Whisper model, its tokenizer from `openai/whisper-<size>`, and Silero VAD, downloaded from Hugging Face on first use. `vo` prints `Downloading Whisper model <model> to <cache>…` to stderr. It keeps the Whisper model and the tokenizer in the standard Hugging Face Hub cache (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`), in the layout the `huggingface_hub` Python library uses, so other tools that ask for the same repository and commit share one copy. Every file is pinned to a fixed commit and checked against its published checksum when it is downloaded. Silero VAD is the Parakeet engine's file, in the FluidAudio cache. Once the files are cached, runs make no network request. `HF_HUB_OFFLINE=1` forbids downloads, and `HF_ENDPOINT` selects a mirror. The first run of each new `vo` build also compiles the model for the Neural Engine, which takes about 22 s for `small` and about 190 s for a large-v3 turbo model on an M3 Pro.
 - **Translation model** (`--src` → `--dst`): cannot be downloaded by `vo`. macOS only installs translation languages through a system UI, so install the pair yourself via **System Settings > General > Language & Region > Translation Languages**, then re-run. If the pair is missing, `vo` exits at startup with instructions instead of failing on every line.
 
 Run `vo --doctor` to see which speech models are installed, whether the Parakeet models are cached and checked against their pinned commits, and which translation languages are available on this device. It only reads, so it never downloads a model.
@@ -342,6 +368,8 @@ Run `vo --doctor` first. It reports the macOS version, which speech models are i
 **Output is JSONL when you expected the live view, or the reverse.** `vo` prints the ANSI live view only when STDOUT is a TTY and emits JSONL otherwise, so piping or redirecting switches it to JSONL. Pass `--json` to force JSONL explicitly. The startup banner and the per-channel device lines appear only in the TTY view.
 
 **`--engine parakeet` exits saying it could not reach Hugging Face.** The Parakeet models are not cached yet, or the cache has not been checked against the pinned commits (see Models). Run `vo --engine parakeet` once with network access. Later runs work offline.
+
+**`--engine whisperkit` exits saying it could not reach Hugging Face.** The Whisper model is not cached yet, or the Silero VAD cache has not been checked against the pinned commit (see Models). Run `vo --engine whisperkit` once with network access. Later runs work offline.
 
 **Translation is missing or shows `[translation failed]`.** A missing or unsupported `--src → --dst` model is caught at startup, where `vo` exits with install instructions rather than running. Install the pair via System Settings > General > Language & Region > Translation Languages (see Models), then re-run. A `[translation failed: <error>]` line is a different case. It is a runtime failure of that one chunk's translation, with the cause in the message, while the rest of the session keeps going. Transcription itself works without `--dst`.
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Bench parakeet's endpointing on the realistic corpus in docs/bench/corpus.json:
-# WER, segments, forced and mid-phrase cuts, and live latency per clip.
+# Bench an engine on the realistic corpus in docs/bench/corpus.json: WER, segments,
+# forced and mid-phrase cuts, and live latency per clip.
 #
 # Usage: scripts/bench-corpus.sh [--label NAME] [--no-paced] [--engine ENGINE] [--engine-option KEY=VALUE]...
 #   --label          name of this config, and of its output directory (default "default").
 #   --no-paced       skip the runs paced at real time, so no latency, about 10x faster.
 #   --engine         the --engine value of every run (default parakeet). Empty, Forced,
-#                    No stop and Off-reference come from parakeet's trace, so they read 0
-#                    for another engine, which gets WER, segments and latency.
+#                    No stop and Off-reference come from the utterance trace of the
+#                    engines that cut with Silero VAD (parakeet, whisperkit), so they
+#                    read 0 for another engine, which gets WER, segments and latency.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
 # Env: VO (binary, default .build/debug/vo), VO_CORPUS (the audio, default
 #      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
