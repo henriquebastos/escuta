@@ -16,9 +16,11 @@ struct WhisperKitEngine: TranscriptionEngine {
         static let model = "model"
     }
 
-    /// The default model. See docs/bench/whisperkit.md for the latency and WER of each
-    /// candidate.
-    static let defaultModel = "large-v3-v20240930_turbo_632MB"
+    /// The largest model whose median latency from end of speech to line stays under
+    /// 1 s on the corpus. The large-v3 turbo models cut WER from 2.8% to 2.0% but take
+    /// 1.25 s, since their encoder alone needs 0.35 s per utterance on the Neural
+    /// Engine. See docs/bench/whisperkit.md.
+    static let defaultModel = "small"
 
     static let optionSchema: [EngineOptionSpec] = [
         EngineOptionSpec(
