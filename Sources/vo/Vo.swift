@@ -11,13 +11,13 @@ struct Vo: AsyncParsableCommand {
 
     // MARK: - Capture options
 
-    @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout. Without it, defaults.engine in the config file ($VO_CONFIG, else $XDG_CONFIG_HOME/vo/config.json, else ~/.config/vo/config.json) applies, else apple.", valueName: "apple|parakeet|external:<cmd>"))
+    @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. whisperkit uses a Whisper model through WhisperKit (--engine-option model=...) and downloads it to the Hugging Face Hub cache on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout. Without it, defaults.engine in the config file ($VO_CONFIG, else $XDG_CONFIG_HOME/vo/config.json, else ~/.config/vo/config.json) applies, else apple.", valueName: "apple|parakeet|whisperkit|external:<cmd>"))
     var engine: EngineSelection?
 
     @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($VO_CONFIG, else $XDG_CONFIG_HOME/vo/config.json, else ~/.config/vo/config.json). `vo --doctor` lists every engine's options.", valueName: "key=value"))
     var engineOption: [String] = []
 
-    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet or external:<cmd> it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it. An external engine gets it as --lang.")
+    @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet or external:<cmd> it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it. An external engine gets it as --lang. With --engine whisperkit it is one optional locale whose language Whisper must know, and Whisper transcribes in it. Without it Whisper identifies the language of each utterance.")
     var src: String?
 
     @Option(name: .long, help: "Target locale(s), BCP-47, comma-separated and position-paired with --src (e.g. --src en-US,ja-JP --dst ja-JP,en-US for bidirectional interpretation). Omit to skip translation.")
@@ -109,9 +109,10 @@ extension EngineSelection: ExpressibleByArgument {
         switch EngineKind(rawValue: argument) {
         case .apple: self = .apple
         case .parakeet: self = .parakeet
+        case .whisperkit: self = .whisperkit
         case .external, nil: return nil
         }
     }
 
-    static var allValueStrings: [String] { ["apple", "parakeet", "\(externalPrefix)<cmd>"] }
+    static var allValueStrings: [String] { ["apple", "parakeet", "whisperkit", "\(externalPrefix)<cmd>"] }
 }

@@ -100,6 +100,23 @@ struct SourceLanguagesTests {
         #expect(message?.contains("same number of locales") == true)
     }
 
+    // MARK: whisperkit
+
+    /// whisperkit follows the parakeet rules. Its message says --src is the language
+    /// Whisper transcribes in, not only a hint.
+    @Test func whisperKitSrcIsAnOptionalSingleLocale() throws {
+        let explicit = try resolve(.whisperkit, src: "pt-BR", dst: "en-US")
+        #expect(explicit.hint?.identifier(.bcp47) == "pt-BR")
+        #expect(ids(explicit.targetLocales) == ["en-US"])
+        let undetermined = try resolve(.whisperkit, src: nil)
+        #expect(ids(undetermined.sourceLocales) == ["und"])
+        #expect(undetermined.hint == nil)
+        #expect(validationMessage { try resolve(.whisperkit, src: "en-US,pt-BR") }
+            == "--engine whisperkit takes one --src locale (got 2). It does not require a language, so --src is the language Whisper transcribes in and the src.lang label.")
+        #expect(validationMessage { try resolve(.whisperkit, src: nil, dst: "en-US") }
+            == "--dst with --engine whisperkit needs an explicit --src, the language to translate from.")
+    }
+
     // MARK: external
 
     /// external follows the parakeet rules, with its own name in the messages.
@@ -125,6 +142,7 @@ struct SourceLanguagesTests {
         #expect(try Vo.parse(["--src", "pt-BR"]).src == "pt-BR")
         #expect(try Vo.parse([]).engine == nil)
         #expect(try Vo.parse(["--engine", "parakeet"]).engine == .parakeet)
+        #expect(try Vo.parse(["--engine", "whisperkit"]).engine == .whisperkit)
     }
 
     /// external:<cmd> keeps the command as typed. A bare external, or one with no

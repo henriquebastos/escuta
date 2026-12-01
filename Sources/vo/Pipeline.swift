@@ -1117,6 +1117,8 @@ enum VoError: Error, CustomStringConvertible {
     case externalEngineStartFailed(path: String, reason: String)
     case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
     case parakeetModelsUnreachable(underlying: Error)
+    case whisperKitModelsUnreachable(model: String, underlying: Error)
+    case whisperKitModelsUnavailable(model: String, reason: String)
 
     var description: String {
         switch self {
@@ -1142,6 +1144,16 @@ enum VoError: Error, CustomStringConvertible {
             vo needs one online run to download them, or to check a cache left by an earlier vo
             against the pinned revisions. Later runs need no network.
             """
+
+        case .whisperKitModelsUnreachable(let model, let underlying):
+            return """
+            Could not reach Hugging Face to fetch the Whisper model \(model) or the Silero VAD model: \(underlying.localizedDescription)
+            vo needs one online run to download them, or to check a Silero cache left by an
+            earlier vo against the pinned revision. Later runs need no network.
+            """
+
+        case .whisperKitModelsUnavailable(let model, let reason):
+            return "Could not prepare the Whisper model \(model): \(reason)"
 
         case .noCompatibleAudioFormat:
             return "No audio format compatible with the transcription engine is available on this device."

@@ -87,7 +87,7 @@ struct ParakeetEngine: TranscriptionEngine {
 /// that needs the bench rerun.
 let parakeetModelRevisions: [String: String] = [
     Repo.parakeetV3.remotePath: "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
-    Repo.vad.remotePath: "b419383c55c110e2c9271fa6ee0ea83d03c70d96",
+    Repo.vad.remotePath: sileroModelRevision,
 ]
 
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
@@ -112,7 +112,7 @@ private actor ParakeetModels {
         // stderr. Warnings and errors are enough next to vo's own notices.
         AppLogger.minimumLevel = .warning
         ModelRegistry.revisionOverrides.merge(parakeetModelRevisions) { _, pinned in pinned }
-        let notice = DownloadNotice()
+        let notice = DownloadNotice(message: "Downloading Parakeet TDT v3 and Silero VAD models… (first run only)")
         let asr: AsrModels
         let vad: SileroWindowModel
         do {
@@ -145,9 +145,14 @@ func parakeetModelLoadError(_ error: Error) -> Error {
 
 /// Prints one line the first time FluidAudio reports that it is fetching a model. A
 /// cached model reports only its compile phase, so warm runs stay quiet.
-private final class DownloadNotice: @unchecked Sendable {
+final class DownloadNotice: @unchecked Sendable {
+    private let message: String
     private let lock = NSLock()
     private var announced = false
+
+    init(message: String) {
+        self.message = message
+    }
 
     var handler: ProgressHandler {
         { [self] progress in
@@ -168,7 +173,7 @@ private final class DownloadNotice: @unchecked Sendable {
             return !announced
         }
         if first {
-            emitProgress("Downloading Parakeet TDT v3 and Silero VAD models… (first run only)")
+            emitProgress(message)
         }
     }
 }
@@ -211,6 +216,8 @@ private final class ParakeetRecognizer {
 struct RecognizedUtterance: Sendable {
     let text: String
     let tokens: [RecognizedToken]
+    /// BCP-47 language the model identified, nil when it identifies none or was told one.
+    var lang: String? = nil
 }
 
 /// One recognized token. Times are seconds from the start of the utterance.
@@ -312,7 +319,7 @@ func transcriptSegment(for utterance: Utterance, recognized: RecognizedUtterance
         text: text,
         start: start,
         end: end,
-        lang: nil,
+        lang: recognized.lang,
         confidence: tokenConfidence(recognized.tokens.map(\.confidence))
     )
 }

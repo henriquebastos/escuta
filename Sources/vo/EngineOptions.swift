@@ -177,6 +177,13 @@ struct EngineOptions: Sendable {
         }
         return value
     }
+
+    func string(_ key: String) -> String {
+        guard case .string(let value) = value(key) else {
+            preconditionFailure("option \(key) of engine \(engine.rawValue) is not text")
+        }
+        return value
+    }
 }
 
 extension EngineKind {
@@ -184,6 +191,7 @@ extension EngineKind {
         switch self {
         case .apple: AppleEngine.optionSchema
         case .parakeet: ParakeetEngine.optionSchema
+        case .whisperkit: WhisperKitEngine.optionSchema
         case .external: ExternalEngine.optionSchema
         }
     }

@@ -6,6 +6,10 @@ import FluidAudio
 /// lines a second per channel, to tune the endpointing options on real audio.
 let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
 
+/// The Hugging Face commit of FluidInference/silero-vad-coreml that holds the 32 ms
+/// model. Moving it is a model change that needs the bench rerun.
+let sileroModelRevision = "b419383c55c110e2c9271fa6ee0ea83d03c70d96"
+
 /// Silero VAD v6 over one 32 ms window per call, shared by every channel.
 ///
 /// FluidAudio's `VadManager` drives only the 256 ms model, whose output is the noisy-OR
@@ -47,6 +51,16 @@ actor SileroWindowModel {
         )
         guard let model = models[fileName] else { throw VadError.modelLoadingFailed }
         return SileroWindowModel(model: model)
+    }
+
+    /// The pinned model on its own, warmed, for an engine that loads no FluidAudio
+    /// speech model. A URLError means the model could not be fetched or checked.
+    static func loadPinned(downloadNotice: String) async throws -> SileroWindowModel {
+        AppLogger.minimumLevel = .warning
+        ModelRegistry.revisionOverrides[Repo.vad.remotePath] = sileroModelRevision
+        let model = try await load(progressHandler: DownloadNotice(message: downloadNotice).handler)
+        _ = try await model.probability(of: [Float](repeating: 0, count: windowSize), state: State())
+        return model
     }
 
     /// Speech probability of `window` and the state for the next window. A short last
