@@ -224,6 +224,18 @@ struct ModelInventoryTests {
             == "SpeechTranscriber model (ja-JP), Apple speech asset, managed by macOS. Not installed. A run with this --src downloads it.")
     }
 
+    @Test func doctorReportsTheGivenSourceLocales() {
+        #expect(doctorSpeechLocales(src: "ja-JP, en-US,") == ["ja-JP", "en-US"])
+        #expect(doctorSpeechLocales(src: nil) == [systemDefaultSourceLocale()])
+        #expect(doctorSpeechLocales(src: " ") == [systemDefaultSourceLocale()])
+    }
+
+    /// The summary warns about the effective engine only when its next run goes online.
+    @Test func onlyMissingOrUncheckedModelsNeedNetwork() {
+        let online = ModelReport.Status.allCases.filter(modelNeedsNetwork)
+        #expect(online == [.needsCheck, .incomplete, .notInstalled, .downloading])
+    }
+
     @Test func payloadOmitsAbsentValues() throws {
         let apple = modelPayload(appleModelReport(locale: "en-US", installed: true, status: .installed))
         #expect(Set(apple.keys) == ["engine", "name", "format", "status", "locale", "assetInventoryStatus"])

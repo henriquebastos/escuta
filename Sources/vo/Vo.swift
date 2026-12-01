@@ -67,7 +67,7 @@ struct Vo: AsyncParsableCommand {
 
     func run() async throws {
         if doctor {
-            try await runDoctor(json: json, engine: engine, engineOptionAssignments: engineOption)
+            try await runDoctor(json: json, engine: engine, engineOptionAssignments: engineOption, src: src)
             return
         }
 
