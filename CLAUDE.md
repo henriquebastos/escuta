@@ -58,7 +58,7 @@ in `ParakeetEngine` are covered only by the build and by `scripts/bench.sh`.
 `scripts/test.sh` exists because on a Command Line Tools-only install (no full Xcode) the Swift
 Testing framework and its `lib_TestingInterop` dylib are off the default search / rpath; the script
 injects the needed `-F` / `-rpath` flags only when that layout is detected. Under full Xcode (CI's
-`macos-26` runner) it runs a plain `swift test`. CI lives in `.github/workflows/test.yml`.
+`xcode-27` runner) it runs a plain `swift test`. CI lives in `.github/workflows/test.yml`.
 
 ## Runtime requirements
 
