@@ -10,6 +10,16 @@ let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
 /// model. Moving it is a model change that needs the bench rerun.
 let sileroModelRevision = "b419383c55c110e2c9271fa6ee0ea83d03c70d96"
 
+/// The Silero cache folder, for `vo --doctor`. `ModelHub` requires FluidAudio's 256 ms
+/// model in the same folder as the 32 ms one vo loads. Both VAD engines load it.
+let sileroCachedModel = CachedModelSpec(
+    name: "Silero VAD v6.0, 32 ms windows",
+    format: "Core ML",
+    directory: MLModelConfigurationUtils.defaultModelsDirectory(for: .vad),
+    requiredEntries: ModelNames.VAD.requiredModels.union([SileroWindowModel.fileName]),
+    pinnedRevision: sileroModelRevision
+)
+
 /// Silero VAD v6 over one 32 ms window per call, shared by every channel.
 ///
 /// FluidAudio's `VadManager` drives only the 256 ms model, whose output is the noisy-OR

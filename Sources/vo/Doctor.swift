@@ -74,6 +74,8 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         configFile: configFile, selected: engine.kind, assignments: engineOptionAssignments)
     let models = await collectAppleModelReports(locales: doctorSpeechLocales(src: src))
         + parakeetCachedModels.map { inspectCachedModel($0, engine: .parakeet) }
+        + whisperKitModelReports(model: doctorWhisperKitModel(engineOptions), hub: HubDownloader().hub)
+        + [inspectCachedModel(sileroCachedModel, engine: .whisperkit)]
         + [externalModelReport()]
 
     return DoctorReport(

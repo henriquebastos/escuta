@@ -178,16 +178,94 @@ func bcp47Language(fromWhisper code: String) -> String {
     code == "jw" ? "jv" : code
 }
 
+/// The files of the three Core ML models WhisperKit loads, relative to a model folder.
+let whisperModelRequiredFiles: [String] = ["MelSpectrogram", "AudioEncoder", "TextDecoder"].flatMap { name in
+    ["coremldata.bin", "model.mil", "weights/weight.bin"].map { "\(name).mlmodelc/\($0)" }
+}
+
 /// A Whisper model folder holds the three Core ML models WhisperKit loads. vo renames a
 /// folder into place only once all its files are linked, so this also catches a folder
 /// another tool left half done.
 func whisperModelFolderIsComplete(_ folder: URL) -> Bool {
-    ["MelSpectrogram", "AudioEncoder", "TextDecoder"].allSatisfy { name in
-        let model = folder.appendingPathComponent("\(name).mlmodelc")
-        return ["coremldata.bin", "model.mil", "weights/weight.bin"].allSatisfy {
-            FileManager.default.fileExists(atPath: model.appendingPathComponent($0).path)
+    missingFiles(whisperModelRequiredFiles, in: folder).isEmpty
+}
+
+/// The entries of `files` with nothing at their path under `folder`. A link whose blob
+/// is gone counts as missing.
+func missingFiles(_ files: [String], in folder: URL) -> [String] {
+    files.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
+}
+
+// MARK: - Doctor
+
+/// The Whisper model and its tokenizer as `vo --doctor` reports them, from the pinned
+/// snapshots in the Hub cache at `hub`. It only reads, so it never downloads.
+func whisperKitModelReports(model: WhisperKitModel, hub: URL) -> [ModelReport] {
+    [
+        hubFolderReport(
+            name: "Whisper \(model.id)",
+            format: "Core ML, \(whisperKitModelRepository.repo)",
+            snapshot: whisperKitModelRepository,
+            folder: model.folder,
+            requiredFiles: whisperModelRequiredFiles,
+            hub: hub
+        ),
+        hubFolderReport(
+            name: "Whisper tokenizer",
+            format: "JSON, \(model.tokenizer.repo)",
+            snapshot: model.tokenizer,
+            folder: "",
+            requiredFiles: whisperTokenizerFiles.sorted(),
+            hub: hub
+        ),
+    ]
+}
+
+/// One folder of a pinned snapshot. A run downloads into the pinned commit only, so a
+/// copy at another commit is reported as the cached revision of a model that is not
+/// installed. Its identical files are reused from the blobs when the run downloads.
+func hubFolderReport(
+    name: String,
+    format: String,
+    snapshot: HubRepoSnapshot,
+    folder: String,
+    requiredFiles: [String],
+    hub: URL
+) -> ModelReport {
+    let pinned = snapshot.directory(hub: hub)
+    let directory = folder.isEmpty ? pinned : pinned.appendingPathComponent(folder, isDirectory: true)
+    var report = ModelReport(
+        engine: .whisperkit, name: name, format: format, status: .notInstalled,
+        path: directory.path, pinnedRevision: snapshot.revision)
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        let snapshots = pinned.deletingLastPathComponent()
+        let others = (try? FileManager.default.contentsOfDirectory(atPath: snapshots.path)) ?? []
+        report.cachedRevision = others.sorted().first { revision in
+            let other = snapshots.appendingPathComponent(revision, isDirectory: true)
+            return missingFiles(requiredFiles, in: folder.isEmpty ? other : other.appendingPathComponent(folder)).isEmpty
         }
+        report.note = "The next run downloads it."
+        return report
     }
+    report.cachedRevision = snapshot.revision
+    report.sizeBytes = resolvedDirectorySize(at: directory)
+    report.missing = missingFiles(requiredFiles, in: directory)
+    if report.missing.isEmpty {
+        report.status = .installed
+    } else {
+        report.status = .incomplete
+        report.note = "The next run downloads the missing files."
+    }
+    return report
+}
+
+/// The `model` option of `whisperkit` as a run would resolve it, for doctor. The default
+/// model stands in when the options do not resolve.
+func doctorWhisperKitModel(_ reports: [EngineOptionsReport]) -> WhisperKitModel {
+    let option = reports.first { $0.engine == .whisperkit }?.options.first { $0.spec.key == WhisperKitEngine.OptionKey.model }
+    if case .string(let id)? = option?.value, let model = WhisperKitModel.named(id) { return model }
+    return WhisperKitModel.named(WhisperKitEngine.defaultModel)!
 }
 
 /// The loaded Whisper and Silero models, shared by every channel of a run. Loading

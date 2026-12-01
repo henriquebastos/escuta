@@ -101,13 +101,7 @@ let parakeetCachedModels: [CachedModelSpec] = [
         requiredEntries: ModelNames.ASR.requiredModelsV3().union([ModelNames.ASR.vocabularyFile]),
         pinnedRevision: parakeetModelRevisions[Repo.parakeetV3.remotePath]
     ),
-    CachedModelSpec(
-        name: "Silero VAD v6.0, 32 ms windows",
-        format: "Core ML",
-        directory: MLModelConfigurationUtils.defaultModelsDirectory(for: .vad),
-        requiredEntries: ModelNames.VAD.requiredModels.union([SileroWindowModel.fileName]),
-        pinnedRevision: parakeetModelRevisions[Repo.vad.remotePath]
-    ),
+    sileroCachedModel,
 ]
 
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
