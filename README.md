@@ -261,10 +261,11 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 
 The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend on where the command is installed. The full contract is in [CLAUDE.md](CLAUDE.md#external-engine-contract).
 
-[examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs. Its README covers the build and the model download.
+[examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs, or, with `--engine-option asr=whisper`, Whisper through whisper.cpp on the Neural Engine and the GPU. Its README covers the build and the model download.
 
 ```console
 $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --src en-US
+$ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-option asr=whisper --src pt-BR
 ```
 
 ### Flags
