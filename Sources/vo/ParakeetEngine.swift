@@ -175,6 +175,26 @@ let parakeetModelRevisions: [String: String] = [
     Repo.vad.remotePath: "b419383c55c110e2c9271fa6ee0ea83d03c70d96",
 ]
 
+/// The cache folders a parakeet run loads from, for `vo --doctor`. The required files
+/// are the ones FluidAudio checks before it loads, plus the 32 ms Silero model vo loads
+/// itself. `ModelHub` also requires the 256 ms one in the same folder.
+let parakeetCachedModels: [CachedModelSpec] = [
+    CachedModelSpec(
+        name: "Parakeet TDT 0.6b v3",
+        format: "Core ML, int8 encoder",
+        directory: MLModelConfigurationUtils.defaultModelsDirectory(for: .parakeetV3),
+        requiredEntries: ModelNames.ASR.requiredModelsV3().union([ModelNames.ASR.vocabularyFile]),
+        pinnedRevision: parakeetModelRevisions[Repo.parakeetV3.remotePath]
+    ),
+    CachedModelSpec(
+        name: "Silero VAD v6.0, 32 ms windows",
+        format: "Core ML",
+        directory: MLModelConfigurationUtils.defaultModelsDirectory(for: .vad),
+        requiredEntries: ModelNames.VAD.requiredModels.union([SileroWindowModel.fileName]),
+        pinnedRevision: parakeetModelRevisions[Repo.vad.remotePath]
+    ),
+]
+
 /// The loaded Parakeet and Silero models, shared by every channel of a run. Loading
 /// happens once even when callers race.
 private actor ParakeetModels {
