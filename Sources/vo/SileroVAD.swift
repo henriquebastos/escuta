@@ -2,9 +2,17 @@ import Foundation
 @preconcurrency import CoreML
 import FluidAudio
 
-/// `VO_TRACE_VAD=1` writes every Silero window's speech probability to stderr, about 31
-/// lines a second per channel, to tune the endpointing options on real audio.
+/// `VO_TRACE_VAD=1` writes every Silero window's speech probability and level to stderr,
+/// about 31 lines a second per channel, to tune the endpointing options on real audio.
 let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
+
+/// The fields of one `VO_TRACE_VAD` line. `rms` comes last so that readers of the older
+/// `start=` and `p=` fields keep working, and it is the linear RMS of the window Silero
+/// scored, so a level meter can follow the same 32 ms windows.
+func vadTraceFields(start: Double, probability: Double, frame: [Float]) -> String {
+    let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(max(frame.count, 1))).squareRoot()
+    return String(format: "start=%.3f p=%.3f rms=%.5f", start, probability, rms)
+}
 
 /// The Hugging Face commit of FluidInference/silero-vad-coreml that holds the 32 ms
 /// model. Moving it is a model change that needs the bench rerun.
@@ -174,7 +182,7 @@ final class SileroSpeechDetector {
             state = SileroWindowModel.State(context: next.context)
         }
         if let trace {
-            trace(String(format: "start=%.3f p=%.3f", Double(processed) / Double(VadManager.sampleRate), probability))
+            trace(vadTraceFields(start: Double(processed) / Double(VadManager.sampleRate), probability: probability, frame: frame))
         }
         processed += frame.count
         return probability
