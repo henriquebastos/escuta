@@ -12,8 +12,8 @@ Releases belong to `henriquebastos/vo`. The fork's `release` workflow runs on pu
 ```sh
 git remote -v
 git push origin main
-git tag v0.13.0
-git push origin v0.13.0
+git tag v0.14.0
+git push origin v0.14.0
 ```
 
 The workflow resolves the tag to a commit SHA and checks out that commit on an `xcode-27` runner (macOS 27, Apple silicon, Xcode 27). It verifies that the tag still points to that commit before upload and publication. It runs tests and the signed release build, and checks the version, plist versions, architecture, signature, help and doctor output with an isolated config path. It packages `vo`, `LICENSE` and `README.md` as `vo_vVERSION_darwin_arm64.tar.gz`, verifies its `.sha256` checksum and extracted binary, and uploads both files to a draft release before publishing. No signing secrets are required for the ad-hoc signature. These binaries are not notarized.
