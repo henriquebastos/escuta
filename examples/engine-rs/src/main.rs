@@ -5,14 +5,18 @@ mod model;
 mod output;
 mod parakeet;
 mod segmenter;
+mod whisper;
 
 use std::io::{self, ErrorKind, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use cli::Command;
+use cli::{Command, Options};
+use model::Asr;
 use parakeet::ParakeetRecognizer;
-use segmenter::{Cut, Segmenter, SegmenterConfig, Utterance};
+use segmenter::{BoxError, Cut, Recognizer, Segmenter, SegmenterConfig, Utterance};
+use whisper::WhisperRecognizer;
 
 /// stderr is only for logs, and a closed stderr must not take the engine down.
 macro_rules! log {
@@ -27,7 +31,7 @@ const EXIT_USAGE: u8 = 2;
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
-        Ok(Command::FetchModel) => return fetch_model(),
+        Ok(Command::FetchModel(asr)) => return fetch_model(asr),
         Ok(Command::Help) => {
             println!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
@@ -41,34 +45,30 @@ fn main() -> ExitCode {
     for (key, value) in &options.ignored {
         log!(channel, "ignoring unknown option --{key} {value}");
     }
-    log!(
-        channel,
-        "--lang {} is not passed to the model, Parakeet v3 takes no language input",
-        options.lang
-    );
 
     let hub = model::hub_cache_dir(&model::HubEnv::from_process());
-    let Some(model_dir) = model::model_dir(
-        options.model,
-        std::env::var_os(model::MODEL_ENV),
+    let env = options.asr.model_env();
+    let Some(model_path) = model::model_path(
+        options.asr,
+        options.model.clone(),
+        std::env::var_os(env),
         hub.as_deref(),
     ) else {
         log!(
             channel,
-            "no model directory, pass --model, set ${} or set $HF_HUB_CACHE or $HOME",
-            model::MODEL_ENV
+            "no model path, pass --model, set ${env} or set $HF_HUB_CACHE or $HOME"
         );
         return ExitCode::from(EXIT_FATAL);
     };
     let started = Instant::now();
-    let mut recognizer = match ParakeetRecognizer::load(&model_dir) {
+    let mut recognizer = match load(channel, &options, &model_path) {
         Ok(recognizer) => recognizer,
         Err(error) => {
             log!(channel, "cannot load the model: {error}");
             log!(
                 channel,
-                "run engine-rs --fetch-model to download it, or pass --model or set ${}",
-                model::MODEL_ENV
+                "run {} to download it, or pass --model or set ${env}",
+                options.asr.fetch_command()
             );
             return ExitCode::from(EXIT_FATAL);
         }
@@ -81,12 +81,12 @@ fn main() -> ExitCode {
     log!(
         channel,
         "model {} loaded in {} ms, warm-up {} ms",
-        model_dir.display(),
+        model_path.display(),
         loaded.as_millis(),
         (started.elapsed() - loaded).as_millis()
     );
 
-    match run(channel, &mut recognizer) {
+    match run(channel, recognizer.as_mut()) {
         Ok(()) => ExitCode::SUCCESS,
         // The reader of stdout is gone, so there is nobody left to tell.
         Err(Failure::StdoutClosed) => ExitCode::SUCCESS,
@@ -97,9 +97,56 @@ fn main() -> ExitCode {
     }
 }
 
-/// Prints the snapshot path on stdout, so a script can capture it, and
+fn load(channel: &str, options: &Options, path: &Path) -> Result<Box<dyn Recognizer>, BoxError> {
+    match options.asr {
+        Asr::Parakeet => {
+            log!(
+                channel,
+                "--lang {} is not passed to the model, Parakeet v3 takes no language input",
+                options.lang
+            );
+            Ok(Box::new(ParakeetRecognizer::load(path)?))
+        }
+        Asr::Whisper(_) => {
+            whisper::route_logs();
+            let language = match whisper::language(&options.lang) {
+                whisper::Language::Known(code) => {
+                    log!(channel, "Whisper decodes --lang {} as {code}", options.lang);
+                    Some(code)
+                }
+                whisper::Language::Undetermined => {
+                    log!(
+                        channel,
+                        "Whisper detects the language of each utterance, which costs one more encoder run"
+                    );
+                    None
+                }
+                whisper::Language::Unknown => {
+                    log!(
+                        channel,
+                        "Whisper has no language {}, so it detects the language of each utterance",
+                        options.lang
+                    );
+                    None
+                }
+            };
+            let recognizer = WhisperRecognizer::load(path, language)?;
+            let encoder = model::coreml_encoder_path(path);
+            if !encoder.is_dir() {
+                log!(
+                    channel,
+                    "no Core ML encoder at {}, the encoder runs on the GPU",
+                    encoder.display()
+                );
+            }
+            Ok(Box::new(recognizer))
+        }
+    }
+}
+
+/// Prints the model path on stdout, so a script can capture it, and
 /// everything else on stderr.
-fn fetch_model() -> ExitCode {
+fn fetch_model(asr: Asr) -> ExitCode {
     let Some(hub) = model::hub_cache_dir(&model::HubEnv::from_process()) else {
         let _ = writeln!(
             io::stderr(),
@@ -107,9 +154,13 @@ fn fetch_model() -> ExitCode {
         );
         return ExitCode::from(EXIT_FATAL);
     };
-    match model::fetch(&hub) {
-        Ok(snapshot) => {
-            println!("{}", snapshot.display());
+    let fetched = model::fetch(&hub, asr).and_then(|path| match asr {
+        Asr::Parakeet => Ok(path),
+        Asr::Whisper(_) => compile_encoder(&path).map(|()| path),
+    });
+    match fetched {
+        Ok(path) => {
+            println!("{}", path.display());
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -122,12 +173,33 @@ fn fetch_model() -> ExitCode {
     }
 }
 
+/// Core ML compiles the encoder for the Neural Engine the first time a binary
+/// loads it, 40 s to 2 min for large-v3-turbo on an M3 Pro, and caches the result
+/// per binary. Loading here once keeps that out of the first run, where vo
+/// starts both channels at the same time.
+fn compile_encoder(path: &Path) -> Result<(), BoxError> {
+    whisper::route_logs();
+    let _ = writeln!(
+        io::stderr(),
+        "engine-rs: loading {} once, the first load compiles the Core ML encoder",
+        path.display()
+    );
+    let started = Instant::now();
+    WhisperRecognizer::load(path, Some("en"))?.warm_up()?;
+    let _ = writeln!(
+        io::stderr(),
+        "engine-rs: loaded and warmed up in {} ms",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+
 enum Failure {
     StdoutClosed,
     Fatal(String),
 }
 
-fn run(channel: &str, recognizer: &mut ParakeetRecognizer) -> Result<(), Failure> {
+fn run(channel: &str, recognizer: &mut dyn Recognizer) -> Result<(), Failure> {
     let mut segmenter = Segmenter::new(SegmenterConfig::live());
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();

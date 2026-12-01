@@ -2,7 +2,7 @@
 name = "engine-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Example external transcription engine for vo (Parakeet TDT v3 over transcribe-rs)"
+description = "Example external transcription engine for vo (Parakeet TDT v3 over transcribe-rs, or Whisper over whisper.cpp)"
 license = "MIT"
 publish = false
 
@@ -21,3 +21,12 @@ ring = "=0.17.14"
 # rc.12 is the version in transcribe-rs's own lockfile.
 ort = { version = "=2.0.0-rc.12", default-features = false }
 ort-sys = { version = "=2.0.0-rc.12", default-features = false }
+# transcribe-rs 0.3.12 runs Whisper only through this binding, and its
+# WhisperEngine hides the state that holds the detected language, so the
+# engine calls the binding directly. raw-api exposes the log hooks.
+whisper-rs = { version = "=0.16.0", features = ["raw-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Metal runs the decoder on the GPU, and Core ML runs the encoder on the
+# Neural Engine when its -encoder.mlmodelc sits next to the model file.
+whisper-rs = { version = "=0.16.0", features = ["raw-api", "metal", "coreml"] }

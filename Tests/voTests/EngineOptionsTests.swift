@@ -289,8 +289,8 @@ struct EngineOptionsTests {
         let file = try configFile(#"{"defaults": {"engine": "parakeet"}}"#)
         #expect(resolveEngineSelection(cli: nil, configFile: file) == (.parakeet, .config))
         #expect(resolveEngineSelection(cli: .apple, configFile: file) == (.apple, .cli))
-        #expect(resolveEngineSelection(cli: nil, configFile: try configFile("{}")) == (.apple, .default))
-        #expect(resolveEngineSelection(cli: nil, configFile: nil) == (.apple, .default))
+        #expect(resolveEngineSelection(cli: nil, configFile: try configFile("{}")) == (.parakeet, .default))
+        #expect(resolveEngineSelection(cli: nil, configFile: nil) == (.parakeet, .default))
     }
 
     @Test func configDefaultEngineTakesAnExternalCommand() throws {

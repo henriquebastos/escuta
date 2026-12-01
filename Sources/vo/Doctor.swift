@@ -18,6 +18,8 @@ struct DoctorReport: Sendable {
     let engine: EngineSelection
     let engineSource: EngineOptionSource
     let engineOptions: [EngineOptionsReport]
+    /// Every built-in engine's models, then a note for external engines.
+    let models: [ModelReport]
 }
 
 /// One engine's effective options as a run with that engine would see them, or why
@@ -31,10 +33,12 @@ struct EngineOptionsReport: Sendable {
 }
 
 /// Print a full environment report: OS, speech models, translation languages, audio
-/// devices, the effective engine, engine options. `engine` is nil when `--engine` was not
-/// given. `engineOptionAssignments` apply to the effective engine only, as in a run.
-func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String]) async throws {
-    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments)
+/// devices, the effective engine, engine options, models. `engine` is nil when `--engine`
+/// was not given. `engineOptionAssignments` apply to the effective engine only, as in a
+/// run. `src` picks the locales whose Apple speech asset is reported, and without it the
+/// default `--src`.
+func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String], src: String?) async throws {
+    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments, src: src)
     if json {
         try printDoctorJSON(report)
     } else {
@@ -47,7 +51,7 @@ func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [S
 
 // MARK: - Gather
 
-private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String]) async -> DoctorReport {
+private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String], src: String?) async -> DoctorReport {
     let osv = ProcessInfo.processInfo.operatingSystemVersion
     let osStr = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
     let osCompatible = osv.majorVersion >= 26
@@ -68,6 +72,9 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
     let (engine, engineSource) = resolveEngineSelection(cli: cliEngine, configFile: configFile)
     let engineOptions = engineOptionsReports(
         configFile: configFile, selected: engine.kind, assignments: engineOptionAssignments)
+    let models = await collectAppleModelReports(locales: doctorSpeechLocales(src: src))
+        + parakeetCachedModels.map { inspectCachedModel($0, engine: .parakeet) }
+        + [externalModelReport()]
 
     return DoctorReport(
         osVersion: osStr,
@@ -83,8 +90,15 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         configError: configError,
         engine: engine,
         engineSource: engineSource,
-        engineOptions: engineOptions
+        engineOptions: engineOptions,
+        models: models
     )
+}
+
+/// The `--src` locales, or the default `--src` when none is given.
+func doctorSpeechLocales(src: String?) -> [String] {
+    let given = (src ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return given.isEmpty ? [systemDefaultSourceLocale()] : given
 }
 
 /// Every engine's options. `--engine-option` applies to the selected engine only, as it
@@ -180,6 +194,17 @@ private func printDoctorText(_ r: DoctorReport) {
         }
     }
 
+    section("Models")
+    for engine in EngineKind.allCases {
+        let reports = r.models.filter { $0.engine == engine }
+        guard !reports.isEmpty else { continue }
+        print("    \(engine.rawValue)")
+        for report in reports {
+            print("      \(modelMark(report.status)) \(modelSummaryLine(report))")
+            if let path = report.path { info("    \(path)") }
+        }
+    }
+
     section("Input devices")
     if r.inputDevices.isEmpty {
         warn("No input devices found.")
@@ -207,6 +232,26 @@ private func printDoctorText(_ r: DoctorReport) {
     }
     for engine in r.engineOptions where engine.error != nil {
         warn("--engine \(engine.engine.rawValue) will fail until its options are fixed (see Engine options).")
+    }
+    if r.models.contains(where: { $0.engine == r.engine.kind && modelNeedsNetwork($0.status) }) {
+        warn("The next --engine \(r.engine.kind.rawValue) run needs network access for its models (see Models).")
+    }
+}
+
+/// Whether the next run fetches or checks this model online.
+func modelNeedsNetwork(_ status: ModelReport.Status) -> Bool {
+    switch status {
+    case .notInstalled, .incomplete, .needsCheck, .downloading: true
+    case .installed, .unsupported, .external: false
+    }
+}
+
+private func modelMark(_ status: ModelReport.Status) -> String {
+    switch status {
+    case .installed: "\u{001B}[32m✓\u{001B}[0m"
+    case .unsupported: "\u{001B}[31m✗\u{001B}[0m"
+    case .external: " "
+    case .needsCheck, .incomplete, .notInstalled, .downloading: "\u{001B}[33m!\u{001B}[0m"
     }
 }
 
@@ -245,6 +290,7 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
         "config": configPayload,
         "engine": ["value": r.engine.flagValue, "source": r.engineSource.rawValue],
         "engines": Dictionary(uniqueKeysWithValues: r.engineOptions.map { ($0.engine.rawValue, enginePayload($0)) }),
+        "models": r.models.map(modelPayload),
         "devices": r.inputDevices.map { d -> [String: Any] in
             [
                 "id": Int(d.id),

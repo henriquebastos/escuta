@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Bench an engine that cuts utterances with Silero VAD (parakeet or whisperkit) on the
-# realistic corpus in docs/bench/corpus.json: WER, segments, forced and mid-phrase
-# cuts, and live latency per clip.
+# Bench an engine on the realistic corpus in docs/bench/corpus.json: WER, segments,
+# forced and mid-phrase cuts, and live latency per clip.
 #
-# Usage: scripts/bench-corpus.sh [--engine NAME] [--label NAME] [--no-paced] [--engine-option KEY=VALUE]...
-#   --engine         the engine to run (default parakeet).
+# Usage: scripts/bench-corpus.sh [--label NAME] [--no-paced] [--engine ENGINE] [--engine-option KEY=VALUE]...
 #   --label          name of this config, and of its output directory (default "default").
 #   --no-paced       skip the runs paced at real time, so no latency, about 10x faster.
+#   --engine         the --engine value of every run (default parakeet). Empty, Forced,
+#                    No stop and Off-reference come from the utterance trace of the
+#                    engines that cut with Silero VAD (parakeet, whisperkit), so they
+#                    read 0 for another engine, which gets WER, segments and latency.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
 # Env: VO (binary, default .build/debug/vo), VO_CORPUS (the audio, default
 #      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
@@ -26,15 +28,15 @@ VO="${VO:-$ROOT/.build/debug/vo}"
 CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
 WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
 MANIFEST="$ROOT/docs/bench/corpus.json"
-ENGINE=parakeet
 LABEL=default
 PACED=1
+ENGINE=parakeet
 OPTS=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --engine) ENGINE="$2"; shift ;;
         --label) LABEL="$2"; shift ;;
         --no-paced) PACED=0 ;;
+        --engine) ENGINE="$2"; shift ;;
         --engine-option) OPTS+=(--engine-option "$2"); shift ;;
         *) echo "unknown argument: $1" >&2; exit 64 ;;
     esac
