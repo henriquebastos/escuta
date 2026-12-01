@@ -6,7 +6,7 @@ Releases belong to `henriquebastos/vo`. The fork's `release` workflow runs on pu
 
 1. Set the version in `Sources/vo/Vo.swift` and both `CFBundleVersion` and `CFBundleShortVersionString` in `Resources/Info.plist` to the same value without the `v` prefix. Keep the fork's bundle identifier `io.github.henriquebastos.vo`.
 2. Update the pinned download version in the README. Preserve the license and historical changelog.
-3. On an Apple Silicon Mac with macOS 26+ and the Xcode 26 toolchain, run `./scripts/test.sh` and `./scripts/build.sh`. Check the diff and commit the release changes to `main`.
+3. On an Apple Silicon Mac with macOS 26+ and Xcode 26 or later, run `./scripts/test.sh` and `./scripts/build.sh`. Check the diff and commit the release changes to `main`.
 4. Push that commit and a new version tag to the fork. Confirm that `origin` points to `henriquebastos/vo` before running these commands. For the first fork release, use the following commands only after committing the version changes.
 
 ```sh
@@ -16,7 +16,7 @@ git tag v0.12.1
 git push origin v0.12.1
 ```
 
-The workflow resolves the tag to a commit SHA and checks out that commit on a macOS 26 arm64 runner. It verifies that the tag still points to that commit before upload and publication. It runs tests and the signed release build, and checks the version, plist versions, architecture, signature, help and doctor output with an isolated config path. It packages `vo`, `LICENSE` and `README.md` as `vo_vVERSION_darwin_arm64.tar.gz`, verifies its `.sha256` checksum and extracted binary, and uploads both files to a draft release before publishing. No signing secrets are required for the ad-hoc signature. These binaries are not notarized.
+The workflow resolves the tag to a commit SHA and checks out that commit on an `xcode-27` runner (macOS 27, Apple silicon, Xcode 27). It verifies that the tag still points to that commit before upload and publication. It runs tests and the signed release build, and checks the version, plist versions, architecture, signature, help and doctor output with an isolated config path. It packages `vo`, `LICENSE` and `README.md` as `vo_vVERSION_darwin_arm64.tar.gz`, verifies its `.sha256` checksum and extracted binary, and uploads both files to a draft release before publishing. No signing secrets are required for the ad-hoc signature. These binaries are not notarized.
 
 ## Retry safely
 
