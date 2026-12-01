@@ -1,6 +1,6 @@
 //! One JSON object per stdout line, as vo's external engine contract asks.
-//! `lang` and `confidence` are optional in the contract and left out, because
-//! transcribe-rs's Parakeet result carries neither.
+//! `lang` is written only when the recognizer detected it, and `confidence`
+//! is left out, because neither recognizer here reports one.
 
 /// The optional handshake line, written once after the model is loaded and
 /// warmed up.
@@ -15,6 +15,8 @@ struct Line<'a> {
     start: f64,
     end: f64,
     text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lang: Option<&'a str>,
 }
 
 /// Times are rounded to the millisecond so f32 model timings do not print as
@@ -24,6 +26,7 @@ pub fn json_line(segment: &Segment) -> String {
         start: millis(segment.start),
         end: millis(segment.end),
         text: &segment.text,
+        lang: segment.lang.as_deref(),
     };
     let mut json = serde_json::to_string(&line).expect("a struct of finite numbers and a string");
     json.push('\n');
@@ -45,6 +48,7 @@ mod tests {
             start: 1.23456,
             end: 2.0000001,
             text: text.into(),
+            lang: None,
         };
         let line = json_line(&segment);
         assert!(line.ends_with('\n'));
@@ -69,10 +73,25 @@ mod tests {
             start: 0.5,
             end: 1.25,
             text: "ok".into(),
+            lang: None,
         };
         assert_eq!(
             json_line(&segment),
             "{\"start\":0.5,\"end\":1.25,\"text\":\"ok\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_detected_language_follows_the_text() {
+        let segment = Segment {
+            start: 0.5,
+            end: 1.25,
+            text: "olá".into(),
+            lang: Some("pt".into()),
+        };
+        assert_eq!(
+            json_line(&segment),
+            "{\"start\":0.5,\"end\":1.25,\"text\":\"olá\",\"lang\":\"pt\"}\n"
         );
     }
 }

@@ -7,7 +7,7 @@ use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams, TimestampGran
 use transcribe_rs::onnx::Quantization;
 
 use crate::model;
-use crate::segmenter::{BoxError, Piece, Recognizer, SAMPLE_RATE};
+use crate::segmenter::{BoxError, Piece, Recognizer};
 
 pub struct ParakeetRecognizer {
     model: ParakeetModel,
@@ -18,7 +18,7 @@ impl ParakeetRecognizer {
     pub fn load(model_dir: &Path) -> Result<Self, BoxError> {
         // load falls back to FP32 file names when the int8 ones are missing,
         // which would fail later with a less useful message.
-        for file in &model::FILES {
+        for file in &model::PARAKEET_FILES {
             if !model_dir.join(file.name).is_file() {
                 return Err(format!("{} has no {}", model_dir.display(), file.name).into());
             }
@@ -30,13 +30,6 @@ impl ParakeetRecognizer {
             timestamp_granularity: Some(TimestampGranularity::Token),
         };
         Ok(ParakeetRecognizer { model, params })
-    }
-
-    /// The first ONNX Runtime run allocates and optimizes, so it is done on
-    /// silence before stdin is read and the first utterance is not delayed.
-    pub fn warm_up(&mut self) -> Result<(), BoxError> {
-        self.recognize(&vec![0.0; SAMPLE_RATE])?;
-        Ok(())
     }
 }
 
@@ -58,6 +51,7 @@ impl Recognizer for ParakeetRecognizer {
             start: first.start as f64,
             end: last.end as f64,
             text: text.trim().to_string(),
+            lang: None,
         }])
     }
 }
