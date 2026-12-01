@@ -19,6 +19,9 @@ pub struct Piece {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// The language the recognizer detected, None when it was told or
+    /// cannot tell.
+    pub lang: Option<String>,
 }
 
 pub trait Recognizer {
@@ -32,6 +35,7 @@ pub struct Segment {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    pub lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +298,7 @@ fn place(pieces: &[Piece], start_sample: usize, len: usize) -> (Vec<Segment>, Ti
                 start: offset + p.start,
                 end: offset + p.end.min(duration),
                 text: p.text.trim().to_string(),
+                lang: p.lang.clone(),
             })
             .collect();
         return (segments, TimingSource::Recognizer);
@@ -307,6 +312,7 @@ fn place(pieces: &[Piece], start_sample: usize, len: usize) -> (Vec<Segment>, Ti
         start: offset,
         end: offset + duration,
         text,
+        lang: spoken[0].lang.clone(),
     };
     (vec![segment], TimingSource::Vad)
 }
@@ -356,6 +362,7 @@ mod tests {
             start: 0.0,
             end: seconds(len),
             text: format!("n{len}"),
+            lang: None,
         }]
     }
 
@@ -455,6 +462,7 @@ mod tests {
                 start: 0.04,
                 end: 0.12,
                 text: " hello ".into(),
+                lang: Some("en".into()),
             }]
         });
         let utterances = run(&pcm, 1000, &mut recognizer);
@@ -470,6 +478,7 @@ mod tests {
         assert_eq!(recognizer.calls[0].len(), 5280 - 2720);
         let s = &u.segments[0];
         assert_eq!(s.text, "hello");
+        assert_eq!(s.lang.as_deref(), Some("en"));
         assert_close(s.start, 2720.0 / 16000.0 + 0.04);
         assert_close(s.end, 2720.0 / 16000.0 + 0.12);
     }
@@ -483,11 +492,13 @@ mod tests {
                     start: 0.10,
                     end: 0.05,
                     text: "one".into(),
+                    lang: Some("pt".into()),
                 },
                 Piece {
                     start: 0.0,
                     end: 0.2,
                     text: "two".into(),
+                    lang: None,
                 },
             ]
         });
@@ -496,6 +507,7 @@ mod tests {
         assert_eq!(u.timing, TimingSource::Vad);
         assert_eq!(u.segments.len(), 1);
         assert_eq!(u.segments[0].text, "one two");
+        assert_eq!(u.segments[0].lang.as_deref(), Some("pt"));
         assert_close(u.segments[0].start, u.start);
         assert_close(u.segments[0].end, u.end);
     }
@@ -508,6 +520,7 @@ mod tests {
                 start: 0.0,
                 end: 99.0,
                 text: "x".into(),
+                lang: None,
             }]
         });
         let u = &run(&pcm, 1000, &mut recognizer)[0];
@@ -566,6 +579,7 @@ mod tests {
                 start: 0.0,
                 end: 0.1,
                 text: "  ".into(),
+                lang: None,
             }]
         });
         let utterances = run(&pcm, 1000, &mut recognizer);

@@ -58,6 +58,7 @@ impl Recognizer for ParakeetRecognizer {
             start: first.start as f64,
             end: last.end as f64,
             text: text.trim().to_string(),
+            lang: None,
         }])
     }
 }
