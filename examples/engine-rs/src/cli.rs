@@ -1,18 +1,22 @@
 //! Parses `--channel mic|speaker|file --lang <bcp47> [--model <dir>]`, in any
-//! order. Unknown `--key value` pairs are kept aside so main can log and
-//! skip them, because vo may pass engine options that way later.
+//! order, or `--fetch-model` alone. Unknown `--key value` pairs are kept aside
+//! so main can log and skip them, because vo may pass engine options that way
+//! later.
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: engine-rs --channel mic|speaker|file --lang <bcp47> [--model <dir>]
+       engine-rs --fetch-model
 
 Reads 16 kHz mono s16le PCM on stdin and writes one JSON line per finalized
 segment on stdout, after one {\"ready\":true} line once the model is
-loaded. --model defaults to $VO_ENGINE_RS_MODEL, then to
-models/parakeet-tdt-0.6b-v3-int8 next to the crate's Cargo.toml.";
+loaded. --model defaults to $VO_ENGINE_RS_MODEL, then to the pinned snapshot
+of istupakov/parakeet-tdt-0.6b-v3-onnx in the Hugging Face cache
+($HF_HUB_CACHE, else $HF_HOME/hub, else $XDG_CACHE_HOME/huggingface/hub,
+else ~/.cache/huggingface/hub).
 
-pub const MODEL_ENV: &str = "VO_ENGINE_RS_MODEL";
+--fetch-model downloads that snapshot, checks its SHA-256 sums, and prints
+its path. A run never downloads.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
@@ -43,10 +47,18 @@ pub struct Options {
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Run(Options),
+    FetchModel,
     Help,
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let args: Vec<String> = args.into_iter().collect();
+    if args.iter().any(|arg| arg == "--fetch-model") {
+        return match args.len() {
+            1 => Ok(Command::FetchModel),
+            _ => Err("--fetch-model takes no other argument".into()),
+        };
+    }
     let mut channel = None;
     let mut lang = None;
     let mut model = None;
@@ -90,15 +102,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }))
 }
 
-/// `--model`, else the environment variable, else the directory that
-/// `scripts/fetch-model.sh` fills.
-pub fn model_dir(flag: Option<PathBuf>, env: Option<OsString>) -> PathBuf {
-    flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from))
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models/parakeet-tdt-0.6b-v3-int8")
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +113,7 @@ mod tests {
     fn run(list: &[&str]) -> Options {
         match parse(args(list)).unwrap() {
             Command::Run(options) => options,
-            Command::Help => panic!("expected options"),
+            other => panic!("expected options, got {other:?}"),
         }
     }
 
@@ -179,15 +182,16 @@ mod tests {
     }
 
     #[test]
-    fn model_dir_prefers_flag_then_env_then_crate() {
-        let env = Some(OsString::from("/env"));
+    fn fetch_model_stands_alone() {
         assert_eq!(
-            model_dir(Some("/flag".into()), env.clone()),
-            PathBuf::from("/flag")
+            parse(args(&["--fetch-model"])).unwrap(),
+            Command::FetchModel
         );
-        assert_eq!(model_dir(None, env), PathBuf::from("/env"));
-        let fallback = model_dir(None, Some(OsString::new()));
-        assert!(fallback.ends_with("models/parakeet-tdt-0.6b-v3-int8"));
-        assert!(fallback.starts_with(env!("CARGO_MANIFEST_DIR")));
+        for list in [
+            &["--fetch-model", "--model", "/m"][..],
+            &["--channel", "mic", "--lang", "en-US", "--fetch-model"],
+        ] {
+            assert!(parse(args(list)).is_err(), "{list:?}");
+        }
     }
 }

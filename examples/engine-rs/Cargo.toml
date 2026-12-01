@@ -10,6 +10,12 @@ publish = false
 transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The 0.5 line still has a blocking client over ureq, and without the
+# default features it pulls no async runtime. 1.0 is async over reqwest and
+# tokio only.
+hf-hub = { version = "=0.5.0", default-features = false, features = ["ureq"] }
+# Already in the tree through ureq's rustls, so the SHA-256 checks add no crate.
+ring = "=0.17.14"
 # transcribe-rs 0.3.12 asks for ort ^2.0.0-rc.12, which Cargo resolves to a
 # later release candidate whose Session::builder signature no longer matches.
 # rc.12 is the version in transcribe-rs's own lockfile.

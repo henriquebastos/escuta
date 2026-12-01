@@ -1,6 +1,7 @@
 //! Example external engine for vo. See README.md for the contract.
 
 mod cli;
+mod model;
 mod output;
 mod parakeet;
 mod segmenter;
@@ -26,6 +27,7 @@ const EXIT_USAGE: u8 = 2;
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::FetchModel) => return fetch_model(),
         Ok(Command::Help) => {
             println!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
@@ -45,7 +47,19 @@ fn main() -> ExitCode {
         options.lang
     );
 
-    let model_dir = cli::model_dir(options.model, std::env::var_os(cli::MODEL_ENV));
+    let hub = model::hub_cache_dir(&model::HubEnv::from_process());
+    let Some(model_dir) = model::model_dir(
+        options.model,
+        std::env::var_os(model::MODEL_ENV),
+        hub.as_deref(),
+    ) else {
+        log!(
+            channel,
+            "no model directory, pass --model, set ${} or set $HF_HUB_CACHE or $HOME",
+            model::MODEL_ENV
+        );
+        return ExitCode::from(EXIT_FATAL);
+    };
     let started = Instant::now();
     let mut recognizer = match ParakeetRecognizer::load(&model_dir) {
         Ok(recognizer) => recognizer,
@@ -53,8 +67,8 @@ fn main() -> ExitCode {
             log!(channel, "cannot load the model: {error}");
             log!(
                 channel,
-                "run scripts/fetch-model.sh, or pass --model or set ${}",
-                cli::MODEL_ENV
+                "run engine-rs --fetch-model to download it, or pass --model or set ${}",
+                model::MODEL_ENV
             );
             return ExitCode::from(EXIT_FATAL);
         }
@@ -78,6 +92,31 @@ fn main() -> ExitCode {
         Err(Failure::StdoutClosed) => ExitCode::SUCCESS,
         Err(Failure::Fatal(message)) => {
             log!(channel, "{message}");
+            ExitCode::from(EXIT_FATAL)
+        }
+    }
+}
+
+/// Prints the snapshot path on stdout, so a script can capture it, and
+/// everything else on stderr.
+fn fetch_model() -> ExitCode {
+    let Some(hub) = model::hub_cache_dir(&model::HubEnv::from_process()) else {
+        let _ = writeln!(
+            io::stderr(),
+            "engine-rs: set $HF_HUB_CACHE or $HOME to place the Hugging Face cache"
+        );
+        return ExitCode::from(EXIT_FATAL);
+    };
+    match model::fetch(&hub) {
+        Ok(snapshot) => {
+            println!("{}", snapshot.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let _ = writeln!(
+                io::stderr(),
+                "engine-rs: fetching the model failed: {error}"
+            );
             ExitCode::from(EXIT_FATAL)
         }
     }

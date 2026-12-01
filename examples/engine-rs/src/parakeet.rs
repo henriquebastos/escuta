@@ -6,6 +6,7 @@ use std::path::Path;
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams, TimestampGranularity};
 use transcribe_rs::onnx::Quantization;
 
+use crate::model;
 use crate::segmenter::{BoxError, Piece, Recognizer, SAMPLE_RATE};
 
 pub struct ParakeetRecognizer {
@@ -17,14 +18,9 @@ impl ParakeetRecognizer {
     pub fn load(model_dir: &Path) -> Result<Self, BoxError> {
         // load falls back to FP32 file names when the int8 ones are missing,
         // which would fail later with a less useful message.
-        for name in [
-            "encoder-model.int8.onnx",
-            "decoder_joint-model.int8.onnx",
-            "nemo128.onnx",
-            "vocab.txt",
-        ] {
-            if !model_dir.join(name).is_file() {
-                return Err(format!("{} has no {name}", model_dir.display()).into());
+        for file in &model::FILES {
+            if !model_dir.join(file.name).is_file() {
+                return Err(format!("{} has no {}", model_dir.display(), file.name).into());
             }
         }
         let model = ParakeetModel::load(model_dir, &Quantization::Int8)?;
