@@ -35,6 +35,11 @@ struct ParakeetEngine: TranscriptionEngine {
         _ = try await models.loaded()
     }
 
+    /// The test `vo --doctor` uses. A warm pinned cache loads without any request.
+    func preparesWithoutDownload() async -> Bool {
+        parakeetCachedModels.allSatisfy { inspectCachedModel($0, engine: .parakeet).status == .installed }
+    }
+
     func inputFormat() async throws -> AVAudioFormat {
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,

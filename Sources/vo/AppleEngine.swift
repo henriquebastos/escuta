@@ -22,6 +22,14 @@ struct AppleEngine: TranscriptionEngine {
         }
     }
 
+    /// The check `ensureSpeechAsset` makes before it downloads. The input format is
+    /// asked for only after `prepare()`, so the pipeline queues capture in the device
+    /// format until then.
+    func preparesWithoutDownload() async -> Bool {
+        let installed = Set(await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) })
+        return sourceLocales.allSatisfy { installed.contains($0.identifier(.bcp47)) }
+    }
+
     func inputFormat() async throws -> AVAudioFormat {
         try await bestAvailableAudioFormat(for: sourceLocales.map { makeTranscriber(for: $0) })
     }

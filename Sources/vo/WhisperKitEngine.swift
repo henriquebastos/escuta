@@ -70,6 +70,13 @@ struct WhisperKitEngine: TranscriptionEngine {
         _ = try await models.loaded()
     }
 
+    /// The tests `vo --doctor` uses. Complete pinned folders and a warm pinned Silero
+    /// cache load without any request.
+    func preparesWithoutDownload() async -> Bool {
+        whisperKitModelReports(model: model, hub: HubDownloader().hub).allSatisfy { $0.status == .installed }
+            && inspectCachedModel(sileroCachedModel, engine: .whisperkit).status == .installed
+    }
+
     func inputFormat() async throws -> AVAudioFormat {
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,

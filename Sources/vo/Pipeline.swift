@@ -21,6 +21,14 @@ struct AsyncStopper: @unchecked Sendable {
     let action: () async -> Void
 }
 
+/// A started live capture with its buffers and its stopper. Unchecked because `stop`
+/// closes over a capture class. It runs exactly once, from whichever of the device-change
+/// path and the shutdown path takes it from the channel's `RebindBox`.
+struct LiveCapture: @unchecked Sendable {
+    let stream: AsyncStream<TimedBuffer>
+    let stop: () async -> Void
+}
+
 /// `TranslationBackend` over a `TranslationSession`. `@unchecked Sendable` because the
 /// session is a non-Sendable class; `TranslationWorker` keeps at most one call in
 /// flight per session, and an abandoned (stalled) session is never called again.
@@ -257,18 +265,15 @@ struct Pipeline {
     /// Called each time a channel builds its translation lanes. Tests use it to check
     /// that lanes wait for the engine's `.ready`, which no output reveals.
     var onTranslationLanesStarted: (@Sendable () -> Void)? = nil
+    /// Opens a live channel's capture and starts it, calling `onDeviceLost` if its
+    /// device goes away. Nil opens the real device. Tests pass a fake.
+    var openCapture: (@Sendable (_ channel: AudioChannel, _ onDeviceLost: @escaping @Sendable () -> Void) async throws -> LiveCapture)? = nil
+    /// Where the `VO_TRACE` startup lines go. Tests read them to check when they come.
+    var trace: @Sendable (String) -> Void = emitTrace
 
     func run() async throws {
         let counter = SeqCounter()
 
-        // Resolve models once, before any channel starts. Both channels share the
-        // source-locale list, so doing this here (instead of per-channel) avoids a
-        // double download and lets the engine emit a single progress line per locale.
-        // The translation model cannot be fetched headlessly, so we fail fast with
-        // install instructions rather than letting every chunk surface a failure.
-        let prepareStarted = ContinuousClock.now
-        try await engine.prepare()
-        emitTrace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
         // Listen.parseLocaleList already rejects duplicate --src entries at the
         // CLI boundary, but pin the invariant here so a future caller (a test,
         // an embedding) gets a clear crash instead of subtle misrouting:
@@ -290,36 +295,51 @@ struct Pipeline {
                 sourceLocales.count == targetLocales.count,
                 "Pipeline requires sourceLocales.count == targetLocales.count; Listen.parseLocaleList enforces this at the CLI boundary."
             )
-            for i in sourceLocales.indices {
-                try await ensureTranslationModel(source: sourceLocales[i], target: targetLocales[i])
-            }
         }
 
         // File mode runs a single channel with its own timeline origin at 0, so audio
         // offsets in the JSONL line up with the file's playback position. Live mode
         // shares one host-time origin between the mic and speaker channels.
         if let inputURL {
+            try await prepareRun()
             try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
             await renderer.handle(.eof)
             await renderer.flush()
             return
         }
 
-        // Shared origin for both channels' audio offsets, on the same host-time clock the
-        // captured buffers carry. Taken after model resolution (a first-run download must
-        // not push the first subtitle far into the session) and before any capture, so the
-        // resampler can align each channel's engine input timeline to this one instant.
-        let sessionStart = hostTimeNowSeconds()
+        // With the models on disk, capture opens while they load, since each takes about
+        // 0.2 s or more and the user can speak as soon as the mic is open. The channels
+        // queue what they capture until the engine is prepared. A download keeps the old
+        // order, so nothing is recorded while it runs.
+        //
+        // sessionStart is the shared origin for both channels' audio offsets, on the
+        // host-time clock the captured buffers carry. It is taken just before any capture
+        // opens, in both orders, so the resampler can align each channel's engine input
+        // to this one instant and the leading silence it pads covers only the capture
+        // open. After a download it is taken after the download, which must not push the
+        // first subtitle far into the session.
+        let preparation: Task<Void, Error>
+        let sessionStart: Double
+        if await engine.preparesWithoutDownload() {
+            sessionStart = hostTimeNowSeconds()
+            preparation = Task { try await prepareRun() }
+        } else {
+            try await prepareRun()
+            sessionStart = hostTimeNowSeconds()
+            preparation = Task {}
+        }
+        defer { preparation.cancel() }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             if enableMic {
                 group.addTask {
-                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart)
+                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, preparation: preparation)
                 }
             }
             if enableSpeaker {
                 group.addTask {
-                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart)
+                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, preparation: preparation)
                 }
             }
             for try await _ in group {}
@@ -327,6 +347,22 @@ struct Pipeline {
 
         await renderer.handle(.eof)
         await renderer.flush()
+    }
+
+    /// Resolve models once, before any engine session. Both channels share the
+    /// source-locale list, so doing this here (instead of per-channel) avoids a double
+    /// download and lets the engine emit a single progress line per locale. The
+    /// translation model cannot be fetched headlessly, so we fail fast with install
+    /// instructions rather than letting every chunk surface a failure.
+    private func prepareRun() async throws {
+        let prepareStarted = ContinuousClock.now
+        try await engine.prepare()
+        trace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
+        if let targetLocales {
+            for i in sourceLocales.indices {
+                try await ensureTranslationModel(source: sourceLocales[i], target: targetLocales[i])
+            }
+        }
     }
 
     /// How long Ctrl-C waits for the engines to finalize the speech they hold. Parakeet
@@ -359,14 +395,17 @@ struct Pipeline {
     private func runChannel(
         channel: AudioChannel,
         counter: SeqCounter,
-        sessionStart: Double
+        sessionStart: Double,
+        preparation: Task<Void, Error>
     ) async throws {
-        let inputFormat = try await engine.inputFormat()
+        let channelStarted = ContinuousClock.now
 
         // Start audio capture and the resampler BEFORE the engine warms up so any
         // speech the user produces during the ANE compile window lands in `input`
         // instead of being lost. Without this ordering the ~1.5 s warm-up would
-        // silently drop the first words of a session.
+        // silently drop the first words of a session. With cached models capture also
+        // starts before `preparation` ends (see `run()`), and the capture stream holds
+        // the device-format buffers until the engine's input format is known.
         //
         // An unpinned channel follows the system default device: if the default
         // changes mid-session, the capture is rebuilt on the new default and keeps
@@ -374,46 +413,51 @@ struct Pipeline {
         // A pinned (--select-device) channel installs no device-change listener, so
         // makeCapture below runs exactly once.
         let rebind = RebindBox()
+        let openCapture = self.openCapture ?? { channel, onLost in
+            try await self.openDeviceCapture(channel: channel, onDeviceLost: onLost)
+        }
 
         @Sendable func makeCapture() async throws -> AsyncStream<TimedBuffer> {
             // Route device-loss stopping through the box so stop runs exactly once even
             // when a device-change event (main queue) races shutdown (stop registry): the
             // box hands the stopper to whichever path takes it first, the other gets nil.
-            // This also avoids capturing cap, so onDeviceLost cannot retain-cycle it.
+            // This also avoids capturing the capture, so onDeviceLost cannot retain-cycle it.
             let onLost: @Sendable () -> Void = { [weak rebind] in
                 guard let stop = rebind?.requestRebindAndTakeStopper() else { return }
                 Task { await stop() }
             }
-            switch channel {
-            case .mic:
-                let cap = MicCapture(voiceProcessing: voiceProcessing, deviceID: micDeviceID)
-                cap.onDeviceLost = onLost
-                try cap.start()
-                // If shutdown already started, stop the capture we just built rather
-                // than registering it (the box would otherwise hold a running capture).
-                if !rebind.setCurrent({ cap.stop() }) { cap.stop() }
-                return cap.stream
-            case .speaker:
-                let cap = SpeakerCapture(outputDeviceUID: speakerDeviceUID)
-                cap.onDeviceLost = onLost
-                try await cap.start()
-                if !rebind.setCurrent({ await cap.stop() }) { await cap.stop() }
-                return cap.stream
-            case .file:
-                // runFileChannel is the file-mode entry; runChannel is never called with .file.
-                fatalError("runChannel does not handle .file; use runFileChannel")
-            }
+            let capture = try await openCapture(channel, onLost)
+            // If shutdown already started, stop the capture we just built rather
+            // than registering it (the box would otherwise hold a running capture).
+            if !rebind.setCurrent(capture.stop) { await capture.stop() }
+            return capture.stream
         }
 
         // The box always stops whichever capture is currently active, across rebinds.
         let stopper: () async -> Void = { await rebind.stopCurrent() }
 
-        // First capture; a failure here propagates as a normal start error.
-        let firstStream = try await makeCapture()
+        // First capture; a failure here propagates as a normal start error. A failed
+        // preparation is reported first, as it was when it ran before any capture.
+        let firstStream: AsyncStream<TimedBuffer>
+        do {
+            firstStream = try await makeCapture()
+        } catch {
+            try await preparation.value
+            throw error
+        }
 
         // Register the per-channel stopper so a SIGINT-triggered cancel() halts
         // capture before any save prompt blocks the main task.
         await stops.register(AsyncStopper(action: stopper))
+
+        // Every sample from here on reaches the engine, so this is when the channel is
+        // ready for speech, whether or not the engine is prepared yet.
+        trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - channelStarted) / .seconds(1)))
+
+        let inputFormat = Task {
+            try await preparation.value
+            return try await engine.inputFormat()
+        }
 
         // Unbounded: device callbacks already pace live capture, and the queue has to
         // absorb everything captured while the engine warms up.
@@ -429,7 +473,8 @@ struct Pipeline {
         )
 
         // The drain stops capture first, so the resampler ends once it has fed what the
-        // capture delivered, and only then does the input end.
+        // capture delivered, and only then does the input end. A drain during
+        // preparation still feeds what was captured, once the input format is known.
         let drainID = await drains.channelStarted(endInput: {
             await resampler.value
             await input.finish()
@@ -437,6 +482,9 @@ struct Pipeline {
 
         let lanes = TranslationLanes(make: makeTranslationLanes)
         do {
+            // A failed preparation stops the capture below, so the mic does not stay on.
+            _ = try await inputFormat.value
+            try Task.checkCancellation()
             try await forwardEngineEvents(
                 engine.transcribe(channel: channel, input: input),
                 channel: channel,
@@ -461,6 +509,28 @@ struct Pipeline {
         await stopper()
         await lanes.finish()
         await drains.channelEnded(drainID)
+    }
+
+    /// Open and start the real device of a live channel.
+    private func openDeviceCapture(
+        channel: AudioChannel,
+        onDeviceLost: @escaping @Sendable () -> Void
+    ) async throws -> LiveCapture {
+        switch channel {
+        case .mic:
+            let cap = MicCapture(voiceProcessing: voiceProcessing, deviceID: micDeviceID)
+            cap.onDeviceLost = onDeviceLost
+            try cap.start()
+            return LiveCapture(stream: cap.stream, stop: { cap.stop() })
+        case .speaker:
+            let cap = SpeakerCapture(outputDeviceUID: speakerDeviceUID)
+            cap.onDeviceLost = onDeviceLost
+            try await cap.start()
+            return LiveCapture(stream: cap.stream, stop: { await cap.stop() })
+        case .file:
+            // runFileChannel is the file-mode entry; runChannel is never called with .file.
+            fatalError("runChannel does not handle .file; use runFileChannel")
+        }
     }
 
     /// Map one channel's engine events onto the renderer and the translation lanes.
@@ -495,7 +565,12 @@ struct Pipeline {
             pacer?.engineReady()
             switch event {
             case .ready:
-                emitTrace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
+                // A live channel wrote its ready line when its capture started, since
+                // audio queues from then on. A file has no capture, so its ready line is
+                // the engine's.
+                if channel == .file {
+                    trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
+                }
                 continue
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))
@@ -592,18 +667,21 @@ struct Pipeline {
     /// Resample + device-follow task: pull from the active capture, convert to the
     /// engine's input format, and push into the engine input. When the capture's
     /// stream ends because the default device changed, rebuild on the new default
-    /// and keep feeding the same input. Buffers accumulate in `input` while the
-    /// engine warms up; it drains them once its session starts.
+    /// and keep feeding the same input. Captured buffers wait in the capture stream,
+    /// in the device format, until `inputFormat` resolves after the engine is prepared,
+    /// and then in `input` while the engine warms up; it drains them once its session
+    /// starts. A failed `inputFormat` feeds nothing, and the channel stops the capture.
     private func makeResampler(
         channel: AudioChannel,
         sessionStart: Double,
-        inputFormat: AVAudioFormat,
+        inputFormat: Task<AVAudioFormat, Error>,
         firstStream: AsyncStream<TimedBuffer>,
         rebind: RebindBox,
         input: PCMInput,
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
         Task.detached {
+            guard let inputFormat = try? await inputFormat.value else { return }
             var stream = firstStream
             // Host time up to which audio (real plus bridging silence) has been fed to the
             // engine. nil until the first buffer, when sessionStart is the baseline so
