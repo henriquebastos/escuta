@@ -13,6 +13,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Mic and system speaker captured as separate channels
 - Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome, Safari and Zoom; Teams is not verified yet)
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
+- Raw 16 kHz mono PCM on stdin via `--input -`, so any format ffmpeg decodes can go into vo through a pipe
 - Strict source-order output, even when translations arrive out of order
 - `Ctrl-C` finalizes the utterance in progress before exiting
 - TTY and JSONL output modes (auto-detected)
@@ -182,6 +183,20 @@ Mic and speaker capture are bypassed in this mode. `--input` is mutually exclusi
 
 File reads are paced by the analyzer's drain rate via a bounded internal buffer, so memory stays small even for multi-hour files. A mid-stream read failure (truncated, corrupt, or disconnected-volume file) exits with an error naming the path, rather than silently producing a partial transcript.
 
+### Transcribing from a pipe
+
+`--input -` reads raw audio from stdin until the end of the input. The audio must be 16 kHz, mono, signed 16-bit little-endian samples (s16le), with no header. Use ffmpeg to convert any format that it reads:
+
+```console
+$ ffmpeg -nostdin -i meeting.mkv -f s16le -ac 1 -ar 16000 - | vo --input - > meeting.jsonl
+```
+
+`-nostdin` stops ffmpeg from reading keys from the terminal. vo does not check the format, because raw PCM has no header. Audio at a different rate, with two channels, or in a different sample format gives a bad transcript, not an error.
+
+The run is the same as `--input` with a file. The channel is `file`, `audio.start` and `audio.end` count from the first sample, the same flags are rejected, and vo reads from the pipe only as fast as the engine takes the audio. A WAV of the same samples gives the same JSONL. vo rejects `--input -` when stdin is a terminal.
+
+The save prompt and the overwrite prompt read your answer from the terminal (`/dev/tty`), because stdin carries the audio. When there is no terminal to ask, vo keeps the transcript in its temporary file and writes the path on stderr. Ctrl-C ends the input at once and transcribes the audio that vo has already read. Audio still in the pipe is not read.
+
 ### Bidirectional translation
 
 With `--engine apple`, `--src` and `--dst` accept comma-separated locale lists, position-paired. Each `--src` entry runs its own `SpeechTranscriber` in parallel, and the matching `--dst` entry is the translation target for that source.
@@ -340,7 +355,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--speaker-app <app>` | (none, whole system output) | Capture only this app's audio, with its helper processes, on the speaker channel. Takes an app name or a bundle ID. Repeatable (see Capturing one app) |
 | `--select-device` | off | Interactively pick (and pin) the mic / speaker device at startup. Needs a terminal |
 | `--voice-processing` | off | Apply echo cancellation on mic input |
-| `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
+| `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. `-` reads raw 16 kHz mono s16le PCM from stdin (see Transcribing from a pipe). Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
 | `--json` | | Force JSONL output |
 | `--transcript <path>` | (none; prompts at exit in TTY) | Stream finalized chunks as JSONL to `<path>` incrementally. Skips the interactive save prompt |
 | `--summary [path]` | (none) | Generate on-device AI summary at exit using Apple Intelligence Foundation Models. Optionally save to `<path>` (Markdown) |
