@@ -117,6 +117,17 @@ struct SegmenterTests {
         #expect(refused.first { $0.engine == .parakeet }?.error?.contains("applies only to segmenter=energy") == true)
     }
 
+    /// A threshold set in a later layer than the choice of its own segmenter is used,
+    /// so the command line can tune the energy segmenter a config file picks.
+    @Test func aLaterLayerTunesTheChosenSegmenter() throws {
+        let options = try resolve(
+            config: #"{"engines": {"parakeet": {"segmenter": "energy"}}}"#, cli: ["energy-threshold=-35"])
+        #expect(SegmenterKind(options: options) == .energy)
+        #expect(options.double("energy-threshold") == -35)
+        let settings = try energySettings(makeSegmenter(SegmenterKind(options: options), options: options))
+        #expect(abs(settings.speechThreshold - 0.65) < 1e-12)
+    }
+
     /// With energy a run neither checks nor downloads Silero, so doctor does not say that
     /// the next run downloads it. The other engine and the other models keep their notes.
     @Test func doctorSileroNoteFollowsTheSegmenter() throws {
@@ -236,5 +247,45 @@ struct SegmenterTests {
         #expect(abs(recorder.windows[0].speechProbability - 0.4) < 1e-6)
         #expect(abs(recorder.windows[32].speechProbability - 0.8) < 1e-6)
         #expect(recorder.windows[32].start == 1.024)
+    }
+
+    /// A partial last frame is scored on its own samples. Padded to 512 samples, the
+    /// 100 samples at -34 dBFS here would score -41 dBFS and open no utterance.
+    @Test func energyScoresAPartialLastFrameOnItsSamples() async throws {
+        let options = try resolve(cli: ["segmenter=energy", "energy-threshold=-40"])
+        let recorder = WindowRecorder()
+        var channel = try await makeSegmenter(.energy, options: options).channelSegmenter(analyzers: [recorder])
+
+        var utterances = try await channel.append(level(0.001, seconds: 1.024) + [Float](repeating: 0.02, count: 100))
+        #expect(utterances.isEmpty)
+        utterances += try await channel.finish()
+
+        #expect(recorder.windows.count == 33)
+        #expect(abs(recorder.windows[32].speechProbability - energyScore(decibels: 20 * log10(0.02))) < 1e-6)
+        let last = try #require(utterances.first)
+        #expect(utterances.count == 1)
+        #expect(last.cut == .endOfInput)
+        #expect(last.endSample == 32 * 512 + 100)
+        #expect(last.startSample == 32 * 512 - 8000)
+    }
+
+    /// Speech that runs to `max-utterance` without a pause is cut at the quietest window
+    /// of the lookback, here one at -30 dBFS in speech at -20 dBFS. A quieter window
+    /// before the lookback does not count.
+    @Test func energyForcedCutPicksTheQuietestWindow() async throws {
+        let options = try resolve(cli: ["segmenter=energy", "energy-threshold=-40", "max-utterance=1", "cut-lookback=0.5"])
+        var channel = try await makeSegmenter(.energy, options: options).channelSegmenter(analyzers: [])
+
+        var windows = [Float](repeating: 0.1, count: 40)
+        windows[5] = 0.018  // -35 dBFS, before the lookback
+        windows[20] = 0.0316  // -30 dBFS, the quietest window of the lookback
+        windows[22] = 0.056  // -25 dBFS
+        let input = windows.flatMap { [Float](repeating: $0, count: 512) }
+        let utterances = try await channel.append(input)
+
+        let cut = try #require(utterances.first)
+        #expect(cut.cut == .maxLength)
+        #expect(cut.startSample == 0)
+        #expect(cut.endSample == 20 * 512 + 256)
     }
 }
