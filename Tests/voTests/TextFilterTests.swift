@@ -457,7 +457,8 @@ struct TextFilterProcessTests {
 
 /// Engine with a scripted transcript: it yields `.ready`, reads its input (slowly when
 /// `chunkDelay` is set), and finalizes `segments` once the input ends. With
-/// `holdsStreamOpen` it never ends its stream.
+/// `holdsStreamOpen` it never ends its stream. With `pauseAfter` it stops reading after
+/// that many seconds of input until `resume` opens.
 private struct ScriptedEngine: TranscriptionEngine {
     static let optionSchema: [EngineOptionSpec] = []
     let name = "fake"
@@ -466,6 +467,8 @@ private struct ScriptedEngine: TranscriptionEngine {
     var holdsStreamOpen = false
     /// Thrown after `.ready`, before any input is read.
     var failure: VoError? = nil
+    var pauseAfter: Double? = nil
+    let resume = Gate()
     let consumed = ConsumedSeconds()
 
     func prepare() async throws {}
@@ -485,6 +488,7 @@ private struct ScriptedEngine: TranscriptionEngine {
                 for await chunk in input {
                     await consumed.add(Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate)
                     if let chunkDelay { try? await Task.sleep(for: chunkDelay) }
+                    if let pauseAfter, await consumed.seconds >= pauseAfter { await resume.wait() }
                     if holdsStreamOpen { break }
                 }
                 if holdsStreamOpen { try? await Task.sleep(for: .seconds(3600)) }
@@ -493,6 +497,20 @@ private struct ScriptedEngine: TranscriptionEngine {
             }
             events.onTermination = { _ in session.cancel() }
         }
+    }
+}
+
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
     }
 }
 
@@ -710,7 +728,8 @@ struct TextFilterPipelineTests {
         defer { script.remove() }
         let engine = ScriptedEngine(
             segments: [TranscriptSegment(text: "teh held", start: 0.5, end: 1.0, lang: nil, confidence: nil)],
-            chunkDelay: .milliseconds(50)
+            chunkDelay: .milliseconds(50),
+            pauseAfter: 1.0
         )
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let drained = DrainOutcome()
@@ -720,9 +739,15 @@ struct TextFilterPipelineTests {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
                 // A loaded machine can take seconds to start the shell, which would
-                // spend the drain timeout before the filter reads anything.
+                // spend the drain timeout before the filter reads anything. The engine
+                // waits meanwhile, so the file cannot end before the drain.
                 _ = try? await script.pid()
-                await drained.record(await pipeline.drain(timeout: .seconds(3)))
+                async let complete = pipeline.drain(timeout: .seconds(3))
+                // The drain stops the file source at once, and the engine then reads
+                // what the input still holds.
+                try? await Task.sleep(for: .milliseconds(100))
+                await engine.resume.open()
+                await drained.record(await complete)
                 await pipeline.cancel()
             })
         }
