@@ -327,10 +327,12 @@ struct ExternalEngineCommandTests {
             == "External engine nope was not found in PATH. Give its path, as external:/path/to/nope.")
     }
 
-    @Test func prepareFailsForACommandThatCannotRun() async {
+    /// The command is a dependency, so a run fails on it before any capture opens.
+    @Test func dependencyCheckFailsForACommandThatCannotRun() async throws {
         await #expect(throws: VoError.self) {
-            try await ExternalEngine(command: "/nonexistent/engine", language: "und").prepare()
+            try await resolveDependencies(ExternalEngine(command: "/nonexistent/engine", language: "und").dependencies)
         }
+        #expect(try await resolveDependencies(ExternalEngine(command: "/bin/sh", language: "und").dependencies).isEmpty)
     }
 
     @Test func inputFormatIs16kMonoInt16() async throws {

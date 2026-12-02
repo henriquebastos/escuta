@@ -1,0 +1,299 @@
+import Foundation
+@preconcurrency import AVFoundation
+
+// An utterance engine is two components behind the `TranscriptionEngine` seam: a
+// segmenter that cuts the input into utterances, and an utterance recognizer that
+// turns each utterance into text. `parakeet` and `whisperkit` are presets of this kind,
+// the Silero segmenter with their own recognizer. `apple` and `external:` are stream
+// engines, which cut the input themselves, so they implement `TranscriptionEngine`
+// directly.
+
+// MARK: - Segmenter
+
+/// Cuts one channel's engine input into utterances. A `Segmenter` makes one per
+/// channel, and that channel's session task owns it.
+protocol ChannelSegmenter {
+    /// Feed mono samples. Returns the utterances that this input closed.
+    mutating func append(_ samples: [Float]) async throws -> [Utterance]
+    /// The input ended. Returns the utterance that was still open, if any.
+    mutating func finish() async throws -> [Utterance]
+}
+
+/// The segmenter kind. It holds what the channels share, such as a loaded VAD model,
+/// and makes one `ChannelSegmenter` per channel.
+protocol Segmenter: Sendable {
+    /// Sample rate of the mono Float32 input it cuts.
+    var sampleRate: Int { get }
+    /// What it needs before it loads, such as its model files.
+    var dependencies: [any Dependency] { get }
+    /// Load the models from disk. Called once per run, after the dependencies and
+    /// before any session.
+    func prepare() async throws
+    /// One channel's segmenter. `analyzers` see every window it scores.
+    func channelSegmenter(analyzers: [any WindowAnalyzer]) async throws -> any ChannelSegmenter
+}
+
+/// `UtteranceSegmenter` driven by a detector that scores fixed windows, with the window
+/// analyzers on the side. Silero is the detector of a run, and tests script one.
+struct DetectorSegmenter: ChannelSegmenter {
+    private var segmenter: UtteranceSegmenter
+    private let detect: UtteranceSegmenter.Detect
+
+    init(
+        settings: UtteranceSegmenter.Settings = .init(),
+        analyzers: [any WindowAnalyzer] = [],
+        detect: @escaping UtteranceSegmenter.Detect
+    ) {
+        segmenter = UtteranceSegmenter(settings: settings)
+        if analyzers.isEmpty {
+            self.detect = detect
+        } else {
+            let analysis = WindowAnalysis(sampleRate: settings.sampleRate, analyzers: analyzers)
+            self.detect = { window in
+                let probability = try await detect(window)
+                analysis.record(window, speechProbability: probability)
+                return probability
+            }
+        }
+    }
+
+    mutating func append(_ samples: [Float]) async throws -> [Utterance] {
+        try await segmenter.append(samples, detect: detect)
+    }
+
+    mutating func finish() async throws -> [Utterance] {
+        try await segmenter.finish(detect: detect)
+    }
+}
+
+// MARK: - Utterance recognizer
+
+/// Recognizes the utterances of one channel. An `UtteranceRecognizer` makes one per
+/// channel, and that channel's session task owns it.
+protocol ChannelRecognizer {
+    func recognize(_ utterance: Utterance) async throws -> RecognizedUtterance
+}
+
+/// The utterance recognizer kind. It takes one whole utterance at a time and needs a
+/// segmenter in front of it. It holds what the channels share, such as loaded models.
+protocol UtteranceRecognizer: Sendable {
+    /// Sample rate of the mono Float32 utterances it takes.
+    var sampleRate: Int { get }
+    /// What it needs before it loads, such as its model files.
+    var dependencies: [any Dependency] { get }
+    /// Load and warm the models from disk. Called once per run, after the dependencies
+    /// and before any session.
+    func prepare() async throws
+    func channelRecognizer() async throws -> any ChannelRecognizer
+}
+
+/// What a recognizer returned for one utterance.
+struct RecognizedUtterance: Sendable {
+    let text: String
+    let tokens: [RecognizedToken]
+    /// BCP-47 language the model identified, nil when it identifies none or was told one.
+    var lang: String? = nil
+}
+
+/// One recognized token. Times are seconds from the start of the utterance.
+struct RecognizedToken: Sendable {
+    let start: Double
+    let end: Double
+    /// The decoder's probability for the token.
+    let confidence: Double
+}
+
+// MARK: - Composition
+
+/// A stream engine made of a segmenter and an utterance recognizer. A conforming type
+/// only picks its components. The session loop, the format and the trace lines are
+/// the same for every utterance engine.
+protocol UtteranceEngine: TranscriptionEngine {
+    associatedtype SegmenterComponent: Segmenter
+    associatedtype RecognizerComponent: UtteranceRecognizer
+    var segmenter: SegmenterComponent { get }
+    var recognizer: RecognizerComponent { get }
+}
+
+extension UtteranceEngine {
+    /// The segmenter first, then the recognizer. Each loads its models once.
+    func prepare() async throws {
+        try await segmenter.prepare()
+        try await recognizer.prepare()
+    }
+
+    /// The segmenter's, then the recognizer's.
+    var dependencies: [any Dependency] {
+        segmenter.dependencies + recognizer.dependencies
+    }
+
+    /// Mono Float32 at the rate both components take.
+    func inputFormat() async throws -> AVAudioFormat {
+        guard segmenter.sampleRate == recognizer.sampleRate,
+              let format = AVAudioFormat(
+                  commonFormat: .pcmFormatFloat32,
+                  sampleRate: Double(recognizer.sampleRate),
+                  channels: 1,
+                  interleaved: false
+              )
+        else {
+            throw VoError.noCompatibleAudioFormat
+        }
+        return format
+    }
+
+    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
+        let segmenter = segmenter
+        let recognizer = recognizer
+        let name = name
+        return AsyncThrowingStream { events in
+            let session = Task {
+                do {
+                    let analyzers: [any WindowAnalyzer] = vadTraceEnabled ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
+                    let channelSegmenter = try await segmenter.channelSegmenter(analyzers: analyzers)
+                    let channelRecognizer = try await recognizer.channelRecognizer()
+                    try await runUtteranceSession(
+                        input: input,
+                        events: events,
+                        segmenter: channelSegmenter,
+                        recognize: { try await channelRecognizer.recognize($0) },
+                        trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil
+                    )
+                    events.finish()
+                } catch {
+                    events.finish(throwing: error)
+                }
+            }
+            events.onTermination = { _ in session.cancel() }
+        }
+    }
+}
+
+/// Runs a load once, even when callers race, and gives every caller its result. The
+/// components use it for their models, which `prepare()` loads and each session reads.
+actor LoadOnce<Value: Sendable> {
+    private let load: @Sendable () async throws -> Value
+    private var loading: Task<Value, Error>?
+
+    init(_ load: @escaping @Sendable () async throws -> Value) {
+        self.load = load
+    }
+
+    func value() async throws -> Value {
+        if let loading { return try await loading.value }
+        let task = Task { [load] in try await load() }
+        loading = task
+        return try await task.value
+    }
+}
+
+// MARK: - Session loop
+
+/// Per-utterance timing written to stderr under `VO_TRACE=1`.
+struct UtteranceTrace: Sendable {
+    let utterance: Utterance
+    /// End of speech on the input timeline. The last token's end when the recognizer
+    /// gave timings, otherwise the utterance end.
+    let speechEnd: Double
+    let recognizeSeconds: Double
+    let text: String
+
+    /// Input time the segmenter waited after speech ended before it cut. Live, this
+    /// passes in real time.
+    var silenceWait: Double { utterance.decidedAt - speechEnd }
+    /// End of speech to finalized line in a live session, where audio arrives in real
+    /// time and the cut is followed by recognition.
+    var estimatedLiveLatency: Double { silenceWait + recognizeSeconds }
+
+    func line(engine: String, channel: AudioChannel) -> String {
+        func f(_ x: Double) -> String { String(format: "%.3f", x) }
+        return "vo trace: engine=\(engine) channel=\(channel.rawValue) cut=\(utterance.cut) "
+            + "start=\(f(utterance.start)) speech_end=\(f(speechEnd)) decided=\(f(utterance.decidedAt)) "
+            + "silence_wait=\(f(silenceWait)) asr=\(f(recognizeSeconds)) est_live=\(f(estimatedLiveLatency)) "
+            + "text=\(text.debugDescription)"
+    }
+}
+
+/// Drive one channel: yield `.ready`, cut the input into utterances, recognize each one
+/// and yield it as a finalized segment, then at end of input flush trailing speech.
+/// Free of any model, so tests can run it with a scripted segmenter and recognizer.
+func runUtteranceSession(
+    input: PCMInput,
+    events: AsyncThrowingStream<EngineEvent, Error>.Continuation,
+    segmenter: some ChannelSegmenter,
+    recognize: (Utterance) async throws -> RecognizedUtterance,
+    trace: ((UtteranceTrace) -> Void)? = nil
+) async throws {
+    // Models are loaded and warm by the time a session starts (prepare).
+    events.yield(.ready)
+    var segmenter = segmenter
+
+    func emit(_ utterances: [Utterance]) async throws {
+        for utterance in utterances {
+            let started = ContinuousClock.now
+            let recognized = try await recognize(utterance)
+            let elapsed = ContinuousClock.now - started
+            let segment = transcriptSegment(for: utterance, recognized: recognized)
+            if let segment { events.yield(.finalized(segment)) }
+            // An utterance without text is traced too, with empty text, because it is
+            // how a false start (the VAD opening on noise) shows up.
+            if let trace {
+                trace(UtteranceTrace(
+                    utterance: utterance,
+                    speechEnd: segment?.end ?? utterance.end,
+                    recognizeSeconds: elapsed / .seconds(1),
+                    text: segment?.text ?? ""
+                ))
+            }
+        }
+    }
+
+    try await withTaskCancellationHandler {
+        for await chunk in input {
+            if Task.isCancelled { break }
+            try await emit(segmenter.append(monoSamples(chunk.buffer)))
+        }
+    } onCancel: {
+        // Live input never ends on its own, so a cancelled session has to close it to
+        // leave the loop above.
+        Task { await input.finish() }
+    }
+    if Task.isCancelled { return }
+    try await emit(segmenter.finish())
+}
+
+/// Map a recognized utterance onto the input timeline. Token timings give the span of
+/// actual speech, clamped into the utterance; without them the utterance bounds stand
+/// in. Returns nil for an utterance with no text.
+func transcriptSegment(for utterance: Utterance, recognized: RecognizedUtterance) -> TranscriptSegment? {
+    let text = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+
+    var start = utterance.start
+    var end = utterance.end
+    if let first = recognized.tokens.map(\.start).min(), let last = recognized.tokens.map(\.end).max() {
+        start = min(max(utterance.start + first, utterance.start), utterance.end)
+        end = min(max(utterance.start + last, start), utterance.end)
+    }
+    return TranscriptSegment(
+        text: text,
+        start: start,
+        end: end,
+        lang: recognized.lang,
+        confidence: tokenConfidence(recognized.tokens.map(\.confidence))
+    )
+}
+
+/// Mean and minimum of per-token probabilities, rounded to three decimals like the
+/// Apple path. Nil without tokens, so no confidence is made up.
+func tokenConfidence(_ values: [Double]) -> ChunkConfidence? {
+    guard let lowest = values.min() else { return nil }
+    let round3 = { (x: Double) in (x * 1000).rounded() / 1000 }
+    return ChunkConfidence(mean: round3(values.reduce(0, +) / Double(values.count)), min: round3(lowest))
+}
+
+/// Channel 0 of an engine-format buffer as a sample array.
+private func monoSamples(_ buffer: AVAudioPCMBuffer) -> [Float] {
+    guard let data = buffer.floatChannelData else { return [] }
+    return Array(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
+}

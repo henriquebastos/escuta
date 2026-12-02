@@ -136,12 +136,13 @@ private final class ReceivedSamples: @unchecked Sendable {
 private struct PreparingEngine: TranscriptionEngine {
     static let optionSchema: [EngineOptionSpec] = []
     let name = "fake"
-    var cached = true
+    /// A model that is not on disk yet.
+    var missingModel: FakeDependency? = nil
     let log: EventLog
     let prepareBody: @Sendable () async throws -> Void
     let received = ReceivedSamples()
 
-    func preparesWithoutDownload() async -> Bool { cached }
+    var dependencies: [any Dependency] { missingModel.map { [$0] } ?? [] }
 
     func prepare() async throws {
         log.append("prepare start")
@@ -195,11 +196,11 @@ private func makeLivePipeline(engine: PreparingEngine, captures: [FakeCapture], 
         try await captures.first { $0.channel == channel }!.open(log: log)
     }
     pipeline.trace = { log.append($0) }
+    pipeline.progress = { log.append($0) }
     return pipeline
 }
 
 private func readyLine(_ channel: AudioChannel) -> String { "vo trace: engine=fake channel=\(channel.rawValue) ready=" }
-private let prepareLine = "vo trace: engine=fake prepare="
 
 /// The samples after the leading silence the pipeline pads from the session start to
 /// the first captured sample, and how many padding samples there were.
@@ -263,15 +264,16 @@ struct ReadyOverlapTests {
         #expect(log.index(of: "mic transcribe") == nil)
     }
 
-    /// When a model has to be downloaded, the mic opens only after `prepare()`, so
-    /// the download is not recorded, and its ready line comes after the prepare line.
-    @Test func uncachedModelsOpenCaptureAfterPrepare() async throws {
+    /// A model to download is fetched, after one notice, before the mic opens, so the
+    /// download is not recorded. Then the mic opens while the engine prepares, as with
+    /// cached models.
+    @Test func missingModelIsFetchedBeforeCaptureOpens() async throws {
         let log = EventLog()
         let mic = FakeCapture(channel: .mic)
         var engine = PreparingEngine(log: log, prepareBody: {
-            try await Task.sleep(for: .milliseconds(50))
+            _ = await waitUntil(seconds: 2) { log.contains(prefix: readyLine(.mic)) }
         })
-        engine.cached = false
+        engine.missingModel = FakeDependency("model", present: false) { log.append($0) }
         let pipeline = makeLivePipeline(engine: engine, captures: [mic], log: log)
 
         let run = Task { try await pipeline.run() }
@@ -282,11 +284,33 @@ struct ReadyOverlapTests {
             return
         }
 
-        let prepared = try #require(log.index(of: "prepare end"))
-        #expect(try prepared < #require(log.index(of: "mic open")))
-        #expect(try #require(log.index(withPrefix: prepareLine)) < #require(log.index(withPrefix: readyLine(.mic))))
+        let notice = try #require(log.index(of: "Downloading model… (first run only)"))
+        let fetched = try #require(log.index(of: "fetch model"))
+        let opened = try #require(log.index(of: "mic open"))
+        #expect(notice < fetched)
+        #expect(fetched < opened)
+        #expect(opened < (try #require(log.index(of: "prepare end"))))
         let (_, audio) = splitPadding(engine.received.of(.mic))
         #expect(audio == mic.expectedSamples)
+    }
+
+    /// A failed download is the error `run()` throws, and no capture opens.
+    @Test func failedFetchOpensNoCapture() async throws {
+        let log = EventLog()
+        let mic = FakeCapture(channel: .mic)
+        var engine = PreparingEngine(log: log, prepareBody: {})
+        engine.missingModel = FakeDependency("model", present: false, fetchError: PrepareFailure()) { log.append($0) }
+        let pipeline = makeLivePipeline(engine: engine, captures: [mic], log: log)
+
+        let outcome = await result(of: Task { try await pipeline.run() })
+        guard case .failure(let error)? = outcome else {
+            Issue.record("run did not fail: \(String(describing: outcome))")
+            return
+        }
+        #expect(error as? PrepareFailure == PrepareFailure())
+        #expect(log.index(of: "fetch model") != nil)
+        #expect(log.index(of: "mic open") == nil)
+        #expect(log.index(of: "prepare start") == nil)
     }
 
     /// When the capture cannot open, a failed `prepare()` is still the error reported,

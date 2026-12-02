@@ -2,18 +2,6 @@ import Foundation
 @preconcurrency import CoreML
 import FluidAudio
 
-/// `VO_TRACE_VAD=1` writes every Silero window's speech probability and level to stderr,
-/// about 31 lines a second per channel, to tune the endpointing options on real audio.
-let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
-
-/// The fields of one `VO_TRACE_VAD` line. `rms` comes last so that readers of the older
-/// `start=` and `p=` fields keep working, and it is the linear RMS of the window Silero
-/// scored, so a level meter can follow the same 32 ms windows.
-func vadTraceFields(start: Double, probability: Double, frame: [Float]) -> String {
-    let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(max(frame.count, 1))).squareRoot()
-    return String(format: "start=%.3f p=%.3f rms=%.5f", start, probability, rms)
-}
-
 /// The Hugging Face commit of FluidInference/silero-vad-coreml that holds the 32 ms
 /// model. Moving it is a model change that needs the bench rerun.
 let sileroModelRevision = "b419383c55c110e2c9271fa6ee0ea83d03c70d96"
@@ -71,12 +59,10 @@ actor SileroWindowModel {
         return SileroWindowModel(model: model)
     }
 
-    /// The pinned model on its own, warmed, for an engine that loads no FluidAudio
-    /// speech model. A URLError means the model could not be fetched or checked.
-    static func loadPinned(downloadNotice: String) async throws -> SileroWindowModel {
-        AppLogger.minimumLevel = .warning
-        ModelRegistry.revisionOverrides[Repo.vad.remotePath] = sileroModelRevision
-        let model = try await load(progressHandler: DownloadNotice(message: downloadNotice).handler)
+    /// The pinned model, warmed. `SileroModel` has put it on disk.
+    static func loadPinned() async throws -> SileroWindowModel {
+        pinSileroRevision()
+        let model = try await load(progressHandler: nil)
         _ = try await model.probability(of: [Float](repeating: 0, count: windowSize), state: State())
         return model
     }
@@ -165,13 +151,10 @@ final class SileroSpeechDetector {
     private let model: SileroWindowModel
     private var state = SileroWindowModel.State()
     private var reset: SileroStateReset
-    private let trace: ((String) -> Void)?
-    private var processed = 0
 
-    init(model: SileroWindowModel, silenceThreshold: Double, trace: ((String) -> Void)?) {
+    init(model: SileroWindowModel, silenceThreshold: Double) {
         self.model = model
         self.reset = SileroStateReset(silenceThreshold: silenceThreshold)
-        self.trace = trace
     }
 
     func probability(_ frame: [Float]) async throws -> Double {
@@ -181,10 +164,63 @@ final class SileroSpeechDetector {
             // The context is audio, not memory, so the next window still reads it.
             state = SileroWindowModel.State(context: next.context)
         }
-        if let trace {
-            trace(vadTraceFields(start: Double(processed) / Double(VadManager.sampleRate), probability: probability, frame: frame))
-        }
-        processed += frame.count
         return probability
+    }
+}
+
+/// FluidAudio fetches `main` unless a revision is pinned, and logs transcript text below
+/// warnings in its debug builds.
+private func pinSileroRevision() {
+    AppLogger.minimumLevel = .warning
+    ModelRegistry.revisionOverrides[Repo.vad.remotePath] = sileroModelRevision
+}
+
+/// The Silero model folder at the pinned revision, with the 32 ms model next to
+/// FluidAudio's own.
+struct SileroModel: Dependency {
+    let name = "Silero VAD"
+
+    /// The check `vo --doctor` makes. A warm pinned cache loads without any request.
+    func check() async throws -> Bool {
+        // The engine only labels the report, so any VAD engine gives the same status.
+        inspectCachedModel(sileroCachedModel, engine: .parakeet).status == .installed
+    }
+
+    /// A cache from before the pin is checked against the pinned commit and gets only
+    /// the files that differ.
+    func fetch() async throws {
+        pinSileroRevision()
+        try await ModelHub.download(
+            .vad,
+            to: MLModelConfigurationUtils.defaultModelsDirectory(),
+            additionalModelNames: [SileroWindowModel.fileName]
+        )
+    }
+}
+
+/// The Silero segmenter: Silero VAD v6 scores 32 ms windows and `UtteranceSegmenter`
+/// cuts on them with the endpointing options. The model is loaded once and shared by
+/// the channels, and each channel has its own recurrent state.
+struct SileroSegmenter: Segmenter {
+    let settings: UtteranceSegmenter.Settings
+    private let model: LoadOnce<SileroWindowModel>
+
+    init(settings: UtteranceSegmenter.Settings) {
+        precondition(settings.frameSize == SileroWindowModel.windowSize)
+        self.settings = settings
+        model = LoadOnce { try await SileroWindowModel.loadPinned() }
+    }
+
+    var sampleRate: Int { settings.sampleRate }
+
+    var dependencies: [any Dependency] { [SileroModel()] }
+
+    func prepare() async throws {
+        _ = try await model.value()
+    }
+
+    func channelSegmenter(analyzers: [any WindowAnalyzer]) async throws -> any ChannelSegmenter {
+        let detector = SileroSpeechDetector(model: try await model.value(), silenceThreshold: settings.silenceThreshold)
+        return DetectorSegmenter(settings: settings, analyzers: analyzers) { try await detector.probability($0) }
     }
 }

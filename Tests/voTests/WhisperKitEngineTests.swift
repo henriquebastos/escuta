@@ -69,15 +69,15 @@ struct WhisperKitEngineTests {
     @Test func endpointingMatchesParakeetUpToTheLongerWindow() throws {
         let keys = WhisperKitEngine.optionSchema.map(\.key)
         #expect(keys == ["model"] + ParakeetEngine.optionSchema.map(\.key))
-        let whisper = try engine().segmenterSettings
-        let parakeet = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenterSettings
+        let whisper = try engine().segmenter.settings
+        let parakeet = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter.settings
         #expect(whisper.minSilenceSeconds == parakeet.minSilenceSeconds)
         #expect(whisper.maxUtteranceSeconds == 14)
         #expect(whisper.speechThreshold == parakeet.speechThreshold)
         #expect(whisper.silenceThreshold == parakeet.silenceThreshold)
         #expect(whisper.frameSize == SileroWindowModel.windowSize)
 
-        #expect(try engine(cli: ["max-utterance=25"]).segmenterSettings.maxUtteranceSeconds == 25)
+        #expect(try engine(cli: ["max-utterance=25"]).segmenter.settings.maxUtteranceSeconds == 25)
         #expect(validationMessage { try resolve(cli: ["max-utterance=30"]) }?
             .hasPrefix("--engine-option max-utterance=30: max-utterance takes a number from 1 to 29") == true)
         #expect(validationMessage {
@@ -130,8 +130,8 @@ struct WhisperKitEngineTests {
         #expect(bcp47Language(fromWhisper: "jw") == "jv")
         #expect(bcp47Language(fromWhisper: "pt") == "pt")
 
-        #expect(try engine(src: "pt-BR").language == "pt")
-        #expect(try engine().language == nil)
+        #expect(try engine(src: "pt-BR").recognizer.language == "pt")
+        #expect(try engine().recognizer.language == nil)
     }
 
     @Test func srcWhisperCannotTranscribeIsRejected() {

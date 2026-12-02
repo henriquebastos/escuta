@@ -28,10 +28,10 @@ enum EngineEvent: Sendable {
 
 /// A speech-to-text backend behind the capture pipeline.
 ///
-/// The pipeline calls `prepare()` once per run, then per channel asks for
-/// `inputFormat()` and calls `transcribe`. Live capture starts before `transcribe`, and
-/// also before `prepare()` when `preparesWithoutDownload()` is true, so audio captured
-/// while the engine loads or warms up queues instead of being lost. An engine therefore
+/// The pipeline first resolves `dependencies`, fetching the missing ones, then calls
+/// `prepare()` once per run, then per channel asks for `inputFormat()` and calls
+/// `transcribe`. Live capture starts after the dependencies and before `prepare()`, so
+/// audio captured while the engine loads or warms up queues instead of being lost. An engine therefore
 /// does its slow per-session warm-up inside `transcribe`, not before it.
 ///
 /// `transcribe` runs one session per channel. It consumes `input` and, once `input`
@@ -48,14 +48,12 @@ protocol TranscriptionEngine: Sendable {
     static var optionSchema: [EngineOptionSpec] { get }
     /// Written as `engine` on every finalized JSONL record.
     var name: String { get }
-    /// Make models available (download, availability checks). Called once per run,
-    /// before any engine session. Live capture may already be running.
+    /// What the engine needs before it loads. The pipeline checks and fetches them
+    /// before any capture opens, so a first-run download is never recorded.
+    var dependencies: [any Dependency] { get }
+    /// Load and warm the models, from disk only. Called once per run, after the
+    /// dependencies and before any engine session. Live capture may already be running.
     func prepare() async throws
-    /// True when `prepare()` can finish from what is already on disk, with no download.
-    /// Live mode then opens capture while `prepare()` runs, and otherwise only after it,
-    /// so a first-run download is never recorded. Must only read, and quickly, because
-    /// it runs before capture opens.
-    func preparesWithoutDownload() async -> Bool
     /// The PCM format the pipeline resamples captured audio to before feeding it.
     func inputFormat() async throws -> AVAudioFormat
     func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error>
@@ -68,7 +66,7 @@ protocol TranscriptionEngine: Sendable {
 
 extension TranscriptionEngine {
     func shutdown() async {}
-    func preparesWithoutDownload() async -> Bool { false }
+    var dependencies: [any Dependency] { [] }
 }
 
 /// Engine families, keyed by the name a config file section and `--doctor` use. The

@@ -181,32 +181,20 @@ struct VoErrorTests {
         #expect(msg.contains("Context window exceeded"))
     }
 
-    /// Unreachable model downloads name the network error and say one online run is
-    /// needed, also for a cache that predates the pinned revisions.
-    @Test func parakeetModelsUnreachableAsksForAnOnlineRun() {
-        let err = VoError.parakeetModelsUnreachable(underlying: URLError(.notConnectedToInternet))
+    /// An unreachable download names the dependency and the network error, and says one
+    /// online run is needed, also for a cache that predates the pinned revisions.
+    @Test func dependencyUnreachableAsksForAnOnlineRun() {
+        let err = VoError.dependencyUnreachable(name: "Parakeet TDT v3", underlying: URLError(.notConnectedToInternet))
         let msg = err.description
 
-        #expect(msg.contains("Hugging Face"))
+        #expect(msg.hasPrefix("Could not download Parakeet TDT v3: "))
         #expect(msg.contains(URLError(.notConnectedToInternet).localizedDescription))
         #expect(msg.contains("one online run"))
-        #expect(msg.contains("pinned revisions"))
+        #expect(msg.contains("pinned revision"))
     }
 
-    /// An unreachable Whisper download names the model and the network error and says
-    /// one online run is needed.
-    @Test func whisperKitModelsUnreachableAsksForAnOnlineRun() {
-        let err = VoError.whisperKitModelsUnreachable(model: "small", underlying: URLError(.notConnectedToInternet))
-        let msg = err.description
-
-        #expect(msg.contains("Whisper model small"))
-        #expect(msg.contains("Silero VAD"))
-        #expect(msg.contains(URLError(.notConnectedToInternet).localizedDescription))
-        #expect(msg.contains("one online run"))
-    }
-
-    @Test func whisperKitModelsUnavailableNamesTheModelAndReason() {
-        let err = VoError.whisperKitModelsUnavailable(model: "tiny", reason: "it is gone.")
-        #expect(err.description == "Could not prepare the Whisper model tiny: it is gone.")
+    @Test func dependencyUnavailableNamesTheDependencyAndReason() {
+        let err = VoError.dependencyUnavailable(name: "Whisper tiny", reason: "it is gone.")
+        #expect(err.description == "Could not download Whisper tiny: it is gone.")
     }
 }

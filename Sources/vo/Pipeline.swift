@@ -270,6 +270,8 @@ struct Pipeline {
     var openCapture: (@Sendable (_ channel: AudioChannel, _ onDeviceLost: @escaping @Sendable () -> Void) async throws -> LiveCapture)? = nil
     /// Where the `VO_TRACE` startup lines go. Tests read them to check when they come.
     var trace: @Sendable (String) -> Void = emitTrace
+    /// Where the download notice goes.
+    var progress: @Sendable (String) -> Void = emitProgress
 
     func run() async throws {
         let counter = SeqCounter()
@@ -300,6 +302,11 @@ struct Pipeline {
         // File mode runs a single channel with its own timeline origin at 0, so audio
         // offsets in the JSONL line up with the file's playback position. Live mode
         // shares one host-time origin between the mic and speaker channels.
+        // Every dependency is on disk before any capture opens or any component loads.
+        // A download is never recorded, and a dependency the run cannot have (a
+        // translation model only System Settings installs) fails it before any download.
+        try await resolveDependencies(engine.dependencies + translationDependencies, notify: progress)
+
         if let inputURL {
             try await prepareRun()
             try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
@@ -308,27 +315,17 @@ struct Pipeline {
             return
         }
 
-        // With the models on disk, capture opens while they load, since each takes about
-        // 0.2 s or more and the user can speak as soon as the mic is open. The channels
-        // queue what they capture until the engine is prepared. A download keeps the old
-        // order, so nothing is recorded while it runs.
+        // With the dependencies on disk, capture opens while the models load, since each
+        // takes about 0.2 s or more and the user can speak as soon as the mic is open. The
+        // channels queue what they capture until the engine is prepared.
         //
         // sessionStart is the shared origin for both channels' audio offsets, on the
         // host-time clock the captured buffers carry. It is taken just before any capture
-        // opens, in both orders, so the resampler can align each channel's engine input
-        // to this one instant and the leading silence it pads covers only the capture
-        // open. After a download it is taken after the download, which must not push the
-        // first subtitle far into the session.
-        let preparation: Task<Void, Error>
-        let sessionStart: Double
-        if await engine.preparesWithoutDownload() {
-            sessionStart = hostTimeNowSeconds()
-            preparation = Task { try await prepareRun() }
-        } else {
-            try await prepareRun()
-            sessionStart = hostTimeNowSeconds()
-            preparation = Task {}
-        }
+        // opens, after any download, so the resampler can align each channel's engine
+        // input to this one instant and the leading silence it pads covers only the
+        // capture open.
+        let sessionStart = hostTimeNowSeconds()
+        let preparation = Task { try await prepareRun() }
         defer { preparation.cancel() }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -349,20 +346,20 @@ struct Pipeline {
         await renderer.flush()
     }
 
-    /// Resolve models once, before any engine session. Both channels share the
-    /// source-locale list, so doing this here (instead of per-channel) avoids a double
-    /// download and lets the engine emit a single progress line per locale. The
-    /// translation model cannot be fetched headlessly, so we fail fast with install
-    /// instructions rather than letting every chunk surface a failure.
+    /// The translation model of every pair. It cannot be fetched headlessly, so its
+    /// check fails fast with install instructions rather than letting every chunk
+    /// surface a failure.
+    private var translationDependencies: [any Dependency] {
+        guard let targetLocales else { return [] }
+        return zip(sourceLocales, targetLocales).map { TranslationModel(source: $0, target: $1) }
+    }
+
+    /// Load the engine once, from disk, before any engine session. Both channels share
+    /// it, so doing this here instead of per channel loads each model once.
     private func prepareRun() async throws {
         let prepareStarted = ContinuousClock.now
         try await engine.prepare()
         trace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
-        if let targetLocales {
-            for i in sourceLocales.indices {
-                try await ensureTranslationModel(source: sourceLocales[i], target: targetLocales[i])
-            }
-        }
     }
 
     /// How long Ctrl-C waits for the engines to finalize the speech they hold. Parakeet
@@ -908,22 +905,27 @@ struct Pipeline {
         try await resampler.value
     }
 
-    // MARK: - Helpers
+}
 
-    /// Verify the translation model for this pair is installed. The Translation
-    /// framework only downloads via a UI confirmation sheet, which a CLI cannot
-    /// present, so an uninstalled pair would otherwise fail silently on every
-    /// chunk. Fail fast with install instructions instead.
-    ///
+/// The Translation framework's model for one pair. The framework only downloads via a
+/// UI confirmation sheet, which a CLI cannot present, so an uninstalled pair would
+/// otherwise fail silently on every chunk. The check fails fast with install
+/// instructions instead.
+struct TranslationModel: Dependency {
+    let source: Locale
+    let target: Locale
+
+    var name: String { "translation model \(source.identifier(.bcp47)) to \(target.identifier(.bcp47))" }
+
     /// Same-language pairs (e.g. `ja-JP → ja-JP` in a bidi setup) are a no-op
     /// passthrough handled in `makeTranslator`; `LanguageAvailability.status`
     /// reports them as `.unsupported`, which would otherwise abort startup.
-    private func ensureTranslationModel(source: Locale, target: Locale) async throws {
-        if isSameLanguage(source, target) { return }
+    func check() async throws -> Bool {
+        if isSameLanguage(source, target) { return true }
         let status = await LanguageAvailability().status(from: source.language, to: target.language)
         switch status {
         case .installed:
-            return
+            return true
         case .supported:
             throw VoError.translationModelNotInstalled(source: source, target: target)
         case .unsupported:
@@ -1194,9 +1196,8 @@ enum VoError: Error, CustomStringConvertible {
     case externalEngineNotExecutable(path: String)
     case externalEngineStartFailed(path: String, reason: String)
     case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
-    case parakeetModelsUnreachable(underlying: Error)
-    case whisperKitModelsUnreachable(model: String, underlying: Error)
-    case whisperKitModelsUnavailable(model: String, reason: String)
+    case dependencyUnreachable(name: String, underlying: Error)
+    case dependencyUnavailable(name: String, reason: String)
 
     var description: String {
         switch self {
@@ -1216,22 +1217,15 @@ enum VoError: Error, CustomStringConvertible {
             guard !stderrTail.isEmpty else { return head + " It wrote nothing to stderr." }
             return ([head, "Its last stderr lines:"] + stderrTail.map { "  \($0)" }).joined(separator: "\n")
 
-        case .parakeetModelsUnreachable(let underlying):
+        case .dependencyUnreachable(let name, let underlying):
             return """
-            Could not reach Hugging Face to fetch or verify the Parakeet and Silero models: \(underlying.localizedDescription)
-            vo needs one online run to download them, or to check a cache left by an earlier vo
-            against the pinned revisions. Later runs need no network.
+            Could not download \(name): \(underlying.localizedDescription)
+            vo needs one online run to download it, or to check a cache left by an earlier vo
+            against its pinned revision. Later runs need no network.
             """
 
-        case .whisperKitModelsUnreachable(let model, let underlying):
-            return """
-            Could not reach Hugging Face to fetch the Whisper model \(model) or the Silero VAD model: \(underlying.localizedDescription)
-            vo needs one online run to download them, or to check a Silero cache left by an
-            earlier vo against the pinned revision. Later runs need no network.
-            """
-
-        case .whisperKitModelsUnavailable(let model, let reason):
-            return "Could not prepare the Whisper model \(model): \(reason)"
+        case .dependencyUnavailable(let name, let reason):
+            return "Could not download \(name): \(reason)"
 
         case .noCompatibleAudioFormat:
             return "No audio format compatible with the transcription engine is available on this device."
