@@ -33,6 +33,8 @@ struct AudioProcessReport: Sendable {
 
     struct SpeakerAppReport: Sendable, Equatable {
         let bundleID: String
+        /// The app name as given, when `--speaker-app` got a name.
+        let name: String?
         let installed: Bool
         /// The pids a run started now would tap, vo itself left out.
         let pids: [pid_t]
@@ -41,7 +43,7 @@ struct AudioProcessReport: Sendable {
     init(
         processes: [AudioProcess],
         responsibleLookup: Bool,
-        speakerApps: [String],
+        speakerApps: [SpeakerAppTarget],
         excluded: Set<pid_t>,
         ownPID: pid_t,
         isInstalled: (String) -> Bool
@@ -50,8 +52,13 @@ struct AudioProcessReport: Sendable {
         // itself has an object only because it read the list, so it is not shown.
         self.processes = processes.filter { $0.pid != ownPID }.sorted { ($0.isRunningOutput ? 0 : 1, $0.pid) < ($1.isRunningOutput ? 0 : 1, $1.pid) }
         self.responsibleLookup = responsibleLookup
-        self.speakerApps = speakerApps.map { id in
-            SpeakerAppReport(bundleID: id, installed: isInstalled(id), pids: speakerAppPIDs(processes, apps: [id], excluding: excluded))
+        self.speakerApps = speakerApps.map { app in
+            SpeakerAppReport(
+                bundleID: app.bundleID, name: app.name,
+                // A name resolved through an installed app, so only a bundle ID can miss.
+                installed: app.name != nil || isInstalled(app.bundleID),
+                pids: speakerAppPIDs(processes, apps: [app.bundleID], excluding: excluded)
+            )
         }
     }
 
@@ -72,7 +79,7 @@ struct AudioProcessReport: Sendable {
         ]
         if !speakerApps.isEmpty {
             payload["speakerApps"] = speakerApps.map { app -> [String: Any] in
-                ["bundleID": app.bundleID, "installed": app.installed, "pids": app.pids.map { Int($0) }]
+                ["bundleID": app.bundleID, "name": app.name ?? NSNull(), "installed": app.installed, "pids": app.pids.map { Int($0) }]
             }
         }
         return payload
@@ -95,7 +102,8 @@ struct EngineOptionsReport: Sendable {
 /// run. `src` picks the locales whose Apple speech asset is reported, and without it the
 /// default `--src`. `speakerApps` adds what each `--speaker-app` would take now.
 func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String], src: String?, speakerApps: [String] = []) async throws {
-    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments, src: src, speakerApps: speakerApps)
+    let targets = try resolveSpeakerApps(speakerApps, installed: listInstalledApps)
+    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments, src: src, speakerApps: targets)
     if json {
         try printDoctorJSON(report)
     } else {
@@ -108,7 +116,7 @@ func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [S
 
 // MARK: - Gather
 
-private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String], src: String?, speakerApps: [String]) async -> DoctorReport {
+private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String], src: String?, speakerApps: [SpeakerAppTarget]) async -> DoctorReport {
     let osv = ProcessInfo.processInfo.operatingSystemVersion
     let osStr = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
     let osCompatible = osv.majorVersion >= 26
@@ -331,10 +339,11 @@ private func printAudioProcesses(_ report: AudioProcessReport) {
     }
     for app in report.speakerApps {
         let pids = app.pids.isEmpty ? "no process now, a run waits for one" : "pids \(app.pids.map(String.init).joined(separator: ", "))"
+        let label = SpeakerAppTarget(bundleID: app.bundleID, name: app.name).label
         if app.installed {
-            ok("--speaker-app \(app.bundleID): \(pids)")
+            ok("--speaker-app \(label): \(pids)")
         } else {
-            warn("--speaker-app \(app.bundleID): no installed app has this bundle ID, \(pids)")
+            warn("--speaker-app \(label): no installed app has this name or bundle ID, \(pids)")
         }
     }
 }

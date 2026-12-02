@@ -178,29 +178,101 @@ struct SpeakerAppTapUpdateTests {
 
 @Suite("--speaker-app validation")
 struct SpeakerAppValidationTests {
+    private func validate(_ apps: [String], speaker: Bool = true, fileInput: Bool = false) throws -> [SpeakerAppTarget] {
+        try validateSpeakerApps(apps, speaker: speaker, fileInput: fileInput, installed: { installedApps })
+    }
+
     @Test func noAppsIsTheGlobalTap() throws {
-        #expect(try validateSpeakerApps([], speaker: false, fileInput: true) == [])
+        #expect(try validateSpeakerApps([], speaker: false, fileInput: true, installed: { Issue.record("no scan without apps"); return [] }) == [])
     }
 
     @Test func repeatsAreDroppedInOrder() throws {
-        #expect(try validateSpeakerApps(["com.google.Chrome", " us.zoom.xos ", "com.google.Chrome"], speaker: true, fileInput: false) == ["com.google.Chrome", "us.zoom.xos"])
+        #expect(try validate(["com.google.Chrome", " us.zoom.xos ", "com.google.Chrome"]).map(\.bundleID) == ["com.google.Chrome", "us.zoom.xos"])
     }
 
     @Test func repeatsDifferingOnlyInCaseAreDropped() throws {
-        #expect(try validateSpeakerApps(["com.google.Chrome", "COM.GOOGLE.CHROME"], speaker: true, fileInput: false) == ["com.google.Chrome"])
+        #expect(try validate(["com.google.Chrome", "COM.GOOGLE.CHROME"]).map(\.bundleID) == ["com.google.Chrome"])
+    }
+
+    @Test func aNameAndTheBundleIDOfOneAppAreOneApp() throws {
+        #expect(try validate(["Google Chrome", "com.google.Chrome"]) == [SpeakerAppTarget(bundleID: "com.google.Chrome", name: "Google Chrome")])
     }
 
     @Test func itNeedsTheSpeakerChannel() {
-        #expect(throws: ValidationError.self) { try validateSpeakerApps(["com.google.Chrome"], speaker: false, fileInput: false) }
+        #expect(throws: ValidationError.self) { try validate(["com.google.Chrome"], speaker: false) }
     }
 
     @Test func itDoesNotApplyToAFile() {
-        #expect(throws: ValidationError.self) { try validateSpeakerApps(["com.google.Chrome"], speaker: true, fileInput: true) }
+        #expect(throws: ValidationError.self) { try validate(["com.google.Chrome"], fileInput: true) }
     }
 
-    @Test(arguments: ["", "  ", "com google", ".com.google", "com.google."])
-    func aMalformedBundleIDIsRejected(_ id: String) {
-        #expect(throws: ValidationError.self) { try validateSpeakerApps([id], speaker: true, fileInput: false) }
+    @Test(arguments: ["", "  ", ".com.google", "com.google."])
+    func aMalformedValueIsRejected(_ id: String) {
+        #expect(throws: ValidationError.self) { try validate([id]) }
+    }
+}
+
+private let chromeApp = InstalledApp(bundleID: "com.google.Chrome", names: ["Google Chrome"], path: "/Applications/Google Chrome.app")
+private let zoomApp = InstalledApp(bundleID: "us.zoom.xos", names: ["zoom.us"], path: "/Applications/zoom.us.app")
+private let teamsApp = InstalledApp(bundleID: "com.microsoft.teams2", names: ["Microsoft Teams", "Microsoft Teams (work or school)"], path: "/Applications/Microsoft Teams.app")
+private let olderTeams = InstalledApp(bundleID: "com.microsoft.teams2", names: ["Microsoft Teams"], path: "/Users/me/Applications/Microsoft Teams.app")
+private let classicTeams = InstalledApp(bundleID: "com.microsoft.teams", names: ["Microsoft Teams classic", "Microsoft Teams"], path: "/Applications/Microsoft Teams classic.app")
+// An app whose name is another app's bundle ID, to check which one wins.
+private let impostor = InstalledApp(bundleID: "com.example.impostor", names: ["us.zoom.xos"], path: "/Applications/us.zoom.xos.app")
+private let installedApps = [chromeApp, zoomApp, teamsApp]
+
+@Suite("--speaker-app app names")
+struct SpeakerAppNameTests {
+    @Test func aBundleIDStaysAsGiven() throws {
+        #expect(try resolveSpeakerApp("com.google.Chrome", installed: installedApps) == SpeakerAppTarget(bundleID: "com.google.Chrome"))
+    }
+
+    @Test(arguments: ["Google Chrome", "google chrome", "GOOGLE CHROME"])
+    func aNameResolvesWithoutRegardToCase(_ name: String) throws {
+        #expect(try resolveSpeakerApp(name, installed: installedApps) == SpeakerAppTarget(bundleID: "com.google.Chrome", name: name))
+    }
+
+    @Test func everyNameOfAnAppResolves() throws {
+        #expect(try resolveSpeakerApp("zoom.us", installed: installedApps).bundleID == "us.zoom.xos")
+        #expect(try resolveSpeakerApp("Microsoft Teams (work or school)", installed: installedApps).bundleID == "com.microsoft.teams2")
+    }
+
+    @Test func anInstalledBundleIDWinsOverAnAppName() throws {
+        #expect(try resolveSpeakerApp("us.zoom.xos", installed: [impostor, zoomApp]) == SpeakerAppTarget(bundleID: "us.zoom.xos"))
+    }
+
+    @Test func twoCopiesOfOneAppAreOneMatch() throws {
+        #expect(try resolveSpeakerApp("Microsoft Teams", installed: [teamsApp, olderTeams]).bundleID == "com.microsoft.teams2")
+    }
+
+    @Test func aNameOfTwoAppsFailsAndListsThem() throws {
+        let error = try #require(throws: ValidationError.self) { try resolveSpeakerApp("microsoft teams", installed: [teamsApp, classicTeams]) }
+        #expect(error.message.contains("com.microsoft.teams (/Applications/Microsoft Teams classic.app), com.microsoft.teams2 (/Applications/Microsoft Teams.app)"))
+    }
+
+    @Test func aValueThatMatchesNothingStaysAsGiven() throws {
+        #expect(try resolveSpeakerApp("Microsoft Teams", installed: [chromeApp]) == SpeakerAppTarget(bundleID: "Microsoft Teams"))
+        #expect(try resolveSpeakerApp("dev.herdr.core", installed: [chromeApp]) == SpeakerAppTarget(bundleID: "dev.herdr.core"))
+    }
+
+    @Test func aPartialNameDoesNotMatch() throws {
+        #expect(try resolveSpeakerApp("Chrome", installed: installedApps) == SpeakerAppTarget(bundleID: "Chrome"))
+    }
+
+    @Test func theLabelNamesTheAppAndItsBundleID() {
+        #expect(SpeakerAppTarget(bundleID: "us.zoom.xos", name: "zoom.us").label == "zoom.us (us.zoom.xos)")
+        #expect(SpeakerAppTarget(bundleID: "us.zoom.xos").label == "us.zoom.xos")
+    }
+
+    @Test func theNoticesUseTheLabel() throws {
+        let log = Lines()
+        let processes = ProcessList([])
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], labels: ["Google Chrome (com.google.Chrome)"], excluded: [], listProcesses: { processes.current }, progress: log.append)
+        #expect(apps.pidsToTap() == [])
+        processes.current = [chromeAudioService]
+        let addition = try #require(apps.addition(tapped: []))
+        #expect(addition.apps == ["Google Chrome (com.google.Chrome)"])
+        #expect(log.all == ["vo: no audio process of Google Chrome (com.google.Chrome) is running yet. The speaker channel waits for one."])
     }
 }
 

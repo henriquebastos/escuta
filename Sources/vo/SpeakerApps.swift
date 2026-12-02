@@ -97,9 +97,70 @@ func tappableProcesses(_ pids: [pid_t], object: (pid_t) -> AudioObjectID?) -> [(
     pids.compactMap { pid in object(pid).map { (pid: pid, object: $0) } }
 }
 
-/// Checks the `--speaker-app` values against the other capture flags, and drops
-/// repeats while keeping the given order.
-func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throws -> [String] {
+/// An installed app, as `--speaker-app` sees it when it resolves an app name.
+struct InstalledApp: Equatable, Sendable {
+    let bundleID: String
+    /// The names a user can give, such as the display name and the `.app` file name
+    /// without its extension.
+    let names: [String]
+    let path: String
+}
+
+/// One `--speaker-app` value after resolution.
+struct SpeakerAppTarget: Equatable, Sendable {
+    let bundleID: String
+    /// The app name as given, when the value was a name and not a bundle ID.
+    var name: String? = nil
+
+    /// How the banner, the notices and `--doctor` name the app, `zoom.us (us.zoom.xos)`.
+    var label: String { name.map { "\($0) (\(bundleID))" } ?? bundleID }
+}
+
+/// Resolves one `--speaker-app` value. The bundle ID of an installed app wins over an app
+/// name, so a value that is both keeps its meaning from before names were accepted. A
+/// name matches an app's display name or its `.app` file name, with case ignored. A
+/// value that matches nothing stays as given, so the run still follows the processes
+/// with that bundle ID, as for a helper that has no app of its own.
+func resolveSpeakerApp(_ value: String, installed: [InstalledApp]) throws -> SpeakerAppTarget {
+    let key = value.lowercased()
+    if installed.contains(where: { $0.bundleID.lowercased() == key }) {
+        return SpeakerAppTarget(bundleID: value)
+    }
+    let matches = installed.filter { $0.names.contains { $0.lowercased() == key } }
+    // Two copies of one app, such as an older version in ~/Applications, are one app.
+    var byID: [String: InstalledApp] = [:]
+    for app in matches where byID[app.bundleID.lowercased()] == nil { byID[app.bundleID.lowercased()] = app }
+    switch byID.count {
+    case 0:
+        return SpeakerAppTarget(bundleID: value)
+    case 1:
+        return SpeakerAppTarget(bundleID: byID.values.first!.bundleID, name: value)
+    default:
+        let listed = byID.values.sorted { $0.bundleID < $1.bundleID }.map { "\($0.bundleID) (\($0.path))" }
+        throw ValidationError("--speaker-app \"\(value)\" matches more than one app: \(listed.joined(separator: ", ")). Give the bundle ID of the one you want.")
+    }
+}
+
+/// Resolves the `--speaker-app` values and drops repeats of one bundle ID, keeping the
+/// given order. `installed` is read only when a value is given.
+func resolveSpeakerApps(_ values: [String], installed: () -> [InstalledApp]) throws -> [SpeakerAppTarget] {
+    guard !values.isEmpty else { return [] }
+    let apps = installed()
+    var seen = Set<String>()
+    var result: [SpeakerAppTarget] = []
+    for value in values {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("."), !trimmed.hasSuffix(".") else {
+            throw ValidationError("--speaker-app takes an app name such as \"Google Chrome\" or a bundle ID such as com.google.Chrome (got \"\(value)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
+        }
+        let target = try resolveSpeakerApp(trimmed, installed: apps)
+        if seen.insert(target.bundleID.lowercased()).inserted { result.append(target) }
+    }
+    return result
+}
+
+/// Checks the `--speaker-app` values against the other capture flags, then resolves them.
+func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool, installed: () -> [InstalledApp] = listInstalledApps) throws -> [SpeakerAppTarget] {
     guard !apps.isEmpty else { return [] }
     if fileInput {
         throw ValidationError("--speaker-app only applies to speaker capture; drop it when using --input.")
@@ -107,16 +168,7 @@ func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throw
     if !speaker {
         throw ValidationError("--speaker-app selects what the speaker channel captures; drop it or --no-speaker.")
     }
-    var seen = Set<String>()
-    var result: [String] = []
-    for app in apps {
-        let id = app.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty, !id.contains(where: \.isWhitespace), !id.hasPrefix("."), !id.hasSuffix(".") else {
-            throw ValidationError("--speaker-app takes a bundle ID such as com.google.Chrome (got \"\(app)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
-        }
-        if seen.insert(id.lowercased()).inserted { result.append(id) }
-    }
-    return result
+    return try resolveSpeakerApps(apps, installed: installed)
 }
 
 // MARK: - The speaker apps of a run
@@ -125,6 +177,7 @@ func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throw
 /// its notices are printed once per run rather than once per tap.
 final class SpeakerApps: @unchecked Sendable {
     let apps: [String]
+    private let labels: [String: String]
     private let excluded: Set<pid_t>
     private let listProcesses: @Sendable () -> [AudioProcess]
     private let progress: @Sendable (String) -> Void
@@ -132,19 +185,25 @@ final class SpeakerApps: @unchecked Sendable {
     private var announcedWaiting = false
     private var changeSeenAt: Double?
 
+    convenience init(targets: [SpeakerAppTarget]) {
+        self.init(apps: targets.map(\.bundleID), labels: targets.map(\.label))
+    }
+
     init(
         apps: [String],
+        labels: [String]? = nil,
         excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
         listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
         progress: @escaping @Sendable (String) -> Void = emitProgress
     ) {
         self.apps = apps
+        self.labels = Dictionary(zip(apps, labels ?? apps), uniquingKeysWith: { first, _ in first })
         self.excluded = excluded
         self.listProcesses = listProcesses
         self.progress = progress
     }
 
-    var label: String { apps.joined(separator: ", ") }
+    var label: String { apps.map { labels[$0] ?? $0 }.joined(separator: ", ") }
 
     /// The pids a new tap should mix now. With none, the tap starts empty and the
     /// channel waits, and the first time it says so on stderr.
@@ -167,7 +226,7 @@ final class SpeakerApps: @unchecked Sendable {
         let added = speakerAppPIDsToAdd(tapped: tapped, matched: speakerAppPIDs(processes, apps: apps, excluding: excluded))
         guard !added.isEmpty else { return nil }
         let owners = Set(processes.filter { added.contains($0.pid) }.compactMap { speakerApp(of: $0, in: apps) })
-        return SpeakerAppsAddition(pids: added, apps: owners.sorted())
+        return SpeakerAppsAddition(pids: added, apps: owners.sorted().map { labels[$0] ?? $0 })
     }
 
     /// Says on stderr which app started the new pids, and what the speaker channel does.
@@ -276,6 +335,45 @@ private func bundleIDOfExecutable(pid: pid_t) -> String? {
     let macOS = executable.deletingLastPathComponent()
     guard macOS.lastPathComponent == "MacOS" else { return nil }
     return Bundle(url: macOS.deletingLastPathComponent().deletingLastPathComponent())?.bundleIdentifier
+}
+
+/// The apps in the standard application folders and one level of subfolders, such as
+/// Utilities. vo does not link AppKit, so it reads the bundles instead of asking
+/// NSWorkspace. An app elsewhere is still found by its bundle ID.
+func listInstalledApps() -> [InstalledApp] {
+    let folders = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+    var apps: [InstalledApp] = []
+    for folder in folders {
+        guard let walker = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
+            // Not .skipsHiddenFiles, since /Applications/Safari.app is a link with the
+            // hidden flag into the Safari cryptex.
+            options: [.skipsPackageDescendants]
+        ) else { continue }
+        for case let url as URL in walker {
+            if walker.level >= 2 { walker.skipDescendants() }
+            if url.lastPathComponent.hasPrefix(".") {
+                walker.skipDescendants()
+                continue
+            }
+            guard url.pathExtension == "app", let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { continue }
+            apps.append(InstalledApp(bundleID: id, names: installedAppNames(bundle: bundle, url: url), path: url.path))
+        }
+    }
+    return apps
+}
+
+private func installedAppNames(bundle: Bundle, url: URL) -> [String] {
+    let keys = ["CFBundleDisplayName", "CFBundleName"]
+    let plist = keys.compactMap { bundle.infoDictionary?[$0] as? String }
+    let localized = keys.compactMap { bundle.localizedInfoDictionary?[$0] as? String }
+    // The Finder name hides `.app` and follows the user's language for a localized app.
+    let finder = (FileManager.default.displayName(atPath: url.path) as NSString).deletingPathExtension
+    var names: [String] = []
+    for name in plist + localized + [url.deletingPathExtension().lastPathComponent, finder] where !name.isEmpty && !names.contains(name) {
+        names.append(name)
+    }
+    return names
 }
 
 /// Whether LaunchServices knows an app with this bundle ID. A miss is only a warning,
