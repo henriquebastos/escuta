@@ -181,21 +181,30 @@ final class SpeakerCapture: @unchecked Sendable {
     let stream: AsyncStream<TimedBuffer>
     /// Invoked once if the default output device changes out from under the aggregate.
     var onDeviceLost: (@Sendable () -> Void)?
+    /// Invoked once when a `--speaker-app` app starts an audio process this tap lacks.
+    var onSpeakerAppsChanged: (@Sendable () -> Void)?
     private let builder: AsyncStream<TimedBuffer>.Continuation
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
     private var deviceListener: DefaultDeviceChangeListener?
+    private var processListener: SpeakerAppProcessListener?
     // When set, the aggregate anchors to this output device instead of the system
-    // default. Pinning also suppresses the default-change listener below.
+    // default. Pinning also suppresses the default-change listener below. With speaker
+    // apps the device is only the clock, since a process tap takes the app's output on
+    // any device.
     private let outputDeviceUID: String?
+    // When set, the tap mixes only these apps' audio processes instead of the whole
+    // system output.
+    private let speakerApps: SpeakerApps?
     // Runs the IOProc off Core Audio's real-time IO thread: the block deep-copies
     // and yields into an AsyncStream, neither of which is safe on the RT thread.
     private let ioQueue = DispatchQueue(label: "vo.spk.audio")
 
-    init(outputDeviceUID: String? = nil) {
+    init(outputDeviceUID: String? = nil, speakerApps: SpeakerApps? = nil) {
         self.outputDeviceUID = outputDeviceUID
+        self.speakerApps = speakerApps
         let (s, b) = AsyncStream<TimedBuffer>.makeStream()
         self.stream = s
         self.builder = b
@@ -214,10 +223,22 @@ final class SpeakerCapture: @unchecked Sendable {
     }
 
     private func startUnchecked() async throws {
-        // Global system-output tap. vo never plays audio, so there is nothing of
-        // our own to exclude from the mix. A live simulation excludes the player that
-        // stands in for the user's voice, so its audio reaches only the mic.
-        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
+        let startedAt = hostTimeNowSeconds()
+        let tappedPIDs = speakerApps?.pidsToTap() ?? []
+        let tapDescription: CATapDescription
+        if speakerApps != nil {
+            // A pid that exited since the list was read has no object and is dropped.
+            tapDescription = CATapDescription(stereoMixdownOfProcesses: tappedPIDs.compactMap { audioProcessObject(pid: $0) })
+            // Restore adds any new process with a tapped bundle ID, from any app, so a
+            // tap of Safari's WebKit GPU process would also take Mail's. vo follows the
+            // processes itself instead.
+            tapDescription.isProcessRestoreEnabled = false
+        } else {
+            // Global system-output tap. vo never plays audio, so there is nothing of
+            // our own to exclude from the mix. A live simulation excludes the player that
+            // stands in for the user's voice, so its audio reaches only the mic.
+            tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
+        }
         tapDescription.uuid = UUID()
         tapDescription.muteBehavior = .unmuted
         tapDescription.isPrivate = true
@@ -233,7 +254,7 @@ final class SpeakerCapture: @unchecked Sendable {
         let outputUID = try outputDeviceUID ?? defaultOutputDeviceUID()
         let aggregateUID = UUID().uuidString
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "vo-system-tap",
+            kAudioAggregateDeviceNameKey: speakerApps == nil ? "vo-system-tap" : "vo-app-tap",
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -261,6 +282,7 @@ final class SpeakerCapture: @unchecked Sendable {
         }
 
         let builder = self.builder
+        let firstBuffer = speakerApps.map { FirstBufferTrace(speakerApps: $0, startedAt: startedAt) }
         var procID: AudioDeviceIOProcID?
         status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregate, ioQueue) { _, inInputData, inInputTime, _, _ in
             // The no-copy buffer aliases Core Audio's IO memory; downstream consumers
@@ -272,6 +294,7 @@ final class SpeakerCapture: @unchecked Sendable {
             // back to the current host time otherwise so the value is always present.
             let ts = inInputTime.pointee
             let hostTime = ts.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: ts.mHostTime) : hostTimeNowSeconds()
+            firstBuffer?.seen()
             builder.yield(TimedBuffer(buffer: owned, hostTime: hostTime))
         }
         guard status == noErr, let procID else {
@@ -294,11 +317,27 @@ final class SpeakerCapture: @unchecked Sendable {
             listener.start()
             self.deviceListener = listener
         }
+
+        // vo cannot change the process list of a live tap (setting
+        // kAudioTapPropertyDescription returns kAudioDevicePermissionsError), so a new
+        // process of a speaker app rebuilds the capture through the same rebind as a
+        // device change.
+        if let speakerApps {
+            emitTrace(String(format: "vo trace: speaker-app pids=%@ start=%.3f", tappedPIDs.map(String.init).joined(separator: ","), hostTimeNowSeconds() - startedAt))
+            let listener = SpeakerAppProcessListener(
+                check: { speakerApps.pidsToAdd(tapped: tappedPIDs) },
+                onChange: { [weak self] _ in self?.onSpeakerAppsChanged?() }
+            )
+            listener.start()
+            self.processListener = listener
+        }
     }
 
     func stop() async {
         deviceListener?.cancel()
         deviceListener = nil
+        processListener?.cancel()
+        processListener = nil
         if let procID = ioProcID, aggregateID != AudioObjectID(kAudioObjectUnknown) {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -341,6 +380,26 @@ final class SpeakerCapture: @unchecked Sendable {
             op: "TapFormat"
         )
         return asbd
+    }
+}
+
+/// Traces the first buffer of a speaker-app tap, from the start of the tap and from the
+/// process change that caused it. Only the IO queue calls it.
+private final class FirstBufferTrace: @unchecked Sendable {
+    private let speakerApps: SpeakerApps
+    private let startedAt: Double
+    private var done = !traceEnabled
+
+    init(speakerApps: SpeakerApps, startedAt: Double) {
+        self.speakerApps = speakerApps
+        self.startedAt = startedAt
+    }
+
+    func seen() {
+        guard !done else { return }
+        done = true
+        let sinceChange = speakerApps.takeSecondsSinceChange().map { String(format: " since-change=%.3f", $0) } ?? ""
+        emitTrace(String(format: "vo trace: speaker-app first-buffer=%.3f%@", hostTimeNowSeconds() - startedAt, sinceChange))
     }
 }
 

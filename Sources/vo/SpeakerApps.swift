@@ -1,0 +1,277 @@
+import ArgumentParser
+import CoreAudio
+import CoreServices
+import Darwin
+import Foundation
+
+// `--speaker-app` narrows the speaker channel from the whole system output to the audio
+// processes of some apps. docs/app-tap.md records why the matching works as it does.
+
+/// One Core Audio process object, as the speaker-app matching and `--doctor` see it.
+struct AudioProcess: Equatable, Sendable {
+    let pid: pid_t
+    /// Empty for a process without a bundle, such as `afplay` or `say`.
+    let bundleID: String
+    /// The process macOS charges the work to. An app's helpers and XPC services are
+    /// charged to the app, so WebKit's GPU process, which carries WebKit's bundle ID,
+    /// still names Safari here. Nil when the private lookup is missing.
+    let responsiblePID: pid_t?
+    /// Empty when there is no responsible process, or it has no bundle.
+    let responsibleBundleID: String
+    let isRunningOutput: Bool
+    let isRunningInput: Bool
+}
+
+/// The `--speaker-app` ID that `process` plays for, if any. A process belongs to an app
+/// when its own bundle ID or its responsible process's bundle ID is the ID or a
+/// dot-separated child of it. Chrome's audio helper is found by its own ID
+/// (`com.google.Chrome.helper`), Safari's GPU process only by its responsible app, and
+/// `com.google.Chrome` never takes `com.google.ChromeX`.
+func speakerApp(of process: AudioProcess, in apps: [String]) -> String? {
+    func owner(_ bundleID: String) -> String? {
+        guard !bundleID.isEmpty else { return nil }
+        return apps.first { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
+    }
+    return owner(process.bundleID) ?? owner(process.responsibleBundleID)
+}
+
+/// The pids a speaker-app tap mixes, sorted. `excluded` holds vo itself and
+/// `VO_TAP_EXCLUDE_PIDS`, which never reach the speaker channel.
+func speakerAppPIDs(_ processes: [AudioProcess], apps: [String], excluding excluded: Set<pid_t>) -> [pid_t] {
+    processes
+        .filter { !excluded.contains($0.pid) && speakerApp(of: $0, in: apps) != nil }
+        .map(\.pid)
+        .sorted()
+}
+
+/// The matched pids that the current tap does not mix yet. A tap must be rebuilt for
+/// them, because vo cannot change the process list of a live tap. A pid that left needs
+/// no rebuild, since a tapped process that exits only goes silent, and a rebuild would
+/// cut the audio of the others for a few hundred milliseconds.
+func speakerAppPIDsToAdd(tapped: [pid_t], matched: [pid_t]) -> [pid_t] {
+    let tappedSet = Set(tapped)
+    return matched.filter { !tappedSet.contains($0) }
+}
+
+/// Checks the `--speaker-app` values against the other capture flags, and drops
+/// repeats while keeping the given order.
+func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throws -> [String] {
+    guard !apps.isEmpty else { return [] }
+    if fileInput {
+        throw ValidationError("--speaker-app only applies to speaker capture; drop it when using --input.")
+    }
+    if !speaker {
+        throw ValidationError("--speaker-app selects what the speaker channel captures; drop it or --no-speaker.")
+    }
+    var seen = Set<String>()
+    var result: [String] = []
+    for app in apps {
+        let id = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !id.contains(where: \.isWhitespace), !id.hasPrefix("."), !id.hasSuffix(".") else {
+            throw ValidationError("--speaker-app takes a bundle ID such as com.google.Chrome (got \"\(app)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
+        }
+        if seen.insert(id).inserted { result.append(id) }
+    }
+    return result
+}
+
+// MARK: - The speaker apps of a run
+
+/// The speaker apps of one run, shared by every capture the speaker channel builds, so
+/// its notices are printed once per run rather than once per tap.
+final class SpeakerApps: @unchecked Sendable {
+    let apps: [String]
+    private let excluded: Set<pid_t>
+    private let listProcesses: @Sendable () -> [AudioProcess]
+    private let progress: @Sendable (String) -> Void
+    private let lock = NSLock()
+    private var announcedWaiting = false
+    private var changeSeenAt: Double?
+
+    init(
+        apps: [String],
+        excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
+        progress: @escaping @Sendable (String) -> Void = emitProgress
+    ) {
+        self.apps = apps
+        self.excluded = excluded
+        self.listProcesses = listProcesses
+        self.progress = progress
+    }
+
+    var label: String { apps.joined(separator: ", ") }
+
+    /// The pids a new tap should mix now. With none, the tap starts empty and the
+    /// channel waits, and the first time it says so on stderr.
+    func pidsToTap() -> [pid_t] {
+        let pids = speakerAppPIDs(listProcesses(), apps: apps, excluding: excluded)
+        if pids.isEmpty {
+            let first = lock.withLock {
+                defer { announcedWaiting = true }
+                return !announcedWaiting
+            }
+            if first { progress("vo: no audio process of \(label) is running yet. The speaker channel waits for one.") }
+        }
+        return pids
+    }
+
+    /// Called when the process list changes. Returns the matched pids that `tapped` lacks,
+    /// after saying which app started them, or an empty list when the tap can stay.
+    func pidsToAdd(tapped: [pid_t]) -> [pid_t] {
+        let processes = listProcesses()
+        let added = speakerAppPIDsToAdd(tapped: tapped, matched: speakerAppPIDs(processes, apps: apps, excluding: excluded))
+        guard !added.isEmpty else { return [] }
+        let owners = Set(processes.filter { added.contains($0.pid) }.compactMap { speakerApp(of: $0, in: apps) })
+        lock.withLock { changeSeenAt = hostTimeNowSeconds() }
+        progress("vo: \(owners.sorted().joined(separator: ", ")) started audio process \(added.map(String.init).joined(separator: ", ")). Rebuilding the speaker tap.")
+        return added
+    }
+
+    /// Seconds from the last process change to now, for the `VO_TRACE` line of the
+    /// first buffer after a rebuild. Nil when no change caused the current tap.
+    func takeSecondsSinceChange() -> Double? {
+        lock.withLock {
+            defer { changeSeenAt = nil }
+            return changeSeenAt.map { hostTimeNowSeconds() - $0 }
+        }
+    }
+}
+
+// MARK: - Core Audio and process lookups
+
+/// Every process object Core Audio knows now. Reading them needs no TCC grant.
+func listAudioProcesses() -> [AudioProcess] {
+    var address = globalPropertyAddress(kAudioHardwarePropertyProcessObjectList)
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return [] }
+    var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &objects) == noErr else { return [] }
+
+    struct Raw { let pid: pid_t; let bundleID: String; let output: Bool; let input: Bool }
+    let raws: [Raw] = objects.compactMap { object in
+        var pid: pid_t = -1
+        try? audioObjectProperty(object, globalPropertyAddress(kAudioProcessPropertyPID), into: &pid, op: "ProcessPID")
+        guard pid > 0 else { return nil }
+        let bundleID = (try? audioObjectString(object, globalPropertyAddress(kAudioProcessPropertyBundleID), op: "ProcessBundleID")) ?? ""
+        return Raw(pid: pid, bundleID: bundleID, output: processFlag(object, kAudioProcessPropertyIsRunningOutput), input: processFlag(object, kAudioProcessPropertyIsRunningInput))
+    }
+    let bundleByPID = Dictionary(raws.map { ($0.pid, $0.bundleID) }, uniquingKeysWith: { first, _ in first })
+    return raws.map { raw in
+        let responsible = responsibleProcessID(of: raw.pid)
+        // The responsible app often has no audio object of its own (Safari plays only
+        // through its GPU process), so its bundle ID then comes from its executable.
+        let responsibleBundle = responsible.map { pid in
+            bundleByPID[pid].flatMap { $0.isEmpty ? nil : $0 } ?? bundleIDOfExecutable(pid: pid) ?? ""
+        } ?? ""
+        return AudioProcess(
+            pid: raw.pid, bundleID: raw.bundleID,
+            responsiblePID: responsible, responsibleBundleID: responsibleBundle,
+            isRunningOutput: raw.output, isRunningInput: raw.input
+        )
+    }
+}
+
+private func processFlag(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
+    var value: UInt32 = 0
+    try? audioObjectProperty(object, globalPropertyAddress(selector), into: &value, op: "ProcessFlag")
+    return value != 0
+}
+
+/// Process object of `pid`, or nil when Core Audio does not know it (it has not opened
+/// audio, or it exited since the list was read).
+func audioProcessObject(pid: pid_t) -> AudioObjectID? {
+    var address = globalPropertyAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
+    var qualifier = pid
+    var object = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    let status = AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &address,
+        UInt32(MemoryLayout<pid_t>.size), &qualifier, &size, &object
+    )
+    return status == noErr && object != kAudioObjectUnknown ? object : nil
+}
+
+private typealias ResponsiblePIDFunction = @convention(c) (pid_t) -> pid_t
+
+// A private libsystem call, resolved at runtime like the disclaim call in
+// Responsibility.swift, so a macOS without it loses only the match by responsible app.
+private let responsiblePIDFunction: ResponsiblePIDFunction? = {
+    // RTLD_DEFAULT, which Swift does not import.
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+    return unsafeBitCast(symbol, to: ResponsiblePIDFunction.self)
+}()
+
+/// Whether vo can find the app behind a helper process. Without it a process matches
+/// only by its own bundle ID, which misses Safari's WebKit processes.
+var responsibleProcessLookupAvailable: Bool { responsiblePIDFunction != nil }
+
+private func responsibleProcessID(of pid: pid_t) -> pid_t? {
+    guard let pid = responsiblePIDFunction?(pid), pid > 0 else { return nil }
+    return pid
+}
+
+/// Bundle ID of the bundle whose `Contents/MacOS` holds the executable of `pid`. Chrome
+/// runs from a code-sign clone folder named `Google Chrome.app.bundle`, which `Bundle`
+/// reads the same way.
+private func bundleIDOfExecutable(pid: pid_t) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
+    guard length > 0 else { return nil }
+    let executable = URL(fileURLWithPath: String(decoding: buffer[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+    let macOS = executable.deletingLastPathComponent()
+    guard macOS.lastPathComponent == "MacOS" else { return nil }
+    return Bundle(url: macOS.deletingLastPathComponent().deletingLastPathComponent())?.bundleIdentifier
+}
+
+/// Whether LaunchServices knows an app with this bundle ID. A miss is only a warning,
+/// since a helper or a command-line tool can still match through its responsible app.
+func isInstalledApp(bundleID: String) -> Bool {
+    guard let urls = LSCopyApplicationURLsForBundleIdentifier(bundleID as CFString, nil)?.takeRetainedValue() else { return false }
+    return CFArrayGetCount(urls) > 0
+}
+
+/// Fires `onChange` once with the pids to add when the process list gains a process the
+/// current tap should mix. Core Audio changes the list whenever any process opens or
+/// closes audio, so most changes are compared and dropped here.
+final class SpeakerAppProcessListener: @unchecked Sendable {
+    private let check: @Sendable () -> [pid_t]
+    private let onChange: @Sendable ([pid_t]) -> Void
+    private let queue = DispatchQueue(label: "vo.spk.processes")
+    private var block: AudioObjectPropertyListenerBlock?
+    private var fired = false
+
+    init(check: @escaping @Sendable () -> [pid_t], onChange: @escaping @Sendable ([pid_t]) -> Void) {
+        self.check = check
+        self.onChange = onChange
+    }
+
+    func start() {
+        var address = globalPropertyAddress(kAudioHardwarePropertyProcessObjectList)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.evaluate() }
+        self.block = block
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        // A process that appeared between the tap's process list and this listener
+        // would otherwise wait for the next change.
+        queue.async { [weak self] in self?.evaluate() }
+    }
+
+    /// Runs on `queue` only, so `fired` needs no lock.
+    private func evaluate() {
+        guard !fired else { return }
+        let added = check()
+        guard !added.isEmpty else { return }
+        fired = true
+        onChange(added)
+    }
+
+    func cancel() {
+        guard let block else { return }
+        var address = globalPropertyAddress(kAudioHardwarePropertyProcessObjectList)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        // Wait out a callback already running, so none fires after the capture stopped.
+        queue.sync { self.fired = true }
+        self.block = nil
+    }
+}

@@ -29,6 +29,9 @@ struct Vo: AsyncParsableCommand {
     @Flag(name: .long, help: "Disable system audio (speaker) capture via Core Audio process tap")
     var noSpeaker: Bool = false
 
+    @Option(name: .long, help: ArgumentHelp("Capture only this app's audio on the speaker channel instead of the whole system output. Repeatable, and the apps share the one speaker channel. A process counts when its bundle ID is the app's or under it (com.google.Chrome.helper), or when the app is responsible for it (Safari's WebKit processes). If the app plays nothing yet, the channel waits for it. `vo --doctor` lists the processes that play audio and their bundle IDs.", valueName: "bundle-id"))
+    var speakerApp: [String] = []
+
     @Flag(name: .long, help: "Apply system voice processing (echo cancellation + noise reduction) on mic input. Note: this lowers system speaker volume while active.")
     var voiceProcessing: Bool = false
 
@@ -87,6 +90,7 @@ struct Vo: AsyncParsableCommand {
             json: json,
             mic: !noMic,
             speaker: !noSpeaker,
+            speakerApps: speakerApp,
             voiceProcessing: voiceProcessing,
             selectDevice: selectDevice,
             input: input,

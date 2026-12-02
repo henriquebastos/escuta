@@ -396,4 +396,56 @@ struct ReadyOverlapTests {
         let openGap = (try #require(speaker.openedAt) - (try #require(mic.openedAt))) * sampleRate
         #expect(abs(Double(speakerPadding - micPadding) - openGap) <= 1)
     }
+
+    /// A speaker app that starts a new audio process rebuilds the speaker capture in the
+    /// same engine session, as a device change does. The engine gets every sample of
+    /// both captures in order, with silence between them for the reopen gap, and the
+    /// rebuild prints no device-change notice.
+    @Test func aSpeakerAppChangeRebuildsTheCaptureInTheSameSession() async throws {
+        let log = EventLog()
+        let first = FakeCapture(channel: .speaker)
+        let second = FakeCapture(channel: .speaker)
+        let engine = PreparingEngine(log: log, prepareBody: {})
+        var configured = makeLivePipeline(engine: engine, captures: [first], log: log)
+        let opens = ResultBox<Int>()
+        configured.openCapture = { _, onChange in
+            let n: Int
+            if case .success(let count)? = opens.value { n = count } else { n = 0 }
+            opens.set(.success(n + 1))
+            guard n == 0 else { return try await second.open(log: log) }
+            let capture = try await first.open(log: log)
+            Task {
+                _ = await waitUntil { first.deliveredBuffers >= 10 }
+                onChange(.speakerApps)
+            }
+            return capture
+        }
+        let pipeline = configured
+
+        let run = Task { try await pipeline.run() }
+        #expect(await waitUntil { second.deliveredBuffers >= 10 })
+        #expect(await pipeline.drain(timeout: .seconds(3)))
+        guard case .success? = await result(of: run) else {
+            Issue.record("run did not end after the drain")
+            return
+        }
+
+        guard case .success(2)? = opens.value else {
+            Issue.record("expected two opens, got \(String(describing: opens.value))")
+            return
+        }
+        #expect(first.isStopped)
+        #expect(log.all.filter { $0 == "speaker transcribe" }.count == 1)
+        #expect(!log.all.contains { $0.contains("Following the new default") })
+        let (_, audio) = splitPadding(engine.received.of(.speaker))
+        let firstSamples = first.expectedSamples
+        #expect(Array(audio.prefix(firstSamples.count)) == firstSamples)
+        let rest = audio.dropFirst(firstSamples.count)
+        let bridge = rest.prefix { $0 == 0 }.count
+        #expect(Array(rest.dropFirst(bridge)) == second.expectedSamples)
+        // The fake's host times run ahead of the wall clock, so the second capture can
+        // start before the first one's last sample, and then no silence is bridged.
+        let gap = (try #require(second.openedAt) - (try #require(first.openedAt)) - Double(firstSamples.count) / sampleRate) * sampleRate
+        #expect(abs(Double(bridge) - max(0, gap)) <= 1)
+    }
 }

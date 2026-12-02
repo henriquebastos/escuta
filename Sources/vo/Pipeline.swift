@@ -161,13 +161,21 @@ actor ChannelDrain {
     }
 }
 
+/// Why a live channel rebuilds its capture.
+enum CaptureChange: Sendable, Equatable {
+    /// The system default device changed.
+    case device
+    /// A `--speaker-app` app started an audio process that the speaker tap does not mix.
+    case speakerApps
+}
+
 /// Coordinates a channel's device-follow rebind between the device-change callback
 /// (which fires on the main queue, where DefaultDeviceChangeListener installs it) and
 /// the feeder task that pulls audio buffers.
 /// The lock is the only shared state; the capture objects stay owned by their channel.
 final class RebindBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var rebindRequested = false
+    private var requestedChange: CaptureChange?
     private var stopped = false
     private var current: (() async -> Void)?
 
@@ -178,11 +186,11 @@ final class RebindBox: @unchecked Sendable {
     ///   - a rebind was already requested before this capture registered. A device-change
     ///     can fire in the window between `cap.start()` and `setCurrent`, when there is no
     ///     stopper to take yet; `requestRebindAndTakeStopper` then returns nil and only
-    ///     sets `rebindRequested`. Rejecting here makes the caller stop the capture so the
+    ///     records the change. Rejecting here makes the caller stop the capture so the
     ///     feeder sees the ended stream and rebuilds, instead of the request being lost.
     func setCurrent(_ stop: @escaping () async -> Void) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard !stopped, !rebindRequested else { return false }
+        guard !stopped, requestedChange == nil else { return false }
         current = stop
         return true
     }
@@ -192,23 +200,24 @@ final class RebindBox: @unchecked Sendable {
     /// channel is already shutting down (stopCurrent took the stopper), so the
     /// device-change path (main queue) and the shutdown path (stop registry) never stop
     /// the same capture concurrently. The capture classes have no internal locking, so a
-    /// concurrent double stop would be a data race.
-    func requestRebindAndTakeStopper() -> (() async -> Void)? {
+    /// concurrent double stop would be a data race. A device change pending with a
+    /// speaker-app change keeps its own notice, since the rebuild covers both.
+    func requestRebindAndTakeStopper(for change: CaptureChange = .device) -> (() async -> Void)? {
         lock.lock(); defer { lock.unlock() }
         guard !stopped else { return nil }
-        rebindRequested = true
+        if requestedChange != .device { requestedChange = change }
         let stop = current
         current = nil
         return stop
     }
 
-    /// Feeder check after a capture's stream ends: true if it ended because the device
-    /// changed (rebuild on the new default), false if the channel is shutting down.
-    func shouldRebind() -> Bool {
+    /// Feeder check after a capture's stream ends: the change it ended for (rebuild the
+    /// capture), or nil if the channel is shutting down.
+    func takeRebindRequest() -> CaptureChange? {
         lock.lock(); defer { lock.unlock() }
-        guard rebindRequested, !stopped else { return false }
-        rebindRequested = false
-        return true
+        guard let change = requestedChange, !stopped else { return nil }
+        requestedChange = nil
+        return change
     }
 
     /// Stop the active capture and mark the channel stopped so no rebind races shutdown.
@@ -253,6 +262,9 @@ struct Pipeline {
     let voiceProcessing: Bool  // apply AEC + NR + AGC on mic input
     let micDeviceID: AudioDeviceID?  // nil = follow system default input
     let speakerDeviceUID: String?    // nil = follow system default output
+    /// The apps whose audio the speaker channel takes (`--speaker-app`). Nil taps the
+    /// whole system output.
+    var speakerApps: SpeakerApps? = nil
     /// When set, transcribe this file instead of mic / speaker. Mic and speaker flags
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
@@ -265,9 +277,9 @@ struct Pipeline {
     /// Called each time a channel builds its translation lanes. Tests use it to check
     /// that lanes wait for the engine's `.ready`, which no output reveals.
     var onTranslationLanesStarted: (@Sendable () -> Void)? = nil
-    /// Opens a live channel's capture and starts it, calling `onDeviceLost` if its
-    /// device goes away. Nil opens the real device. Tests pass a fake.
-    var openCapture: (@Sendable (_ channel: AudioChannel, _ onDeviceLost: @escaping @Sendable () -> Void) async throws -> LiveCapture)? = nil
+    /// Opens a live channel's capture and starts it, calling `onChange` when it has to be
+    /// rebuilt. Nil opens the real device. Tests pass a fake.
+    var openCapture: (@Sendable (_ channel: AudioChannel, _ onChange: @escaping @Sendable (CaptureChange) -> Void) async throws -> LiveCapture)? = nil
     /// Where the `VO_TRACE` startup lines go. Tests read them to check when they come.
     var trace: @Sendable (String) -> Void = emitTrace
     /// Where the download notice goes.
@@ -410,20 +422,20 @@ struct Pipeline {
         // A pinned (--select-device) channel installs no device-change listener, so
         // makeCapture below runs exactly once.
         let rebind = RebindBox()
-        let openCapture = self.openCapture ?? { channel, onLost in
-            try await self.openDeviceCapture(channel: channel, onDeviceLost: onLost)
+        let openCapture = self.openCapture ?? { channel, onChange in
+            try await self.openDeviceCapture(channel: channel, onChange: onChange)
         }
 
         @Sendable func makeCapture() async throws -> AsyncStream<TimedBuffer> {
             // Route device-loss stopping through the box so stop runs exactly once even
             // when a device-change event (main queue) races shutdown (stop registry): the
             // box hands the stopper to whichever path takes it first, the other gets nil.
-            // This also avoids capturing the capture, so onDeviceLost cannot retain-cycle it.
-            let onLost: @Sendable () -> Void = { [weak rebind] in
-                guard let stop = rebind?.requestRebindAndTakeStopper() else { return }
+            // This also avoids capturing the capture, so onChange cannot retain-cycle it.
+            let onChange: @Sendable (CaptureChange) -> Void = { [weak rebind] change in
+                guard let stop = rebind?.requestRebindAndTakeStopper(for: change) else { return }
                 Task { await stop() }
             }
-            let capture = try await openCapture(channel, onLost)
+            let capture = try await openCapture(channel, onChange)
             // If shutdown already started, stop the capture we just built rather
             // than registering it (the box would otherwise hold a running capture).
             if !rebind.setCurrent(capture.stop) { await capture.stop() }
@@ -511,17 +523,18 @@ struct Pipeline {
     /// Open and start the real device of a live channel.
     private func openDeviceCapture(
         channel: AudioChannel,
-        onDeviceLost: @escaping @Sendable () -> Void
+        onChange: @escaping @Sendable (CaptureChange) -> Void
     ) async throws -> LiveCapture {
         switch channel {
         case .mic:
             let cap = MicCapture(voiceProcessing: voiceProcessing, deviceID: micDeviceID)
-            cap.onDeviceLost = onDeviceLost
+            cap.onDeviceLost = { onChange(.device) }
             try cap.start()
             return LiveCapture(stream: cap.stream, stop: { cap.stop() })
         case .speaker:
-            let cap = SpeakerCapture(outputDeviceUID: speakerDeviceUID)
-            cap.onDeviceLost = onDeviceLost
+            let cap = SpeakerCapture(outputDeviceUID: speakerDeviceUID, speakerApps: speakerApps)
+            cap.onDeviceLost = { onChange(.device) }
+            cap.onSpeakerAppsChanged = { onChange(.speakerApps) }
             try await cap.start()
             return LiveCapture(stream: cap.stream, stop: { await cap.stop() })
         case .file:
@@ -677,7 +690,8 @@ struct Pipeline {
         input: PCMInput,
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
-        Task.detached {
+        let progress = progress
+        return Task.detached {
             guard let inputFormat = try? await inputFormat.value else { return }
             var stream = firstStream
             // Host time up to which audio (real plus bridging silence) has been fed to the
@@ -716,13 +730,13 @@ struct Pipeline {
                     }
                 }
                 // A cancelled task is shutting down, so do not start a new capture even
-                // if a device-change request raced in. shouldRebind alone is not enough:
+                // if a device-change request raced in. The request alone is not enough:
                 // the catch-path cleanup calls resampler.cancel() before the box is
-                // marked stopped, leaving a window where shouldRebind would still be true.
-                guard !Task.isCancelled, rebind.shouldRebind() else { break }
+                // marked stopped, leaving a window where a request would still be pending.
+                guard !Task.isCancelled, let change = rebind.takeRebindRequest() else { break }
                 // The new stream's first buffer bridges the reopen gap from
                 // fedEndHostTime automatically, so no extra state is needed here.
-                guard let reopened = await reopenCapture(channel: channel, makeCapture: makeCapture) else { break }
+                guard let reopened = await reopenCapture(channel: channel, change: change, progress: progress, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
             // Leave `input` open when capture stops. Ending it lets pipeline.run() return
@@ -959,15 +973,18 @@ func reopenBackoffDelay(attempt: Int) -> Duration {
     return min(delay, reopenBackoffCap)
 }
 
-/// Rebuild a channel's capture on the new default device, retrying while the device
-/// refuses to open. A Bluetooth profile switch leaves the device unopenable (or reporting
-/// a format that would make the tap install fail) for seconds at a time, and giving up on
-/// the first refusal silently drops that channel for the rest of the session while vo
-/// still looks healthy. Returns nil when the channel should end.
+/// Rebuild a channel's capture after `change`, retrying while the device refuses to
+/// open. A Bluetooth profile switch leaves the device unopenable (or reporting a format
+/// that would make the tap install fail) for seconds at a time, and giving up on the
+/// first refusal silently drops that channel for the rest of the session while vo still
+/// looks healthy. Returns nil when the channel should end.
 private func reopenCapture(
     channel: AudioChannel,
+    change: CaptureChange,
+    progress: @Sendable (String) -> Void,
     makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
 ) async -> AsyncStream<TimedBuffer>? {
+    let notices = ReopenNotices(channel: channel, change: change)
     var lastError: Error?
     for attempt in 0..<maxReopenAttempts {
         let delay = reopenBackoffDelay(attempt: attempt)
@@ -977,28 +994,57 @@ private func reopenCapture(
         if Task.isCancelled { return nil }
         do {
             let stream = try await makeCapture()
-            if attempt == 0 {
-                emitProgress("vo: the \(channel.deviceDescription) changed. Following the new default.")
-            } else {
-                emitProgress("vo: the \(channel.deviceDescription) is back. Following the new default.")
-            }
+            if let notice = attempt == 0 ? notices.reopened : notices.back { progress(notice) }
             return stream
         } catch is CancellationError {
             return nil
         } catch {
             // One notice per outage, not per attempt, so a long retry streak does not
             // bury the transcript's own stderr output.
-            if attempt == 0 {
-                emitProgress("vo: the \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…")
-            }
+            if attempt == 0 { progress(notices.retrying) }
             lastError = error
         }
     }
     // Flattened because a VoError description spans several lines, and this notice shares
     // stderr with a JSONL consumer's own logging, where one event has to stay one line.
     let reason = lastError.map { " (\(singleLine(describeError($0))))" } ?? ""
-    emitProgress("vo: the \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel.")
+    progress(notices.gaveUp(reason: reason))
     return nil
+}
+
+/// The stderr notices of a capture rebuild. A speaker-app rebuild has already been
+/// announced with the app that caused it, so its success says nothing more.
+struct ReopenNotices {
+    let channel: AudioChannel
+    let change: CaptureChange
+
+    var reopened: String? {
+        switch change {
+        case .device: "vo: the \(channel.deviceDescription) changed. Following the new default."
+        case .speakerApps: nil
+        }
+    }
+
+    var back: String {
+        switch change {
+        case .device: "vo: the \(channel.deviceDescription) is back. Following the new default."
+        case .speakerApps: "vo: the speaker tap is rebuilt."
+        }
+    }
+
+    var retrying: String {
+        switch change {
+        case .device: "vo: the \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…"
+        case .speakerApps: "vo: the speaker tap could not be rebuilt yet. Retrying…"
+        }
+    }
+
+    func gaveUp(reason: String) -> String {
+        switch change {
+        case .device: "vo: the \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        case .speakerApps: "vo: the speaker tap could not be rebuilt after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        }
+    }
 }
 
 /// Render an `Error` for the user. `VoError` and `CoreAudioError` carry their actionable

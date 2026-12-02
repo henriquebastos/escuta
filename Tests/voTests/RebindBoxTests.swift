@@ -3,14 +3,31 @@ import Testing
 
 @Suite("RebindBox")
 struct RebindBoxTests {
-    @Test func requestRebindThenShouldRebindIsConsumedOnce() {
+    @Test func requestRebindThenTheRequestIsConsumedOnce() {
         let box = RebindBox()
-        #expect(box.shouldRebind() == false)
+        #expect(box.takeRebindRequest() == nil)
         // No current stopper registered, so it returns nil but still records the request.
         #expect(box.requestRebindAndTakeStopper() == nil)
-        #expect(box.shouldRebind() == true)
+        #expect(box.takeRebindRequest() == .device)
         // Consumed: a second check without a new request must not rebind again.
-        #expect(box.shouldRebind() == false)
+        #expect(box.takeRebindRequest() == nil)
+    }
+
+    @Test func aSpeakerAppChangeKeepsItsReason() {
+        let box = RebindBox()
+        #expect(box.requestRebindAndTakeStopper(for: .speakerApps) == nil)
+        #expect(box.takeRebindRequest() == .speakerApps)
+    }
+
+    @Test func aPendingDeviceChangeWinsOverASpeakerAppChange() {
+        let box = RebindBox()
+        // Either order, the one rebuild must say that the device changed.
+        _ = box.requestRebindAndTakeStopper(for: .device)
+        _ = box.requestRebindAndTakeStopper(for: .speakerApps)
+        #expect(box.takeRebindRequest() == .device)
+        _ = box.requestRebindAndTakeStopper(for: .speakerApps)
+        _ = box.requestRebindAndTakeStopper(for: .device)
+        #expect(box.takeRebindRequest() == .device)
     }
 
     @Test func stopCurrentRunsTheActiveStopperAndBlocksFurtherRebinds() async {
@@ -23,7 +40,7 @@ struct RebindBoxTests {
 
         // After shutdown a late device-change event must not resurrect the channel.
         #expect(box.requestRebindAndTakeStopper() == nil)
-        #expect(box.shouldRebind() == false)
+        #expect(box.takeRebindRequest() == nil)
     }
 
     @Test func setCurrentReplacesTheStopperAcrossRebinds() async {
@@ -62,7 +79,7 @@ struct RebindBoxTests {
         // the capture would keep running on the old device and the request would be lost.
         #expect(box.setCurrent { } == false)
         // The request is still pending for the feeder to consume and rebuild.
-        #expect(box.shouldRebind() == true)
+        #expect(box.takeRebindRequest() == .device)
     }
 
     @Test func deviceLossTakesStopperSoShutdownDoesNotDoubleStop() async {
