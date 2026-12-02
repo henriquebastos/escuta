@@ -281,6 +281,7 @@ private struct RecordingEngine: TranscriptionEngine {
 private func runPipeline(
     inputURL: URL? = nil,
     rawPCMDescriptor: Int32? = nil,
+    recording: AudioRecording? = nil,
     duringRun: (@Sendable (Pipeline) async -> Void)? = nil
 ) async throws -> (lines: [[String: Any]], samples: [Float], error: Error?) {
     let engine = RecordingEngine()
@@ -307,6 +308,8 @@ private func runPipeline(
         inputURL: inputURL
     )
     pipeline.rawPCMDescriptor = rawPCMDescriptor
+    pipeline.recordAudio = recording
+    pipeline.progress = { _ in }
     let running = pipeline
     let concurrent = duringRun.map { action in Task { await action(running) } }
     var thrown: Error?
@@ -348,6 +351,26 @@ struct StdinPipelineTests {
         #expect(fromRaw.lines.allSatisfy { $0["channel"] as? String == "file" })
         #expect(fromRaw.lines.first?["timestamp"] as? String == fromWAV.lines.first?["timestamp"] as? String)
         #expect((fromRaw.lines as NSArray).isEqual(to: fromWAV.lines))
+    }
+
+    /// `--record-audio` with `--input -` records the engine input as `file.wav`, as
+    /// with a file.
+    @Test func recordsStdinAsTheFileChannel() async throws {
+        let files = try SampleFiles(samples: testSamples(count: 5000))
+        defer { files.remove() }
+        let fd = open(files.raw.path, O_RDONLY)
+        defer { close(fd) }
+        let folder = files.dir.appendingPathComponent("rec", isDirectory: true)
+        let recording = AudioRecording(directory: folder, channels: [.file])
+        let result = try await runPipeline(rawPCMDescriptor: fd, recording: recording)
+
+        #expect(result.error == nil)
+        let recorded = try AVAudioFile(forReading: recording.url(for: .file))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: recorded.processingFormat, frameCapacity: 6000))
+        try recorded.read(into: buffer)
+        let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+        #expect(samples == result.samples)
+        #expect(samples.count == 5000)
     }
 
     /// The Ctrl-C drain ends a stdin whose writer is still open, and the engine
