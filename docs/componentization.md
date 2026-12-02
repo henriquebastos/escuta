@@ -272,9 +272,9 @@ Before, the level was only in `VO_TRACE_VAD`, which only the VAD engines (`parak
 
 What changed:
 
-- `VO_TRACE_LEVEL=1` writes one stderr line per 32 ms window of each channel's engine input, with every engine: `vo trace level: engine=<name> channel=<channel> start=%.3f rms=%.5f`. `start` is on the engine input timeline, the axis of `audio.start`. `rms` is the linear RMS from 0 to 1.
+- `VO_TRACE_LEVEL=1` writes one stderr line per 32 ms window of each channel's engine input, with every engine. The line is `vo trace level: engine=<name> channel=<channel> start=%.3f rms=%.5f`. `start` is on the engine input timeline, the axis of `audio.start`. `rms` is the linear RMS from 0 to 1.
 - A new analyzer kind, the input analyzer (`InputAnalyzer`, `InputAnalysis`, `LevelTraceAnalyzer` in `Analysis.swift`), sits in front of the engine. The window analyzer of phase 1 stays as it was. It sees only the windows that a segmenter scores.
-- The pipeline computes the level, not the engine. Each channel's resampler task passes every buffer that it sends to the engine to its `InputAnalysis`, the silence padding included. `Pipeline.swift` has three hooks: the `levelTrace` property, and one `analysis` in each resampler.
+- The pipeline computes the level, not the engine. Each channel's resampler task passes every buffer that it sends to the engine to its `InputAnalysis`, the silence padding included. `Pipeline.swift` has three hooks, the `levelTrace` property and one `analysis` in each resampler.
 - `windowRMS` is the level of both lines. `vadTraceFields` calls it, and `VO_TRACE_VAD` stays byte for byte the same.
 
 Decisions:
@@ -289,8 +289,8 @@ Decisions:
 
 Checks:
 
-- The test suite: 377 tests pass. `LevelTraceTests` adds 10 tests (12 cases). They cover the framing at 16, 24, 44.1 and 48 kHz with odd buffer sizes, the partial last window, the integer scale, and file mode with a fake engine. In file mode, the lines are exactly the windows of the samples that the engine received, and the input keeps its bound of 8. The tests also cover live mode with a fake capture, where the first lines are the silence padding, and an `/bin/sh` external engine, whose s16le level is within 0.0005 of the Float tone. One more test uses the real `DetectorSegmenter` with a scripted detector. On 3.02 s of a rising tone, the 95 level lines have the `start` and the `rms` of the 95 `VO_TRACE_VAD` windows.
-- The deliberate fault: `InputAnalysis.finish()` dropped the partial last window. Six of the new tests failed.
+- The test suite. 377 tests pass. `LevelTraceTests` adds 10 tests (12 cases). They cover the framing at 16, 24, 44.1 and 48 kHz with odd buffer sizes, the partial last window, the integer scale, and file mode with a fake engine. In file mode, the lines are exactly the windows of the samples that the engine received, and the input keeps its bound of 8. The tests also cover live mode with a fake capture, where the first lines are the silence padding, and an `/bin/sh` external engine, whose s16le level is within 0.0005 of the Float tone. One more test uses the real `DetectorSegmenter` with a scripted detector. On 3.02 s of a rising tone, the 95 level lines have the `start` and the `rms` of the 95 `VO_TRACE_VAD` windows.
+- A deliberate fault. `InputAnalysis.finish()` dropped the partial last window. Six of the new tests failed.
 - `parakeet` on two corpus files, with `VO_TRACE_VAD=1 VO_TRACE_LEVEL=1`. `en-henrique-standup` gave 1220 lines of each kind, and `en-dialogue` gave 727. Every pair has the same `channel`, `start` and `rms`. The `VO_TRACE_VAD` lines are byte for byte the lines of a `main` build. The JSONL records are equal to `main` (compared as JSON objects).
 - `external:` with a `/bin/sh` fake on `en-dialogue` gave 727 level lines with the `start` and `rms` of the `parakeet` VAD lines. The file is 16-bit, so the s16le input loses nothing.
 - Cost: after one run that compiled the Core ML models, three file runs of `en-henrique-standup` with the level and three without it each took 1.0 to 1.1 s.
