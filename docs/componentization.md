@@ -268,7 +268,7 @@ Not checked:
 
 #### 7.2.6 External text filter
 
-`--text-filter CMD` adds the external text filter of phase 3, a process edge of option C (section 6). The command runs once for the whole run and sees every finalized segment after the engine, before `seq`, translation and output. So a fix reaches the translation, the JSONL, the transcript and the summary. `TextFilter.swift` holds it, and `Pipeline.swift`, `Vo.swift` and `Listen.swift` have small hooks.
+`--text-filter CMD` adds the external text filter of phase 3, a process edge of option C (section 6). The command runs once for the whole run and sees every finalized segment after the engine, before `seq`, translation and output. So a fix reaches the translation, the JSONL, the transcript and the summary. `TextFilter.swift` holds it. `Vo.swift` and `Listen.swift` have small hooks. `Pipeline.swift` changes more. `run()` became `runFiltered` and `runChannels`, and `seq` moved from the arrival of a segment into the `commit` closure.
 
 The contract:
 
@@ -277,6 +277,7 @@ The contract:
 - stderr lines go to vo's stderr as `[text-filter] <line>`.
 - A crash, an early exit, a malformed line or a wrong id fails the run with `VoError.textFilterFailed`, which names the filter and gives its last stderr lines. There is no pass-through.
 - At end of input and at Ctrl-C, vo closes stdin after the last segment, waits for the answers within the drain timeout, and reaps the command. `shutdown()` sends SIGTERM, then SIGKILL.
+- The filter and the engine share the one 3 s drain timeout (`Pipeline.drainTimeout`). A slow filter can use up the time the engine needs at Ctrl-C. The filter gets no timeout of its own, to keep one limit for the user to wait.
 
 Decisions made while building it:
 
@@ -291,10 +292,20 @@ Decisions made while building it:
 - **`timestamp` and `src.confidence` do not change.** The live `timestamp` is taken when the segment arrives, before the filter. The confidence stays the engine's, for the words it heard. The `VO_TRACE_REALTIME` line also measures the engine's segment, before the filter.
 - **A command that closes stdout but keeps running** is stopped after 2 s. It fails the run if a segment still waited or vo had not closed its stdin.
 - **The drain closes the filter only when every channel drained.** If a channel is still running at the timeout, the last segment has not come, so `cancel()` stops the filter instead.
+- **A channel error stops the filter.** `runFiltered` waits for the filter beside the channels, and a filter waits on its stdin. So an engine or capture error runs `shutdown()` before it is rethrown. Without that, the run hung.
+- **A Ctrl-C before the filter starts keeps it stopped.** The drain returns at once when no process started, and `start()` then throws `CancellationError`.
+- **The park path does not report a `CancellationError`.** A segment that waited when `cancel()` stopped the filter resumes with it, and that is not a failure.
+- **`.eof` and the flush stay inside `runChannels`**, as in the record-audio split of `run()`. Every answer is committed before a channel returns, so the filter still finishes after the last chunk.
 
 Checks:
 
-- The test suite: 392 tests pass. `TextFilterTests` adds 25 tests: the lines, the answer parser, the command resolution, process tests with `/bin/sh` and `sed` fakes, the example filter, and `Pipeline` file mode with a fake engine. Two deliberate faults each made a new test fail. With `seq` taken before the filter, `fixesReachEveryOutputAndDropsLeaveNoSeqGap` saw `seq` 0 and 2. Without the wait on the filter beside the channels, `filterDeathFailsTheRunWhileNoSegmentWaits` hung until its deadline.
+- The test suite: 396 tests pass. `TextFilterTests` adds 29 tests. They cover the lines, the answer parser, the command resolution, process tests with `/bin/sh` and `sed` fakes, the example filter (it needs `python3`), `Pipeline` file mode with a fake engine, and the park path. Deliberate faults each made a new test fail.
+  - With `seq` taken before the filter, `fixesReachEveryOutputAndDropsLeaveNoSeqGap` saw `seq` 0 and 2.
+  - Without the wait on the filter beside the channels, `filterDeathFailsTheRunWhileNoSegmentWaits` hung until its deadline.
+  - Without `shutdown()` on a channel error, `engineFailureStopsTheFilter` hung until its deadline.
+  - With `waitForEnd` polling when no process started, `drainBeforeTheRunKeepsTheFilterStopped` and `filterDoesNotStartAfterCloseOrShutdown` waited the whole 3 s.
+  - With `start()` ignoring `closeInput()` and `shutdown()`, `filterDoesNotStartAfterCloseOrShutdown` saw both calls return with no error.
+  - With the park path reporting every error, `cancellationIsNotReported` failed.
 - `vo --engine parakeet --input en-dialogue.wav --text-filter examples/text-filter-words/fix-words` with three rules. One name changed, one segment was dropped, and `seq` ran from 0 to 4. `VO_TRACE=1` wrote one `text-filter` line per segment, each under 2 ms. `--text-filter /bin/cat` gave the records unchanged, and a missing command failed before the run with `Text filter nope-filter was not found in PATH`.
 
 Not checked:

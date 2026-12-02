@@ -85,10 +85,13 @@ errors, the dependency check, the error message, and process tests against `/bin
 covering a fix and a drop with their ids and trace lines, two channels at once committing in write
 order with a contiguous seq, stderr forwarding, a crash, an exit with no segment waiting, a malformed
 answer, a wrong id, an answer with no segment, a segment unanswered at exit, stdout closed while
-running, shutdown with SIGKILL, a cancelled caller and the example in `examples/text-filter-words`, and
+running, shutdown with SIGKILL, a cancelled caller, no start and no drain wait after `closeInput()` or
+`shutdown()`, and the example in `examples/text-filter-words`, which needs `python3` in `PATH`, and
 `Pipeline` file mode with a fix reaching the JSONL, the translation and a transcript sink, a drop
-leaving no seq gap, a filter failure and a filter death with no segment waiting failing the run, the
-Ctrl-C drain closing the filter after the last segment, and `cancel()` stopping the filter). The
+leaving no seq gap, a filter failure and a filter death with no segment waiting failing the run, an
+engine failure stopping the filter, a drain before the run keeping the filter stopped, the Ctrl-C
+drain closing the filter after the last segment, and `cancel()` stopping the filter), and the park
+path after Ctrl-C not reporting a `CancellationError` (`ParkPathTests`). The
 audio / Speech / Translation paths require TCC grants and macOS 26 hardware, and the Parakeet and
 Silero and Whisper models need a download, so they are not unit-tested. `AppleEngine`, the FluidAudio calls
 in `ParakeetEngine`, the WhisperKit calls in `WhisperKitEngine` and the downloads of `HubDownloader` are
@@ -239,8 +242,8 @@ The whole pipeline is one TaskGroup orchestrating two parallel channels (mic + s
 - stdout must give exactly one line per input line, in the same order, `{"id":N,"text":"..."}` (`parseTextFilterAnswer`, other keys ignored, `text` trimmed). An empty text drops the segment.
 - stderr lines go to vo's stderr as `[text-filter] <line>`, and the last five are kept for the error report.
 - `seq` is assigned when the answer is committed, inside the `commit` closure that `forwardEngineEvents` passes to `TextFilter.filter`. The filter's session commits the answers one at a time in id order, so `seq` stays contiguous across the channels when a segment is dropped, and the renderer gets the chunks in `seq` order. Without `--text-filter`, `commit` runs at once, as before. A channel waits for each answer before it reads its next engine event, so its translation lanes are still open. The live `timestamp` is still taken when the segment arrives, and `src.confidence` stays the engine's.
-- Failures are `VoError.textFilterFailed`, which names the filter and gives its last stderr lines: a non-zero exit, an exit before vo closed stdin, an exit with a segment unanswered, stdout closed while it keeps running (stopped after `TextFilter.terminationGrace`), a line that is not an answer, an answer with the wrong id or with no segment waiting. There is no pass-through. The failure reaches every waiting segment, and `runFiltered` also waits on `waitUntilEnded()` beside the channels, so a filter that dies while no segment waits fails the run at once.
-- End of input closes stdin after the last line (`finish()` once the channels have ended). The Ctrl-C drain does the same once every channel has drained, and waits for the filter to exit within what is left of `Pipeline.drainTimeout`. `Pipeline.cancel()` runs `TextFilter.shutdown()` beside `engine.shutdown()`: SIGTERM to the process group, SIGKILL after 2 s. A segment still waiting then gets `CancellationError`, and a filter stopped by vo is not a failure.
+- Failures are `VoError.textFilterFailed`, which names the filter and gives its last stderr lines. The failures are a non-zero exit, an exit before vo closed stdin, an exit with a segment unanswered, stdout closed while it keeps running (stopped after `TextFilter.terminationGrace`), a line that is not an answer, and an answer with the wrong id or with no segment waiting. There is no pass-through. The failure reaches every waiting segment, and `runFiltered` also waits on `waitUntilEnded()` beside the channels, so a filter that dies while no segment waits fails the run at once. A channel error (the engine, a capture) runs `shutdown()` before it is rethrown, because the filter would otherwise wait on its stdin and hold the run.
+- End of input closes stdin after the last line (`finish()` once the channels have ended). The Ctrl-C drain does the same once every channel has drained, and waits for the filter to exit within what is left of `Pipeline.drainTimeout`. So a slow filter shares the 3 s drain with the engine. A drain before the filter started returns at once, and `start()` then throws `CancellationError`. `Pipeline.cancel()` runs `TextFilter.shutdown()` beside `engine.shutdown()`, which sends SIGTERM to the process group and SIGKILL after 2 s. A segment still waiting then gets `CancellationError`, and a filter stopped by vo is not a failure. The park path in `Listen.swift` does not report a `CancellationError` (`errorToReportWhileParked`).
 
 ### Files in `Sources/vo/`
 
