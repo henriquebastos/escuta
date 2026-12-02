@@ -766,3 +766,14 @@ private actor DrainOutcome {
     private(set) var complete: Bool?
     func record(_ value: Bool) { complete = value }
 }
+
+@Suite("Park path after Ctrl-C")
+struct ParkPathTests {
+    /// vo stopping the run is not reported, a real failure is.
+    @Test func cancellationIsNotReported() {
+        #expect(errorToReportWhileParked(nil) == nil)
+        #expect(errorToReportWhileParked(CancellationError()) == nil)
+        let failure = VoError.textFilterFailed(filter: "f", reason: "exited with status 1", stderrTail: [])
+        #expect(errorToReportWhileParked(failure) is VoError)
+    }
+}
