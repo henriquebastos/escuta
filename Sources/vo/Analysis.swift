@@ -58,6 +58,10 @@ struct VADTraceAnalyzer: WindowAnalyzer {
 /// `start=` and `p=` fields keep working, and it is the linear RMS of the window the
 /// detector scored, so a level meter can follow the same 32 ms windows.
 func vadTraceFields(start: Double, probability: Double, frame: [Float]) -> String {
-    let rms = (frame.reduce(0) { $0 + $1 * $1 } / Float(max(frame.count, 1))).squareRoot()
-    return String(format: "start=%.3f p=%.3f rms=%.5f", start, probability, rms)
+    String(format: "start=%.3f p=%.3f rms=%.5f", start, probability, windowRMS(frame))
+}
+
+/// Linear RMS of a window, from 0 to 1 for samples in that range.
+func windowRMS(_ frame: [Float]) -> Float {
+    (frame.reduce(0) { $0 + $1 * $1 } / Float(max(frame.count, 1))).squareRoot()
 }
