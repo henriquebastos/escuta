@@ -329,8 +329,6 @@ struct Pipeline {
         } else {
             try await runChannels(counter: counter)
         }
-        await renderer.handle(.eof)
-        await renderer.flush()
     }
 
     /// Run the channels with the filter started first and ended after them. A filter
@@ -363,6 +361,8 @@ struct Pipeline {
         if let inputURL {
             try await prepareRun()
             try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
+            await renderer.handle(.eof)
+            await renderer.flush()
             return
         }
 
@@ -392,6 +392,9 @@ struct Pipeline {
             }
             for try await _ in group {}
         }
+
+        await renderer.handle(.eof)
+        await renderer.flush()
     }
 
     /// The translation model of every pair. It cannot be fetched headlessly, so its
