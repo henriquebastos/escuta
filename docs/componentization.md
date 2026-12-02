@@ -142,7 +142,7 @@ So the components exist. What is missing is the composition. The tests can repla
 | Source | → audio | mic, speaker, file | stdin PCM |
 | Audio filter | audio → audio | voice processing (mic), resampler (implicit) | gain, high-pass, denoise, channel mix |
 | Analyzer | audio → audio, plus side events | Silero probability, RMS (trace) | level for every engine |
-| Segmenter | audio → utterances | Silero + `UtteranceSegmenter` | energy VAD, fixed windows, push-to-talk cut |
+| Segmenter | audio → utterances | Silero or energy VAD + `UtteranceSegmenter` | fixed windows, push-to-talk cut |
 | Recognizer | see 5.3 | apple, parakeet, whisperkit, external | external per utterance |
 | Text filter | segments → segments | `ChunkReconciler`, translation | word fixes, external JSONL filter |
 | Sink | segments → output | TTY, JSONL, transcript, summary | external command |
@@ -310,6 +310,47 @@ What vo-dictate has to change to use the line:
 5. Update the comment on `VoRunner.onLevel` that says only `parakeet` reports a level.
 
 Section 10, question 3 stays open. The level is a stderr trace line, as the contract asks, and a JSONL stream of side events is still possible later.
+
+#### 7.2.2 Selectable segmenter
+
+`parakeet` and `whisperkit` take two new options:
+
+- `segmenter` takes `silero` (the default) or `energy`.
+- `energy-threshold` is the level in dBFS of a 32 ms window that starts speech with `energy`. The default is -40, the range -80 to -10. A pause starts 3 dB below it.
+
+`energy` is `EnergySegmenter` (`EnergySegmenter.swift`). It scores each 32 ms window by its RMS level and feeds the same `DetectorSegmenter` and `UtteranceSegmenter` as Silero, so every endpointing option applies to it. It loads no model and has no dependency, so a run with it neither checks, downloads nor loads Silero.
+
+The registry is in `Segmenters.swift`. It has `SegmenterKind`, `segmenterOptionSchema()` and `makeSegmenter(_:options:)`. An utterance engine appends the schema to its options and builds its segmenter with `makeSegmenter`. `UtteranceEngine.segmenter` is now `any Segmenter`, because the option picks the type at run time. A future value, such as a push-to-talk cut or fixed windows, is a new case, a new schema entry if it has a threshold, and a new branch in `makeSegmenter`.
+
+Results on the corpus with `parakeet` (`docs/bench/segmenters.md`):
+
+| Segmenter | WER | Segments | Forced | Off-reference | Latency median / p90 (s) |
+|---|---|---|---|---|---|
+| silero | 1.4% | 88 | 1 | 4 | 0.61 / 0.86 |
+| energy | 2.1% | 84 | 0 | 6 | 0.55 / 0.86 |
+
+Energy cuts more sentences in the middle, and that costs words. It is not a replacement for Silero. It is the option for a run without the Silero model. It lost words on 3 of the 7 clean clips and merged sentences on a noisy clip. The corpus has no real close-talk recording, so close-talk input is not tested.
+
+Decisions made while building it:
+
+- **A threshold for the other segmenter is an error.** `energy-threshold` with `silero`, or `vad-threshold` with `energy`, changes nothing, so vo refuses it. From `--engine-option` it is a `ValidationError`, and from the file a config file error. The check applies only when the threshold comes from the same layer as the segmenter choice or a later one (`checkSegmenterOptions`). A config file can keep `"segmenter": "energy"` with its threshold, and `--engine-option segmenter=silero` still runs.
+- **The energy score keeps the probability scale.** The level maps linearly from -100 to 0 dBFS onto 0 to 1 (`energyScore`). `UtteranceSegmenter` compares scores and finds the forced cut at the least speech-like window, so the same code works for both. `VO_TRACE_VAD` keeps its line format, and `p=` is this score with `energy`.
+- **The hysteresis is fixed at 3 dB.** 6 and 10 dB kept the pink noise of the noisy clips above the pause level, so pauses there went unseen and forced cuts decided the boundaries. It is not an option, because one threshold option is enough to tune.
+- **The default threshold is -40 dBFS.** It is the lowest threshold with no forced cut on the corpus. Lower values merge sentences, higher values split more of them.
+- **The new options come after the endpointing options** in the schema, the config file checks and `--doctor`.
+- **Doctor follows the effective segmenter.** For an engine whose `segmenter` is `energy`, the Silero row says that the folder is not used, instead of a download that the next run will not do.
+
+Checks:
+
+- 13 tests are new in `SegmenterTests`. They cover the options of both engines, the refused thresholds from each layer, a later layer that overrides the choice or tunes the chosen segmenter, `--doctor` and its Silero note, the registry, the dependencies of each segmenter, the energy score and thresholds, a cut on a scripted level, a partial last frame and a forced cut. Deliberate faults made them fail. `EnergySegmenter` listing `SileroModel` as a dependency failed `dependenciesFollowTheSegmenter`. A doctor that keeps the download note failed the Silero note test. An RMS divided by 512 for a partial frame, a score that saturates at -40 dBFS and a check that also refuses the chosen segmenter's threshold each failed their new test.
+- `scripts/bench-corpus.sh --no-paced` with `segmenter=silero`, explicit and by default, gives 88 records of the 11 clips equal to `main` as JSON objects. The trace lines are equal except the measured times, and the `VO_TRACE_VAD` lines of `en-dialogue` are byte for byte equal.
+- The bench with `segmenter=energy`, paced and not paced, and a sweep of the threshold and the hysteresis.
+
+Not checked:
+
+- `whisperkit` with `energy` on the corpus. It uses the same segmenter code, and a unit test checks that it builds an `EnergySegmenter`.
+- Live capture. The segmenter sees the same engine input in a live run, but no live session was run.
+- A run with the Silero model missing. The test shows that `energy` lists no dependency, and `resolveDependencies` checks only listed ones.
 
 #### 7.2.5 Recording the engine input
 

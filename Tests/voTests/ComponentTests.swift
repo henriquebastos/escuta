@@ -95,13 +95,18 @@ private struct FakeRecognizer: UtteranceRecognizer {
 private struct FakeUtteranceEngine: UtteranceEngine {
     static let optionSchema: [EngineOptionSpec] = []
     let name = "fake"
-    var segmenter: FakeSegmenter
+    var segmenter: any Segmenter
     var recognizer: FakeRecognizer
 
     init(log: CallLog, segmenterRate: Int = 16000, recognizerRate: Int = 16000) {
         segmenter = FakeSegmenter(log: log, sampleRate: segmenterRate)
         recognizer = FakeRecognizer(log: log, sampleRate: recognizerRate)
     }
+}
+
+/// The settings of a segmenter that must be the Silero one.
+func sileroSettings(_ segmenter: any Segmenter) throws -> UtteranceSegmenter.Settings {
+    try #require(segmenter as? SileroSegmenter).settings
 }
 
 /// Keeps every window an analyzer saw.
@@ -280,7 +285,7 @@ struct ComponentTests {
     @Test func presetsComposeTheSileroSegmenter() throws {
         let parakeet = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet))
         #expect(parakeet.segmenter.sampleRate == parakeet.recognizer.sampleRate)
-        #expect(parakeet.segmenter.settings.frameSize == SileroWindowModel.windowSize)
+        #expect(try sileroSettings(parakeet.segmenter).frameSize == SileroWindowModel.windowSize)
 
         let whisper = try WhisperKitEngine(source: nil, options: defaultEngineOptions(.whisperkit))
         #expect(whisper.segmenter.sampleRate == whisper.recognizer.sampleRate)

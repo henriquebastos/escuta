@@ -239,10 +239,12 @@ func resolveEngineOptions(
         let (index, value) = try parseEngineOptionAssignment(assignment, engine: engine)
         values[index] = (value, .cli)
     }
-    return EngineOptions(
+    let options = EngineOptions(
         engine: engine,
         resolved: zip(schema, values).map { ResolvedEngineOption(spec: $0, value: $1.value, source: $1.source) }
     )
+    try checkSegmenterOptions(options, configPath: configFile.path)
+    return options
 }
 
 /// Config file values, then each `--engine-option key=value`. The last value of a key
