@@ -8,6 +8,13 @@ private actor EndedInputs {
     func append(_ id: Int) { ids.append(id) }
 }
 
+/// How late a 200 ms drain timeout may return. A drain that ignored its timeout would
+/// wait forever, or 30 s for the stuck input, so the bound only has to stay under that.
+/// Other suites block test-pool threads in `posix_spawn`, whose first exec of a freshly
+/// written fake engine can take seconds under load, and in one run right after a build
+/// that delayed both timeout tests to 2.47 s.
+private let drainTimeoutBound = Duration.seconds(10)
+
 @Suite("ChannelDrain")
 struct ChannelDrainTests {
     /// Ctrl-C before any channel started (an engine still preparing) has nothing to
@@ -44,7 +51,7 @@ struct ChannelDrainTests {
         #expect(await drain.drain(timeout: .milliseconds(200)) == false)
         let elapsed = ContinuousClock.now - started
         #expect(elapsed >= .milliseconds(200))
-        #expect(elapsed < .seconds(2))
+        #expect(elapsed < drainTimeoutBound)
     }
 
     /// An input that cannot end does not stall the timeout either.
@@ -53,7 +60,7 @@ struct ChannelDrainTests {
         _ = await drain.channelStarted(endInput: { try? await Task.sleep(for: .seconds(30)) })
         let started = ContinuousClock.now
         #expect(await drain.drain(timeout: .milliseconds(200)) == false)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < drainTimeoutBound)
     }
 
     /// A channel that finishes starting after the drain began has its input ended at
