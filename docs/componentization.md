@@ -264,6 +264,48 @@ Not checked:
 - `apple` end to end. Its download moved into `SpeechAsset`, but this machine reports no supported speech locale, so the asset check and fetch did not run. `external:` was checked by its tests only.
 - A FluidAudio cache without its revision marker, the online check described in `CLAUDE.md`. It goes through the same `ModelHub.download` path as the real download above.
 
+### 7.2 Phase 2 and 3 results
+
+#### 7.2.4 Raw PCM on stdin
+
+`--input -` reads raw 16 kHz mono s16le PCM from stdin until the end of the input. It is the input edge of section 8.3: ffmpeg decodes any format, and vo reads its output through a pipe.
+
+```console
+$ ffmpeg -nostdin -i meeting.mkv -f s16le -ac 1 -ar 16000 - | vo --input -
+```
+
+What changed:
+
+- `RawPCMSource` (`RawPCMSource.swift`) reads the samples from a descriptor. `runFileChannel` reads it or `FileSource` through one protocol, `PullAudioSource`. So `--input -` is file mode with no other path: the `file` channel, `sessionStart` 0, the file timestamp anchor, the flag exclusions, the bounded engine input, the end of the input, `VO_TRACE_REALTIME` and the Ctrl-C drain.
+- The save prompt and the overwrite prompt read their answer from a `PromptInput` (`PromptInput.swift`). With `--input -` it is `/dev/tty`.
+- A read error is `VoError.standardInputReadFailed`.
+
+Decisions:
+
+- **The same buffers as a WAV.** `RawPCMSource` gives Float32 buffers of 4096 frames, with each sample as `Int16 / 32768`, as `FileSource` gives for a 16-bit WAV. So the engine gets the same input, and the JSONL is the same.
+- **One chunk per call.** The source reads only when the resampler asks for the next buffer. While the engine input is full, vo does not read, and the writer waits on the pipe. Memory stays bounded as with a file.
+- **A wake pipe for the drain.** A read waits in `poll` on stdin and on a private pipe. `stop()` writes one byte to that pipe, so the Ctrl-C drain ends a read whose writer stays open. The bytes read before the stop are fed to the engine. The bytes still in the pipe are not read, as the drain of a file stops at the current chunk.
+- **The prompts read the terminal.** stdin carries the audio, so a prompt that read stdin would read audio or get its end. The prompts open `/dev/tty`. With no controlling terminal, a TTY run keeps the temp transcript and writes its path on stderr. Before, a run that could not prompt discarded it, and with `--input -` that would lose the transcript with no message.
+- **A terminal on stdin is an error.** vo would take the keys for audio. The error gives the ffmpeg example.
+- **Half a sample at the end is dropped**, with one notice on stderr.
+- **No format check.** Raw PCM has no header, so vo cannot see a wrong rate, channel count or sample format. Such audio gives a bad transcript. Other formats on stdin are out of scope. ffmpeg converts them.
+- **The TCC re-exec keeps stdin.** `Responsibility.swift` calls `posix_spawn` with no file actions, so the child inherits descriptors 0, 1 and 2. The launcher only waits for the child and never reads stdin. With the release build, the launcher and its child had the same stdin pipe, and the child read it.
+
+Checks:
+
+- The test suite: 382 tests pass, 15 of them new (`StdinInputTests.swift`). They cover the source against a WAV of the same samples, one chunk per call, a chunk filled across short reads, `stop()` during a read, a half sample, a read error, a terminal on stdin, file mode end to end against the WAV, the drain of an open stdin, the read error through the pipeline, and the prompts.
+- A deliberate fault: `stop()` without the write to the wake pipe. `stopWakesAWaitingRead` and `drainEndsAnOpenStdin` then failed at their deadlines.
+- The corpus with `parakeet`. For each of the 11 WAV files and the 6 MP3 files, `ffmpeg … -f s16le -ac 1 -ar 16000 - | vo --input -` wrote the same JSONL as `vo --input` on the 16 kHz mono WAV that ffmpeg made from the same file, compared as JSON objects. The release build from `scripts/build.sh` gave the same JSONL through its re-exec.
+- `VO_TRACE_REALTIME=1` on `en-laura-fast`: the same segments and `eof` marks as the WAV, and latencies within 0.06 s.
+- Ctrl-C with the writer still open: the drain took 0.075 s, and the engine finalized the open utterance with `cut=endOfInput`.
+- The prompts under a pseudo-terminal (`script`): the save answer came from the terminal while stdin carried the audio. With `setsid` and no controlling terminal, the run kept the temp file and wrote its path on stderr. A terminal on stdin gave the error.
+
+Not checked:
+
+- Ctrl-C from a real terminal on a pipeline. The test sent SIGINT to vo only, and the shell did not send it to ffmpeg as well.
+- Engines other than `parakeet` on stdin. They get the same buffers through the same path.
+- `--input -` with `--dst`, `--summary` or `--transcript`. None of them depends on the source.
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
