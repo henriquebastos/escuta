@@ -43,6 +43,21 @@ private final class ReceivedSamples: @unchecked Sendable {
     var inputCapacity: Int?? { lock.withLock { capacity } }
 }
 
+/// How many times a fake capture opened, and the host time of the first one.
+private final class OpenCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = 0
+    private var firstStart = 0.0
+    func open(start: Double) -> (index: Int, firstStart: Double) {
+        lock.withLock {
+            if opened == 0 { firstStart = start }
+            opened += 1
+            return (opened - 1, firstStart)
+        }
+    }
+    var count: Int { lock.withLock { opened } }
+}
+
 /// Engine that keeps every sample it is fed and yields nothing else.
 private struct KeepingEngine: TranscriptionEngine {
     static let optionSchema: [EngineOptionSpec] = []
@@ -256,6 +271,42 @@ struct LevelTraceTests {
         #expect(analyzer32.windows.first?.samples == [0.5])
     }
 
+    /// A format the analysis cannot read counts as silence, so its windows keep their
+    /// place on the timeline.
+    @Test func unreadableFormatCountsAsSilence() {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat64, sampleRate: 16000, channels: 1, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 600)!
+        buffer.frameLength = 600
+        let analyzer = CollectingInputAnalyzer()
+        let analysis = InputAnalysis(sampleRate: 16000, analyzers: [analyzer])
+        analysis.record(buffer)
+        analysis.record(floatBuffer([Float](repeating: 0.5, count: 600)))
+        analysis.finish()
+
+        #expect(analyzer.windows.map(\.start) == [0, 0.032, 0.064])
+        #expect(analyzer.windows.flatMap(\.samples) == [Float](repeating: 0, count: 600) + [Float](repeating: 0.5, count: 600))
+    }
+
+    /// Interleaved input with two channels gives channel 0, sample by sample.
+    @Test func interleavedInputGivesChannelZero() {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 2, interleaved: true)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 600)!
+        buffer.frameLength = 600
+        #expect(buffer.stride == 2)
+        let data = buffer.floatChannelData![0]
+        for frame in 0..<600 {
+            data[frame * 2] = Float(frame) / 1000
+            data[frame * 2 + 1] = -1
+        }
+        let analyzer = CollectingInputAnalyzer()
+        let analysis = InputAnalysis(sampleRate: 16000, analyzers: [analyzer])
+        analysis.record(buffer)
+        analysis.finish()
+
+        #expect(analyzer.windows.map(\.samples.count) == [512, 88])
+        #expect(analyzer.windows.flatMap(\.samples) == (0..<600).map { Float($0) / 1000 })
+    }
+
     /// In file mode every window of the engine input gets one line, in order, with the
     /// rms of exactly the samples the engine received, and the engine input keeps its
     /// bound of 8.
@@ -341,6 +392,55 @@ struct LevelTraceTests {
         }
         #expect(levels.all == expected)
         #expect(field("rms", in: levels.all[0]) == "0.00000")
+    }
+
+    /// A device-follow rebind leaves a gap that the resampler bridges with silence. The
+    /// level covers that silence too, so its lines stay the windows of the engine input.
+    @Test func liveRebindGapIsInTheLevel() async throws {
+        let engine = KeepingEngine()
+        let levels = Lines()
+        let opens = OpenCount()
+        var live = makePipeline(engine: engine, inputURL: nil, levels: levels)
+        let gap = 0.3
+        live.openCapture = { _, onChange in
+            let (stream, continuation) = AsyncStream<TimedBuffer>.makeStream()
+            let (index, first) = opens.open(start: hostTimeNowSeconds() + 0.1)
+            // The second capture starts `gap` after the first one's last sample.
+            let start = index == 0 ? first : first + Double(20 * 160) / 16000 + gap
+            for n in 0..<20 {
+                let samples = (0..<160).map { Float(0.3) * sin(Float(index * 3200 + n * 160 + $0 + 1) / 5) }
+                continuation.yield(TimedBuffer(buffer: floatBuffer(samples), hostTime: start + Double(n * 160) / 16000))
+            }
+            if index == 0 {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    onChange(.device)
+                }
+            }
+            return LiveCapture(stream: stream, stop: { continuation.finish() })
+        }
+        let pipeline = live
+
+        let run = Task { try await pipeline.run() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while opens.count < 2 || engine.received.all.filter({ $0 != 0 }).count < 40 * 160, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await pipeline.drain(timeout: .seconds(3)))
+        try await run.value
+
+        #expect(opens.count == 2)
+        let received = engine.received.all
+        let padding = received.prefix { $0 == 0 }.count
+        let afterFirst = received.dropFirst(padding + 20 * 160)
+        let bridged = afterFirst.prefix { $0 == 0 }.count
+        #expect(abs(bridged - Int(gap * 16000)) <= 1)
+        #expect(received.count == padding + 40 * 160 + bridged)
+        let expected = stride(from: 0, to: received.count, by: 512).map { first in
+            expectedLine(engine: "fake", channel: "mic", start: Double(first) / 16000,
+                         samples: received[first..<min(first + 512, received.count)])
+        }
+        #expect(levels.all == expected)
     }
 
     /// An external engine gets s16le, and the level is computed on that input, scaled,
