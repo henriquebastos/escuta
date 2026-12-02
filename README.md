@@ -183,6 +183,16 @@ Mic and speaker capture are bypassed in this mode. `--input` is mutually exclusi
 
 File reads are paced by the analyzer's drain rate via a bounded internal buffer, so memory stays small even for multi-hour files. A mid-stream read failure (truncated, corrupt, or disconnected-volume file) exits with an error naming the path, rather than silently producing a partial transcript.
 
+### Level for a meter
+
+Set `VO_TRACE_LEVEL=1` to get the audio level of each channel on stderr, with every engine. A program such as a dictation HUD can read it to draw a level meter. vo writes one line for every 32 ms window of the audio that it feeds the engine:
+
+```text
+vo trace level: engine=parakeet channel=mic start=12.320 rms=0.02134
+```
+
+`start` is the start of the window in seconds, on the same timeline as `audio.start` in the JSONL. `rms` is the linear RMS level, from 0 to 1. The lines go to stderr only, so the JSONL on stdout does not change. Live, the lines start after the engine has loaded its models. The audio captured while it loads then comes as a burst of lines with earlier `start` values.
+
 ### Recording the engine input
 
 `--record-audio DIR` saves the audio that each channel feeds the engine, one WAV per channel. A live run writes `DIR/mic.wav` and `DIR/speaker.wav`, and a run with `--input` writes `DIR/file.wav`. `vo` creates `DIR` when it is missing.
@@ -364,6 +374,8 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--summary [path]` | (none) | Generate on-device AI summary at exit using Apple Intelligence Foundation Models. Optionally save to `<path>` (Markdown) |
 | `--summary-prompt <prompt>` | (none) | Custom prompt or instructions for the AI summary |
 | `--doctor` | | Print full environment diagnostics and exit |
+
+`VO_TRACE_LEVEL=1` in the environment writes the level of each channel to stderr (see Level for a meter).
 
 `vo --doctor` lists supported locales, installed speech models, each engine's models with their status, location and size, available translation languages, audio input devices, and the processes that have opened audio with their bundle IDs. Run it first if something behaves unexpectedly.
 

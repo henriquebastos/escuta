@@ -288,6 +288,8 @@ struct Pipeline {
     var trace: @Sendable (String) -> Void = emitTrace
     /// Where the download notice goes.
     var progress: @Sendable (String) -> Void = emitProgress
+    /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
+    var levelTrace: (@Sendable (String) -> Void)? = levelTraceEnabled ? emitProgress : nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -715,8 +717,10 @@ struct Pipeline {
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
         let progress = progress
+        let makeAnalysis = inputAnalysisFactory(channel: channel)
         return Task.detached {
             guard let inputFormat = try? await inputFormat.value else { return }
+            let analysis = makeAnalysis(inputFormat)
             await recorder?.begin(format: inputFormat)
             var stream = firstStream
             // Host time up to which audio (real plus bridging silence) has been fed to the
@@ -740,6 +744,7 @@ struct Pipeline {
                     // collapse to "fill [fedEnd, h) with silence". A near-zero span rounds
                     // to no samples and is skipped, so a contiguous stream injects nothing.
                     await feedSilence(seconds: h - reference, format: inputFormat) { silence in
+                        analysis?.record(silence)
                         await sendToEngine(silence, input: input, recorder: recorder)
                     }
                     // Advance the fed position past h only by audio actually fed. If the
@@ -748,6 +753,7 @@ struct Pipeline {
                     // pre-conversion duration in seconds is resampling-invariant, so it is
                     // the right amount to advance this host-time marker by.
                     if let converted = convertBuffer(timed.buffer, to: inputFormat) {
+                        analysis?.record(converted)
                         await sendToEngine(converted, input: input, recorder: recorder)
                         fedEndHostTime = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
                     } else {
@@ -764,6 +770,7 @@ struct Pipeline {
                 guard let reopened = await reopenCapture(channel: channel, change: change, progress: progress, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
+            analysis?.finish()
             // Leave `input` open when capture stops. Ending it lets pipeline.run() return
             // once every channel has, so a spent reopen budget would end the session on
             // its own while vo still looks live. Only the Ctrl-C drain ends it, after the
@@ -853,13 +860,16 @@ struct Pipeline {
         // VoError.inputFileReadFailed; either way the input is finished, so the engine
         // has consumed everything before it finalizes.
         let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
+        let makeAnalysis = inputAnalysisFactory(channel: .file)
         let resampler: Task<Void, Error> = Task.detached { [inputURL] in
+            let analysis = makeAnalysis(inputFormat)
             var fedEndHostTime: Double? = nil
             while !Task.isCancelled {
                 let timed: TimedBuffer?
                 do {
                     timed = try source.nextBuffer()
                 } catch {
+                    analysis?.finish()
                     await input.finish()
                     throw VoError.inputFileReadFailed(url: inputURL, underlying: error)
                 }
@@ -867,11 +877,13 @@ struct Pipeline {
                 let reference = fedEndHostTime ?? sessionStart
                 let h = max(timed.hostTime, reference)
                 await feedSilence(seconds: h - reference, format: inputFormat) { silence in
+                    analysis?.record(silence)
                     await sendToEngine(silence, input: input, recorder: recorder)
                 }
                 if let converted = convertBuffer(timed.buffer, to: inputFormat) {
                     let bufferEnd = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
                     await pacer?.waitToFeed(audioEnd: bufferEnd)
+                    analysis?.record(converted)
                     await sendToEngine(converted, input: input, recorder: recorder)
                     fedEndHostTime = bufferEnd
                 } else {
@@ -879,6 +891,7 @@ struct Pipeline {
                 }
             }
             pacer?.markInputEnded()
+            analysis?.finish()
             await input.finish()
         }
 
