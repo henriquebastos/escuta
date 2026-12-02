@@ -190,6 +190,7 @@ final class SpeakerCapture: @unchecked Sendable {
     private var ioProcID: AudioDeviceIOProcID?
     private var deviceListener: DefaultDeviceChangeListener?
     private var processListener: SpeakerAppProcessListener?
+    private var silenceTimer: DispatchSourceTimer?
     // When set, the aggregate anchors to this output device instead of the system
     // default. Pinning also suppresses the default-change listener below. With speaker
     // apps the device is only the clock, since a process tap takes the app's output on
@@ -283,6 +284,7 @@ final class SpeakerCapture: @unchecked Sendable {
 
         let builder = self.builder
         let firstBuffer = speakerApps.map { FirstBufferTrace(speakerApps: $0, startedAt: startedAt) }
+        let silence = SilenceFeeder(start: startedAt, format: format, builder: builder)
         var procID: AudioDeviceIOProcID?
         status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregate, ioQueue) { _, inInputData, inInputTime, _, _ in
             // The no-copy buffer aliases Core Audio's IO memory; downstream consumers
@@ -295,6 +297,7 @@ final class SpeakerCapture: @unchecked Sendable {
             let ts = inInputTime.pointee
             let hostTime = ts.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: ts.mHostTime) : hostTimeNowSeconds()
             firstBuffer?.seen()
+            silence.delivered(hostTime: hostTime, frames: owned.frameLength)
             builder.yield(TimedBuffer(buffer: owned, hostTime: hostTime))
         }
         guard status == noErr, let procID else {
@@ -304,6 +307,16 @@ final class SpeakerCapture: @unchecked Sendable {
 
         status = AudioDeviceStart(aggregate, procID)
         guard status == noErr else { throw CoreAudioError(code: status, op: "DeviceStart") }
+
+        // A tap calls the IOProc only while a tapped process runs output, so without
+        // this the engine would hold the last utterance of a source that went quiet
+        // until its next sound. The timer shares the IOProc's queue, so the clock sees
+        // real buffers and silence in order.
+        let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+        timer.schedule(deadline: .now() + SilenceFeeder.tick, repeating: SilenceFeeder.tick)
+        timer.setEventHandler { silence.tick() }
+        timer.resume()
+        self.silenceTimer = timer
 
         // The aggregate stays anchored to the output device it was built on. If the
         // default output changes, the tap keeps reading a stale (or vanished) device
@@ -338,6 +351,8 @@ final class SpeakerCapture: @unchecked Sendable {
         deviceListener = nil
         processListener?.cancel()
         processListener = nil
+        silenceTimer?.cancel()
+        silenceTimer = nil
         if let procID = ioProcID, aggregateID != AudioObjectID(kAudioObjectUnknown) {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -400,6 +415,35 @@ private final class FirstBufferTrace: @unchecked Sendable {
         done = true
         let sinceChange = speakerApps.takeSecondsSinceChange().map { String(format: " since-change=%.3f", $0) } ?? ""
         emitTrace(String(format: "vo trace: speaker-app first-buffer=%.3f%@", hostTimeNowSeconds() - startedAt, sinceChange))
+    }
+}
+
+/// Delivers the silence a `SilenceClock` asks for into a speaker capture's stream. Only
+/// the capture's IO queue calls it.
+private final class SilenceFeeder: @unchecked Sendable {
+    static let tick = DispatchTimeInterval.milliseconds(100)
+
+    private var clock: SilenceClock
+    private let format: AVAudioFormat
+    private let builder: AsyncStream<TimedBuffer>.Continuation
+
+    init(start: Double, format: AVAudioFormat, builder: AsyncStream<TimedBuffer>.Continuation) {
+        self.clock = SilenceClock(start: start)
+        self.format = format
+        self.builder = builder
+    }
+
+    func delivered(hostTime: Double, frames: AVAudioFrameCount) {
+        let overlap = clock.delivered(hostTime: hostTime, seconds: Double(frames) / format.sampleRate, now: hostTimeNowSeconds())
+        // The resampler shifts a buffer that starts inside audio already fed, so a
+        // margin too small for this device shows here.
+        if overlap > 0.001 { emitTrace(String(format: "vo trace: speaker silence overlap=%.3f", overlap)) }
+    }
+
+    func tick() {
+        guard let silence = clock.silence(now: hostTimeNowSeconds(), sampleRate: format.sampleRate),
+              let buffer = makeSilentBuffer(frames: AVAudioFrameCount(silence.frames), format: format) else { return }
+        builder.yield(TimedBuffer(buffer: buffer, hostTime: silence.hostTime))
     }
 }
 

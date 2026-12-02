@@ -1184,8 +1184,8 @@ func feedSilence(
 
 /// Build `frames` of silence in `format`, used to bridge a device-rebind reopen gap (and
 /// the initial offset from sessionStart) so the analyzer's sample timeline stays aligned
-/// with host time (the shared session axis).
-private func makeSilentBuffer(frames: AVAudioFrameCount, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+/// with host time (the shared session axis), and for a speaker capture that went quiet.
+func makeSilentBuffer(frames: AVAudioFrameCount, format: AVAudioFormat) -> AVAudioPCMBuffer? {
     guard frames >= 1 else { return nil }
     guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
     buffer.frameLength = frames
