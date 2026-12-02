@@ -1,8 +1,8 @@
 import Foundation
 import Darwin
 
-/// `--text-filter CMD`: one child process for the whole run that can change or drop
-/// each finalized segment before translation and output.
+/// The child process of `--text-filter CMD`. One runs for the whole run, and it can
+/// change or drop each finalized segment before translation and output.
 ///
 /// vo writes one JSON line per segment to the command's stdin,
 /// `{"id":N,"channel":"mic","lang":"en-US","text":"...","audio":{"start":S,"end":E}}`,
@@ -31,6 +31,8 @@ final class TextFilter: @unchecked Sendable {
     private var nextID = 0
     private var pending: [Pending] = []
     private var inputClosed = false
+    /// Set by `shutdown()`, so a filter that never started stays stopped.
+    private var stopped = false
     private var failure: VoError?
     private var ended = false
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
@@ -71,20 +73,26 @@ final class TextFilter: @unchecked Sendable {
 
     var dependency: any Dependency { TextFilterCommand(filter: self) }
 
-    /// Start the command. Called once per run, before any segment.
+    /// Start the command. Called once per run, before any segment. Throws
+    /// `CancellationError` once `closeInput()` or `shutdown()` has run, since a Ctrl-C
+    /// can come before the run starts the filter.
     func start() throws {
         let path = try executablePath()
-        let process: ExternalEngineProcess
-        do {
-            process = try ExternalEngineProcess.spawn(executable: path, arguments: [])
-        } catch VoError.externalEngineStartFailed(_, let reason) {
-            throw VoError.textFilterFailed(filter: command, reason: "could not start (\(reason))", stderrTail: [])
-        }
         // One writer keeps stdin in the order the ids were given.
         let (stream, lines) = AsyncStream<Data>.makeStream()
-        lock.withLock {
+        // The check and the spawn hold the lock together, so a shutdown cannot fall
+        // between them and miss the process.
+        let process: ExternalEngineProcess = try lock.withLock {
+            if inputClosed || stopped { throw CancellationError() }
+            let process: ExternalEngineProcess
+            do {
+                process = try ExternalEngineProcess.spawn(executable: path, arguments: [])
+            } catch VoError.externalEngineStartFailed(_, let reason) {
+                throw VoError.textFilterFailed(filter: command, reason: "could not start (\(reason))", stderrTail: [])
+            }
             self.process = process
             self.lines = lines
+            return process
         }
         Task.detached {
             for await line in stream {
@@ -160,8 +168,10 @@ final class TextFilter: @unchecked Sendable {
         if let failure = lock.withLock({ failure }) { throw failure }
     }
 
-    /// True when the command ended within `timeout`. For the Ctrl-C drain.
+    /// True when the command ended within `timeout`, or never started. For the Ctrl-C
+    /// drain.
     func waitForEnd(timeout: Duration) async -> Bool {
+        if lock.withLock({ process == nil }) { return true }
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             if lock.withLock({ ended }) { return true }
@@ -173,7 +183,11 @@ final class TextFilter: @unchecked Sendable {
     /// SIGTERM the command, then SIGKILL after `terminationGrace`, and return once it is
     /// reaped. A segment that still waits gets `CancellationError`. Idempotent.
     func shutdown() async {
-        guard let process = lock.withLock({ process }) else { return }
+        let process: ExternalEngineProcess? = lock.withLock {
+            stopped = true
+            return self.process
+        }
+        guard let process else { return }
         await process.terminate(grace: Self.terminationGrace)
         _ = await waitForEnd(timeout: Self.terminationGrace)
     }

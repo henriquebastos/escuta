@@ -418,6 +418,26 @@ struct TextFilterProcessTests {
         #expect(logs.all.first?.hasPrefix("[text-filter] 5 rules from ") == true)
     }
 
+    /// A Ctrl-C before the run starts the filter costs no wait, and the filter does not
+    /// start after it.
+    @Test func filterDoesNotStartAfterCloseOrShutdown() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let closed = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        closed.closeInput()
+        let started = ContinuousClock.now
+        #expect(await closed.waitForEnd(timeout: .seconds(3)))
+        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(throws: CancellationError.self) { try closed.start() }
+
+        let stopped = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        await stopped.shutdown()
+        #expect(throws: CancellationError.self) { try stopped.start() }
+
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!script.exists("pid"))
+    }
+
     /// A cancelled caller stops waiting for an answer that does not come.
     @Test func cancelledCallerStopsWaiting() async throws {
         let script = try FakeFilterScript("cat > /dev/null")
@@ -526,6 +546,7 @@ private func runFiltered(
     filter: TextFilter,
     script: FakeFilterScript,
     seconds: Double = 1.0,
+    beforeRun: ((Pipeline) async -> Void)? = nil,
     duringRun: (@Sendable (Pipeline) async -> Void)? = nil
 ) async throws -> FilteredRun {
     let url = try makeWAV(seconds: seconds, in: script.dir)
@@ -555,6 +576,7 @@ private func runFiltered(
     )
     pipeline.textFilter = filter
     let configured = pipeline
+    await beforeRun?(configured)
 
     let concurrent = duringRun.map { action in Task { await action(configured) } }
     var thrown: Error?
@@ -661,6 +683,24 @@ struct TextFilterPipelineTests {
         #expect(name == "fake")
         // The filter can die before its shell writes its pid, so ask the filter.
         #expect(await filter.waitForEnd(timeout: .zero))
+    }
+
+    /// A Ctrl-C while the dependencies resolve drains at once, and the run then does not
+    /// start the filter.
+    @Test func drainBeforeTheRunKeepsTheFilterStopped() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let engine = ScriptedEngine(segments: [TranscriptSegment(text: "x", start: nil, end: nil, lang: nil, confidence: nil)])
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let run = try await runFiltered(engine: engine, filter: filter, script: script, beforeRun: { pipeline in
+            let started = ContinuousClock.now
+            #expect(await pipeline.drain(timeout: .seconds(3)))
+            #expect(ContinuousClock.now - started < .seconds(1))
+        })
+        #expect(run.error is CancellationError)
+        #expect(run.lines.isEmpty)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!script.exists("pid"))
     }
 
     /// Ctrl-C's drain lets the engine finalize the segment it holds, sends it through
