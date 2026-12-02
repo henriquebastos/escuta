@@ -43,10 +43,12 @@ struct AudioProcessReport: Sendable {
         responsibleLookup: Bool,
         speakerApps: [String],
         excluded: Set<pid_t>,
+        ownPID: pid_t,
         isInstalled: (String) -> Bool
     ) {
-        // Playing processes first, as they are the likely `--speaker-app` targets.
-        self.processes = processes.sorted { ($0.isRunningOutput ? 0 : 1, $0.pid) < ($1.isRunningOutput ? 0 : 1, $1.pid) }
+        // Playing processes first, as they are the likely `--speaker-app` targets. Doctor
+        // itself has an object only because it read the list, so it is not shown.
+        self.processes = processes.filter { $0.pid != ownPID }.sorted { ($0.isRunningOutput ? 0 : 1, $0.pid) < ($1.isRunningOutput ? 0 : 1, $1.pid) }
         self.responsibleLookup = responsibleLookup
         self.speakerApps = speakerApps.map { id in
             SpeakerAppReport(bundleID: id, installed: isInstalled(id), pids: speakerAppPIDs(processes, apps: [id], excluding: excluded))
@@ -132,12 +134,15 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         + whisperKitModelReports(model: doctorWhisperKitModel(engineOptions), hub: HubDownloader().hub)
         + [inspectCachedModel(sileroCachedModel, engine: .whisperkit)]
         + [externalModelReport()]
-    // Reading the process list changes nothing, so doctor stays read-only.
+    // Reading the process list registers doctor as a Core Audio client, which adds its
+    // own process object to the list, so the report leaves that object out. Nothing
+    // else changes.
     let audioProcesses = AudioProcessReport(
         processes: listAudioProcesses(),
         responsibleLookup: responsibleProcessLookupAvailable,
         speakerApps: speakerApps,
         excluded: Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        ownPID: getpid(),
         isInstalled: { isInstalledApp(bundleID: $0) }
     )
 

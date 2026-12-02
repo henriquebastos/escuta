@@ -13,7 +13,8 @@ private func report(speakerApps: [String]) -> AudioProcessReport {
         processes: [say, safariGPU, idleChrome, vo, chromeAudio],
         responsibleLookup: true,
         speakerApps: speakerApps,
-        excluded: [40],
+        excluded: [30, 40],
+        ownPID: 40,
         isInstalled: { $0 != "com.example.Missing" }
     )
 }
@@ -27,7 +28,14 @@ private func json(_ report: AudioProcessReport) throws -> [String: Any] {
 @Suite("Doctor audio processes")
 struct DoctorAudioProcessTests {
     @Test func playingProcessesComeFirstThenByPid() {
-        #expect(report(speakerApps: []).processes.map(\.pid) == [12, 20, 9, 30, 40])
+        #expect(report(speakerApps: []).processes.map(\.pid) == [12, 20, 9, 30])
+    }
+
+    @Test func doctorLeavesOutOnlyItsOwnProcess() throws {
+        let pids = try #require(try json(report(speakerApps: []))["processes"] as? [[String: Any]]).map { $0["pid"] as? Int }
+        #expect(!pids.contains(40))
+        // An excluded pid, as from VO_TAP_EXCLUDE_PIDS, is a real process and stays listed.
+        #expect(pids.contains(30))
     }
 
     @Test func eachProcessHasItsFieldsAndNullForWhatItLacks() throws {

@@ -121,7 +121,7 @@ Debug build of the `speaker-app` branch, macOS 26.6.2, the same clips and browse
 | Silence clock. `--speaker-app dev.herdr.core`, `afplay` of a clip with 39 ms of trailing silence, and an idle helper that opened a Core Audio client 50 ms after the clip ended, so the tap was rebuilt onto processes that do not play | Without the clock the last utterance came at Ctrl-C, 14.4 s after the clip ended. With it, 0.47 s after. |
 | The same clip without the idle helper, with `--speaker-app` and with the global tap, with and without the clock | The last utterance came 0.2 to 0.3 s after the clip ended in all four runs, because a tap that has played keeps delivering zeros. |
 | File mode, `--input` of a three-sentence clip, before and after the silence clock | The same three segments with the same times and confidences. The raw bytes differ between any two runs, also of one binary, because the JSONL key order varies per process, so the check compares the records with sorted keys. |
-| `--doctor` | 41 processes listed, the two playing ones first. `--speaker-app com.example.Missing` gave the not-installed warning. |
+| `--doctor` | 41 processes listed, the two playing ones first. That count included doctor's own process, which a later commit leaves out. `--speaker-app com.example.Missing` gave the not-installed warning. |
 | Validation | `--no-speaker`, `--input` and `"com apple"` each gave their `ValidationError`. |
 
 ## 6 Risks
