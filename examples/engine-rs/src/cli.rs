@@ -1,5 +1,6 @@
-//! Parses `--channel mic|speaker|file --lang <bcp47> [--asr parakeet|whisper]
-//! [--whisper-model <name>] [--model <path>]`, in any order, or
+//! Parses `--channel mic|speaker|file --lang <bcp47> [--mode stream|utterance]
+//! [--asr parakeet|whisper] [--whisper-model <name>] [--model <path>]`, in any
+//! order, or
 //! `--fetch-model` with only the model choice. Unknown `--key value` pairs are
 //! kept aside so main can log and skip them, because vo may pass engine
 //! options that way later.
@@ -8,13 +9,18 @@ use std::path::PathBuf;
 
 use crate::model::{self, Asr};
 
-pub const USAGE: &str = "usage: engine-rs --channel mic|speaker|file --lang <bcp47>
+pub const USAGE: &str = "usage: engine-rs --channel mic|speaker|file --lang <bcp47> [--mode stream|utterance]
                  [--asr parakeet|whisper] [--whisper-model <name>] [--model <path>]
        engine-rs --fetch-model [--asr parakeet|whisper] [--whisper-model <name>]
 
 Reads 16 kHz mono s16le PCM on stdin and writes one JSON line per finalized
 segment on stdout, after one {\"ready\":true} line once the model is
 loaded.
+
+--mode stream (the default) cuts the PCM stream into utterances with an energy
+VAD. --mode utterance takes vo's utterances instead, each one a JSON header
+line {\"start\":S,\"end\":E,\"samples\":N} and N samples, and answers each
+with exactly one JSON line.
 
 --asr picks the recognizer, parakeet (the default, Parakeet TDT 0.6b v3 int8
 ONNX on the CPU) or whisper (whisper.cpp, on the GPU and the Neural Engine).
@@ -51,10 +57,20 @@ impl Channel {
     }
 }
 
+/// How stdin is framed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Continuous PCM, cut by the engine's own VAD.
+    Stream,
+    /// vo's framed utterances, one answer line each.
+    Utterance,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Options {
     pub channel: Channel,
     pub lang: String,
+    pub mode: Mode,
     pub asr: Asr,
     pub model: Option<PathBuf>,
     pub ignored: Vec<(String, String)>,
@@ -71,6 +87,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let mut fetch = false;
     let mut channel = None;
     let mut lang = None;
+    let mut mode = Mode::Stream;
     let mut asr = None;
     let mut whisper_model = None;
     let mut model = None;
@@ -106,6 +123,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             }
             "lang" if value.trim().is_empty() => return Err("--lang is empty".into()),
             "lang" => lang = Some(value),
+            "mode" => {
+                mode = match value.as_str() {
+                    "stream" => Mode::Stream,
+                    "utterance" => Mode::Utterance,
+                    _ => return Err(format!("--mode must be stream or utterance, not '{value}'")),
+                }
+            }
             "asr" => asr = Some(value),
             "whisper-model" => whisper_model = Some(value),
             "model" => model = Some(PathBuf::from(value)),
@@ -114,7 +138,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     let asr = resolve_asr(asr.as_deref(), whisper_model.as_deref())?;
     if fetch {
-        if channel.is_some() || lang.is_some() || model.is_some() || !ignored.is_empty() {
+        if channel.is_some() || lang.is_some() || model.is_some() || mode != Mode::Stream || !ignored.is_empty() {
             return Err("--fetch-model takes no argument but --asr and --whisper-model".into());
         }
         return Ok(Command::FetchModel(asr));
@@ -122,6 +146,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     Ok(Command::Run(Options {
         channel: channel.ok_or("--channel is required")?,
         lang: lang.ok_or("--lang is required")?,
+        mode,
         asr,
         model,
         ignored,
@@ -171,6 +196,15 @@ mod tests {
         assert_eq!(a.lang, "pt-BR");
         assert_eq!(a.asr, Asr::Parakeet);
         assert_eq!(a.model, None);
+        assert_eq!(a.mode, Mode::Stream);
+    }
+
+    #[test]
+    fn mode_utterance_is_taken() {
+        let o = run(&["--channel", "file", "--lang", "und", "--mode", "utterance", "--asr", "whisper"]);
+        assert_eq!(o.mode, Mode::Utterance);
+        assert!(o.ignored.is_empty());
+        assert_eq!(run(&["--mode=stream", "--channel", "mic", "--lang", "und"]).mode, Mode::Stream);
     }
 
     #[test]
@@ -236,6 +270,7 @@ mod tests {
             &["--channel", "mic", "--lang", "en-US", "--asr", "vosk"],
             &["--channel", "mic", "--lang", "en-US", "--asr", "whisper", "--whisper-model", "large"],
             &["--channel", "mic", "--lang", "en-US", "--whisper-model", "tiny"],
+            &["--channel", "mic", "--lang", "en-US", "--mode", "batch"],
         ] {
             assert!(parse(args(list)).is_err(), "{list:?}");
         }
@@ -263,6 +298,7 @@ mod tests {
             &["--fetch-model", "--model", "/m"][..],
             &["--channel", "mic", "--lang", "en-US", "--fetch-model"],
             &["--fetch-model", "--beam", "4"],
+            &["--fetch-model", "--mode", "utterance"],
             &["--fetch-model", "--asr", "whisper", "--whisper-model", "huge"],
         ] {
             assert!(parse(args(list)).is_err(), "{list:?}");
