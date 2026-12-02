@@ -399,6 +399,25 @@ struct TextFilterProcessTests {
         #expect(await thrownError { try await filter.waitUntilEnded() } == nil)
     }
 
+    /// The example in examples/text-filter-words follows the contract: it fixes words,
+    /// drops a segment left without words, and logs on stderr.
+    @Test func exampleWordFilterFollowsTheContract() async throws {
+        let example = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("examples/text-filter-words/fix-words").path
+        let logs = Lines()
+        let filter = TextFilter(command: example, log: { logs.append($0) }, trace: { _ in })
+        let commits = Commits()
+        try filter.start()
+        try await filter.filter(filterSegment("Um, teh para keet model."), commit: { await commits.commit($0) })
+        try await filter.filter(filterSegment("Uh."), commit: { await commits.commit($0) })
+        try await filter.filter(filterSegment("An umbrella, uh, for \"vo dictate\" café"), commit: { await commits.commit($0) })
+        try await filter.finish()
+        #expect(await commits.texts == ["the Parakeet model.", "An umbrella, for \"vo-dictate\" café"])
+        #expect(logs.all.count == 1)
+        #expect(logs.all.first?.hasPrefix("[text-filter] 5 rules from ") == true)
+    }
+
     /// A cancelled caller stops waiting for an answer that does not come.
     @Test func cancelledCallerStopsWaiting() async throws {
         let script = try FakeFilterScript("cat > /dev/null")

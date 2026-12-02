@@ -1,0 +1,7 @@
+# One rule per line, "words = replacement". The words match whole words and ignore
+# case. An empty replacement removes the words, and a segment left empty is dropped.
+teh = the
+vo dictate = vo-dictate
+para keet = Parakeet
+uh =
+um =
