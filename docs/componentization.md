@@ -333,12 +333,13 @@ Decisions:
 - **The prompts read the terminal.** stdin carries the audio, so a prompt that read stdin would read audio or get its end. The prompts open `/dev/tty`. With no controlling terminal, a TTY run keeps the temp transcript and writes its path on stderr. Before, a run that could not prompt discarded it, and with `--input -` that would lose the transcript with no message.
 - **A terminal on stdin is an error.** vo would take the keys for audio. The error gives the ffmpeg example.
 - **Half a sample at the end is dropped**, with one notice on stderr.
+- **`--record-audio` records stdin as `file.wav`**, as for a file. The recording channels come from `--input`, not from the file path.
 - **No format check.** Raw PCM has no header, so vo cannot see a wrong rate, channel count or sample format. Such audio gives a bad transcript. Other formats on stdin are out of scope. ffmpeg converts them.
 - **The TCC re-exec keeps stdin.** `Responsibility.swift` calls `posix_spawn` with no file actions, so the child inherits descriptors 0, 1 and 2. The launcher only waits for the child and never reads stdin. With the release build, the launcher and its child had the same stdin pipe, and the child read it.
 
 Checks:
 
-- The test suite: 382 tests pass, 15 of them new (`StdinInputTests.swift`). They cover the source against a WAV of the same samples, one chunk per call, a chunk filled across short reads, `stop()` during a read, a half sample, a read error, a terminal on stdin, file mode end to end against the WAV, the drain of an open stdin, the read error through the pipeline, and the prompts.
+- The test suite: 442 tests after the merge with text-filter, 16 of them new (`StdinInputTests.swift`, `PromptInputTests.swift`). They cover the source against a WAV of the same samples, one chunk per call, a chunk filled across short reads, `stop()` during a read, a half sample, a read error, a terminal on stdin, file mode end to end against the WAV, the drain of an open stdin, the read error through the pipeline, `--record-audio` of stdin as `file.wav`, and the prompts. `replayingTheRecordingGivesTheSameOffsets` (record-audio) fails in some full runs on `main` too, also without these tests.
 - A deliberate fault: `stop()` without the write to the wake pipe. `stopWakesAWaitingRead` and `drainEndsAnOpenStdin` then failed at their deadlines.
 - The corpus with `parakeet`. For each of the 11 WAV files and the 6 MP3 files, `ffmpeg … -f s16le -ac 1 -ar 16000 - | vo --input -` wrote the same JSONL as `vo --input` on the 16 kHz mono WAV that ffmpeg made from the same file, compared as JSON objects. The release build from `scripts/build.sh` gave the same JSONL through its re-exec.
 - `VO_TRACE_REALTIME=1` on `en-laura-fast`: the same segments and `eof` marks as the WAV, and latencies within 0.06 s.
