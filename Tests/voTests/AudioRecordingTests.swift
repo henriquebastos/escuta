@@ -151,7 +151,9 @@ private func pipeline(
     engine: OnsetEngine,
     renderer: any Renderer,
     inputURL: URL?,
-    recording: AudioRecording?
+    recording: AudioRecording?,
+    speaker: Bool = false,
+    progress: @escaping @Sendable (String) -> Void = { _ in }
 ) -> Pipeline {
     var pipeline = Pipeline(
         engine: engine,
@@ -159,7 +161,7 @@ private func pipeline(
         targetLocales: nil,
         renderer: renderer,
         enableMic: inputURL == nil,
-        enableSpeaker: false,
+        enableSpeaker: inputURL == nil && speaker,
         voiceProcessing: false,
         micDeviceID: nil,
         speakerDeviceUID: nil,
@@ -167,7 +169,7 @@ private func pipeline(
     )
     pipeline.recordAudio = recording
     pipeline.trace = { _ in }
-    pipeline.progress = { _ in }
+    pipeline.progress = progress
     return pipeline
 }
 
@@ -212,6 +214,30 @@ private func outcome(of task: Task<Void, Error>, within seconds: Double = 10) as
     }
     waiter.cancel()
     return box.value
+}
+
+/// Drops every event, for runs whose output a test does not read.
+private actor NullRenderer: Renderer {
+    func handle(_ event: RenderEvent) async {}
+    func flush() async {}
+}
+
+/// Lines a test collects from a pipeline's stderr notices.
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ line: String) { lock.withLock { stored.append(line) } }
+    var all: [String] { lock.withLock { stored } }
+}
+
+/// Poll `condition` until it holds or `seconds` pass.
+private func waitUntil(seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
 }
 
 private final class OutcomeBox: @unchecked Sendable {
@@ -298,7 +324,7 @@ struct AudioRecordingTests {
 
         let engine = OnsetEngine(failsAfterSeconds: 0.5)
         let run = Task {
-            try await pipeline(engine: engine, renderer: JSONLCapture().renderer, inputURL: input, recording: recording).run()
+            try await pipeline(engine: engine, renderer: NullRenderer(), inputURL: input, recording: recording).run()
         }
         guard case .failure(let error)? = await outcome(of: run) else {
             Issue.record("the run did not fail")
@@ -323,7 +349,7 @@ struct AudioRecordingTests {
 
         let engine = OnsetEngine(prepareFailure: EngineFailure())
         await #expect(throws: EngineFailure.self) {
-            try await pipeline(engine: engine, renderer: JSONLCapture().renderer, inputURL: input, recording: recording).run()
+            try await pipeline(engine: engine, renderer: NullRenderer(), inputURL: input, recording: recording).run()
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
@@ -382,6 +408,108 @@ struct AudioRecordingTests {
         for (i, value) in [Int16(-3), 0, 12345].enumerated() { buffer.int16ChannelData![0][i] = value }
         let bytes = int16Samples(buffer, channels: 1)
         #expect(bytes == [0xFD, 0xFF, 0x00, 0x00, 0x39, 0x30])
+    }
+
+    /// A wrong `--input` path fails before the header, so it leaves no file that would
+    /// block the corrected run.
+    @Test func missingInputLeavesNoFile() async throws {
+        let scratch = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let folder = scratch.appendingPathComponent("rec", isDirectory: true)
+        let recording = try AudioRecording.validate(folder.path, channels: [.file])
+        let missing = scratch.appendingPathComponent("missing.wav")
+        await #expect(throws: VoError.self) {
+            try await pipeline(engine: OnsetEngine(), renderer: NullRenderer(), inputURL: missing, recording: recording).run()
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    /// At the size limit the recording stops with one notice and keeps what it has,
+    /// and the engine still gets every sample.
+    @Test func sizeLimitStopsTheRecordingButNotTheRun() async throws {
+        let scratch = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let input = scratch.appendingPathComponent("input.wav")
+        let original = try makeToneWAV(at: input, seconds: 2)
+        let folder = scratch.appendingPathComponent("rec", isDirectory: true)
+        var recording = try #require(try AudioRecording.validate(folder.path, channels: [.file]))
+        recording.maxDataBytes = 8000 * 2
+
+        let engine = OnsetEngine()
+        let output = JSONLCapture()
+        let notices = Lines()
+        try await pipeline(engine: engine, renderer: output.renderer, inputURL: input, recording: recording, progress: { notices.append($0) }).run()
+
+        #expect(engine.received.of(.file).count == original.count)
+        #expect(output.audioRanges().count == 1)
+        let wav = try WAVContents(url: folder.appendingPathComponent("file.wav"))
+        #expect(!wav.samples.isEmpty && wav.samples.count <= 8000)
+        #expect(wav.samples == Array(original.prefix(wav.samples.count)))
+        #expect(notices.all.filter { $0.contains("limit") }.count == 1)
+    }
+
+    /// A live run with both channels writes one file per channel, each with the
+    /// samples of its own engine session.
+    @Test func liveRunRecordsEachChannel() async throws {
+        let scratch = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let recording = try AudioRecording.validate(scratch.path, channels: [.mic, .speaker])
+
+        let engine = OnsetEngine()
+        var live = pipeline(engine: engine, renderer: NullRenderer(), inputURL: nil, recording: recording, speaker: true)
+        live.openCapture = { channel, _ in
+            channel == .mic
+                ? burstCapture([(0.1, (0..<3200).map(toneSample))])
+                : burstCapture([(0.4, (0..<1600).map { -toneSample($0) })])
+        }
+        let run = Task { [live] in try await live.run() }
+        #expect(await waitUntil { engine.received.of(.mic).count >= 4800 && engine.received.of(.speaker).count >= 8000 })
+        #expect(await live.drain(timeout: .seconds(3)))
+        guard case .success? = await outcome(of: run) else {
+            Issue.record("the live run did not end after the drain")
+            return
+        }
+        for channel in [AudioChannel.mic, .speaker] {
+            let wav = try WAVContents(url: scratch.appendingPathComponent("\(channel.rawValue).wav"))
+            #expect(wav.samples == engine.received.of(channel).map(int16Sample))
+        }
+        let mic = try WAVContents(url: scratch.appendingPathComponent("mic.wav")).samples
+        let speaker = try WAVContents(url: scratch.appendingPathComponent("speaker.wav")).samples
+        #expect(mic.contains { $0 > 0 } && !mic.contains { $0 < 0 })
+        #expect(speaker.contains { $0 < 0 } && !speaker.contains { $0 > 0 })
+    }
+
+    /// Ctrl-C can exit before a live channel ends, so `cancel()` closes the files.
+    @Test func cancelClosesTheRecordings() async throws {
+        let scratch = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let recording = try AudioRecording.validate(scratch.path, channels: [.mic])
+
+        let engine = OnsetEngine()
+        var live = pipeline(engine: engine, renderer: NullRenderer(), inputURL: nil, recording: recording)
+        live.openCapture = { _, _ in burstCapture([(0, (0..<1600).map(toneSample))]) }
+        let run = Task { [live] in try await live.run() }
+        #expect(await waitUntil { engine.received.of(.mic).count >= 1600 })
+        #expect(await live.recorders.openCount() == 1)
+        await live.cancel()
+        #expect(await live.recorders.openCount() == 0)
+        run.cancel()
+        _ = await outcome(of: run)
+        #expect(try WAVContents(url: scratch.appendingPathComponent("mic.wav")).samples.count >= 1600)
+    }
+
+    /// A link to nothing is still a file of that name, and opening it would follow it.
+    @Test func danglingLinkIsRejected() throws {
+        let scratch = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let link = scratch.appendingPathComponent("file.wav")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: scratch.appendingPathComponent("nowhere.wav").path)
+        do {
+            _ = try AudioRecording.validate(scratch.path, channels: [.file])
+            Issue.record("a dangling file.wav link was accepted")
+        } catch let error as ValidationError {
+            #expect(error.message.contains(link.path))
+        }
     }
 
     @Test func existingTargetIsRejectedByName() throws {

@@ -12,6 +12,8 @@ import Darwin
 struct AudioRecording: Sendable, Equatable {
     let directory: URL
     let channels: [AudioChannel]
+    /// Tests lower it to reach the limit with a few samples.
+    var maxDataBytes: UInt64 = WAVRecorder.maxDataBytes
 
     func url(for channel: AudioChannel) -> URL {
         directory.appendingPathComponent("\(channel.rawValue).wav", isDirectory: false)
@@ -56,7 +58,7 @@ struct AudioRecording: Sendable, Equatable {
         var recorders: [AudioChannel: WAVRecorder] = [:]
         do {
             for channel in channels {
-                recorders[channel] = try WAVRecorder(url: url(for: channel), notice: notice)
+                recorders[channel] = try WAVRecorder(url: url(for: channel), maxDataBytes: maxDataBytes, notice: notice)
             }
         } catch {
             for recorder in recorders.values { await recorder.close() }
@@ -78,6 +80,13 @@ actor AudioRecorders {
     func closeAll() async {
         for recorder in all { await recorder.close() }
     }
+
+    /// How many files are still open. Tests read it.
+    func openCount() async -> Int {
+        var count = 0
+        for recorder in all where await recorder.isOpen { count += 1 }
+        return count
+    }
 }
 
 /// Writes one channel's engine input as a 16-bit PCM WAV.
@@ -94,6 +103,7 @@ actor WAVRecorder {
     private var descriptor: Int32
     private var format: AVAudioFormat?
     private var dataBytes: UInt64 = 0
+    private let maxDataBytes: UInt64
     private var stopped = false
 
     nonisolated var unownedExecutor: UnownedSerialExecutor {
@@ -104,7 +114,7 @@ actor WAVRecorder {
     static let maxDataBytes = UInt64(UInt32.max) - 36
 
     /// Create the file and fail when it exists, even when it appeared after the check.
-    init(url: URL, notice: @escaping @Sendable (String) -> Void) throws {
+    init(url: URL, maxDataBytes: UInt64 = WAVRecorder.maxDataBytes, notice: @escaping @Sendable (String) -> Void) throws {
         let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else {
             let code = errno
@@ -113,6 +123,7 @@ actor WAVRecorder {
         }
         self.url = url
         self.descriptor = descriptor
+        self.maxDataBytes = min(maxDataBytes, Self.maxDataBytes)
         self.notice = notice
         self.queue = DispatchSerialQueue(label: "vo.record-audio.\(url.lastPathComponent)")
     }
@@ -137,7 +148,7 @@ actor WAVRecorder {
         guard !stopped, let format else { return }
         let bytes = int16Samples(chunk.buffer, channels: Int(format.channelCount))
         guard !bytes.isEmpty else { return }
-        guard dataBytes + UInt64(bytes.count) <= Self.maxDataBytes else {
+        guard dataBytes + UInt64(bytes.count) <= maxDataBytes else {
             stopped = true
             notice("vo: the recording \(url.path) reached the 4 GB limit of a WAV file and stopped. Transcription goes on.")
             return
@@ -152,7 +163,10 @@ actor WAVRecorder {
         }
     }
 
-    /// Close the file. Idempotent, and a write after it is ignored.
+    var isOpen: Bool { descriptor >= 0 }
+
+    /// Close the file. Idempotent, and a write after it is ignored. A file that never
+    /// got its header is removed.
     func close() {
         stopped = true
         closeDescriptor()
