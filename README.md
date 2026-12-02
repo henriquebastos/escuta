@@ -343,7 +343,9 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 $ vo --engine-option segmenter=energy --engine-option energy-threshold=-45
 ```
 
-Each segmenter has its own threshold option. vo refuses the threshold of the segmenter that the run does not use, such as `energy-threshold` with `silero`. A config file can still keep `energy` settings while `--engine-option segmenter=silero` picks Silero for one run.
+Each segmenter has its own threshold option. vo refuses the threshold of the segmenter that the run does not use, such as `energy-threshold` with `silero`. A config file that sets `energy-threshold` must also set `"segmenter": "energy"`. With both in the file, `--engine-option segmenter=silero` still picks Silero for one run.
+
+To find a threshold for your input, run vo with `VO_TRACE_LEVEL=1` and read the `rms=` values on stderr while you speak and while you are silent. The level in dBFS is 20·log10(rms), so `rms=0.01000` is -40 dBFS. Put the threshold between the two levels.
 
 #### External engines
 

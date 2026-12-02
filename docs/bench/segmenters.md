@@ -1,6 +1,6 @@
 # Segmenters on natural speech
 
-`scripts/bench-corpus.sh --engine-option segmenter=<kind>` produced this on 2026-12-02 with debug builds of the `segmenter` branch on an Apple M3 Pro, macOS 26.6.2 (25G83). The engine is `parakeet` with its default options, so only the segmenter changes. The corpus, the metrics and the endpointing are those of [parakeet-endpointing.md](parakeet-endpointing.md). The script points `VO_CONFIG` at a missing file, so a user config changes no number.
+`scripts/bench-corpus.sh --engine-option segmenter=<kind>` produced this on 2026-12-02 with debug builds of commit `4d049d5` of the `segmenter` branch on an Apple M3 Pro, macOS 26.6.2 (25G83). The engine is `parakeet` with its default options, so only the segmenter changes. The corpus, the metrics and the endpointing are those of [parakeet-endpointing.md](parakeet-endpointing.md). The script points `VO_CONFIG` at a missing file, so a user config changes no number. The hysteresis rows of the sweep came from a temporary build of the same commit that read the hysteresis from the environment. After the merge of `main` at `17ee136`, the unpaced records of both segmenters were checked again and were equal.
 
 `silero` is Silero VAD v6.0 over 32 ms windows, the default. `energy` is the RMS level of the same 32 ms windows against `energy-threshold` (default -40 dBFS). A pause starts 3 dB below the threshold. Both feed the same `UtteranceSegmenter`, so every endpointing option applies to both.
 
@@ -17,9 +17,11 @@ Neither run gave an empty utterance.
 
 Energy is worse on every cut metric that counts words. It cuts more often in the middle of a sentence (No stop, Off-reference) and Parakeet then loses or changes a word at the cut. In `en-henrique-standup` it cuts "the other thing is the model download" after "is", and Parakeet writes "mmm" for the hesitation that Silero dropped. Its median latency is 0.06 s lower because the level falls at the end of the last word, before Silero's probability does, so the pause starts earlier.
 
-Energy gets no Silero model. `prepare()` took a median of 0.21 s with energy and 0.28 s with silero over the 22 paced runs, and a run with energy neither checks nor downloads the Silero model.
+Energy gets no Silero model. `prepare()` took a median of 0.21 s with energy and 0.28 s with silero over the 11 paced runs of each segmenter, and a run with energy neither checks nor downloads the Silero model.
 
-Use energy where Silero is not available or where the input is clean close-talk speech. Keep silero for other inputs. Energy cannot tell speech from noise of the same level, and its threshold depends on the input gain.
+Use energy only where the Silero model is not available, and keep silero for all other inputs. Energy lost words on 3 of the 7 clean clips (`en-henrique-standup` 0.0% to 4.5%, `pt-richard-reuniao` 1.1% to 2.2%, `en-george-pauses` 1.1% to 2.3%) and gave the same WER on the 4 others. On the noisy and HFP clips it gave the same WER on 3 of 4, but it merged sentences: `pt-richard-reuniao.noisy` has 5 segments with energy and 11 with silero. The corpus has no real close-talk recording, so energy on close-talk input is not tested. Energy cannot tell speech from noise of the same level, and its threshold depends on the input gain.
+
+The clips are synthetic speech at a normalized level, so -40 dBFS fits their level and maybe not a live microphone. To calibrate the threshold for an input, run vo with `VO_TRACE_LEVEL=1` (any engine) or `VO_TRACE_VAD=1` and read `rms=` in speech and in pauses. The level in dBFS is 20·log10(rms), so `rms=0.01000` is -40 dBFS. Put the threshold between the two levels.
 
 ## Choice of the default threshold
 

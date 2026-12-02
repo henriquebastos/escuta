@@ -7,7 +7,7 @@ import Foundation
 // endpointing options apply to each of them. Only the detector that scores a window
 // and its threshold option change.
 //
-// Future values: a push-to-talk cut and fixed windows. Neither has a user yet.
+// A push-to-talk cut and fixed windows are possible future values. Neither has a user yet.
 
 /// The value of the `segmenter` option.
 enum SegmenterKind: String, CaseIterable, Sendable {

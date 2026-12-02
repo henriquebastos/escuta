@@ -5,7 +5,7 @@ import Foundation
 /// dependency, but any sound as loud as speech opens an utterance, and the threshold
 /// depends on the input gain.
 struct EnergySegmenter: Segmenter {
-    /// On the corpus, speech windows sit at about -20 dBFS and room tone at -45 to -90.
+    /// On the corpus, speech windows sit at about -20 dBFS and room tone at -42 to -90.
     /// Lower thresholds merge sentences into forced cuts, and higher ones split them
     /// (docs/bench/segmenters.md).
     static let defaultThreshold = -40.0
