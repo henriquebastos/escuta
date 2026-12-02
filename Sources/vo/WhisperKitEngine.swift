@@ -92,7 +92,7 @@ struct WhisperKitRecognizer: UtteranceRecognizer {
         _ = try await whisper.value()
     }
 
-    func channelRecognizer() async throws -> any ChannelRecognizer {
+    func channelRecognizer(channel: AudioChannel) async throws -> any ChannelRecognizer {
         WhisperChannelRecognizer(whisper: try await whisper.value(), language: language)
     }
 }

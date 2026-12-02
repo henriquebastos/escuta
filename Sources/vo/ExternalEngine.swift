@@ -54,12 +54,12 @@ struct ExternalEngine: TranscriptionEngine {
 
     /// The command. vo downloads nothing for an external engine, which loads its own
     /// model after it starts, in `transcribe`.
-    var dependencies: [any Dependency] { [ExternalCommand(engine: self)] }
+    var dependencies: [any Dependency] { [ExternalCommand(command: command)] }
 
     func prepare() async throws {}
 
     func executablePath() throws -> String {
-        try resolveExternalEngineExecutable(command, searchPath: ProcessInfo.processInfo.environment["PATH"])
+        try resolveExternalEngineExecutable(command)
     }
 
     func inputFormat() async throws -> AVAudioFormat {
@@ -200,7 +200,7 @@ private func int16Bytes(_ buffer: AVAudioPCMBuffer) -> Data? {
     return Data(bytes: samples, count: Int(buffer.frameLength) * MemoryLayout<Int16>.size)
 }
 
-private func linePreview(_ line: Data) -> String {
+func linePreview(_ line: Data) -> String {
     let text = String(decoding: line, as: UTF8.self)
     return text.count > 200 ? String(text.prefix(200)) + "…" : text
 }
@@ -592,7 +592,7 @@ final class ExternalEngineChildren: @unchecked Sendable {
 }
 
 /// The last `capacity` lines of a child's stderr, for the error that reports its exit.
-private final class LineTail: @unchecked Sendable {
+final class LineTail: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity: Int
     private var buffer: [String] = []
@@ -612,7 +612,7 @@ private final class LineTail: @unchecked Sendable {
 }
 
 /// True for the first `claim` only.
-private final class OnceFlag: @unchecked Sendable {
+final class OnceFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var claimed = false
 
@@ -624,14 +624,20 @@ private final class OnceFlag: @unchecked Sendable {
     }
 }
 
+/// Resolve the command of `external:<cmd>` against this process's `PATH`.
+func resolveExternalEngineExecutable(_ command: String) throws -> String {
+    try resolveExternalEngineExecutable(command, searchPath: ProcessInfo.processInfo.environment["PATH"])
+}
+
 /// The command of an external engine. A run fails before any capture when it cannot run.
 struct ExternalCommand: Dependency {
-    let engine: ExternalEngine
+    /// The text after `external:`, as typed.
+    let command: String
 
-    var name: String { "external engine \(engine.command)" }
+    var name: String { "external engine \(command)" }
 
     func check() async throws -> Bool {
-        _ = try engine.executablePath()
+        _ = try resolveExternalEngineExecutable(command)
         return true
     }
 }
