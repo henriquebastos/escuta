@@ -1,0 +1,415 @@
+@preconcurrency import AVFoundation
+import Darwin
+import Foundation
+import Testing
+@testable import vo
+
+// MARK: - Helpers
+
+/// A temp directory holding one `/bin/sh` fake filter. The script body can use `$DIR`
+/// for the directory, to leave files behind for the test to read.
+private struct FakeFilterScript {
+    let dir: URL
+    let path: String
+
+    init(_ body: String) throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-text-filter-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        path = dir.appendingPathComponent("fake-filter").path
+        let script = "#!/bin/sh\nDIR='\(dir.path)'\n\(body)\n"
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o755)
+    }
+
+    func read(_ name: String) throws -> String {
+        try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    func exists(_ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
+    }
+
+    /// Wait for the script to leave `name` behind, ending in a newline.
+    func waitFor(_ name: String, seconds: Double = 10) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while ContinuousClock.now < deadline {
+            if let text = try? read(name), text.hasSuffix("\n") { return text }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw CancellationError()
+    }
+
+    func pid() async throws -> pid_t {
+        try #require(pid_t(try await waitFor("pid").trimmingCharacters(in: .newlines)))
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+/// A sed filter that answers every line at once. It keeps the id and the text, turns
+/// "teh" into "the", and empties a text that is only "um". It copies its stdin to
+/// `$DIR/in` and writes `$DIR/closed` once its stdin has ended.
+private let sedFilterBody = #"""
+echo $$ > "$DIR/pid"
+tee "$DIR/in" | sed -l -e 's/^{"id":\([0-9]*\),.*"text":"\([^"]*\)".*$/{"id":\1,"text":"\2"}/' -e 's/teh/the/g' -e 's/"text":"um"/"text":""/'
+echo closed > "$DIR/closed"
+"""#
+
+/// Lines written to a log or trace, in order.
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func append(_ line: String) { lock.withLock { lines.append(line) } }
+    var all: [String] { lock.withLock { lines } }
+}
+
+/// What the filter committed, with the seq each commit took.
+private actor Commits {
+    private(set) var all: [(seq: Int, text: String)] = []
+    private let counter = SeqCounter()
+    func commit(_ text: String) async {
+        all.append((await counter.next(), text))
+    }
+    var texts: [String] { all.map(\.text) }
+}
+
+private func filterSegment(
+    _ text: String,
+    channel: AudioChannel = .mic,
+    start: Double? = 0.5,
+    end: Double? = 1.25
+) -> TextFilterSegment {
+    TextFilterSegment(channel: channel, lang: "en-US", text: text, start: start, end: end)
+}
+
+private func processIsGone(_ pid: pid_t) -> Bool {
+    kill(pid, 0) == -1 && errno == ESRCH
+}
+
+/// The reason of a `textFilterFailed`, or nil for any other outcome.
+private func failureReason(_ error: Error?) -> String? {
+    guard case .textFilterFailed(_, let reason, _)? = error as? VoError else { return nil }
+    return reason
+}
+
+/// The error `operation` threw, or nil.
+private func thrownError(_ operation: () async throws -> Void) async -> Error? {
+    do {
+        try await operation()
+        return nil
+    } catch {
+        return error
+    }
+}
+
+/// The result of `operation`, or nil when it has not finished within `seconds`, so a
+/// regression that hangs fails its test instead of stalling the suite.
+private func withDeadline<T: Sendable>(
+    seconds: Double,
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T? {
+    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
+    let work = Task {
+        do {
+            sink.yield(.success(try await operation()))
+        } catch {
+            sink.yield(.failure(error))
+        }
+    }
+    let timer = Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        sink.yield(nil)
+    }
+    var iterator = results.makeAsyncIterator()
+    let first = await iterator.next() ?? nil
+    timer.cancel()
+    guard let first else {
+        work.cancel()
+        return nil
+    }
+    return try first.get()
+}
+
+// MARK: - Lines
+
+@Suite("Text filter lines")
+struct TextFilterLineTests {
+    /// The stdin line has the contract's keys in order, JSON escapes that keep it one
+    /// line, and offsets rounded to milliseconds as in the JSONL record.
+    @Test func inputLineHasTheContractShape() throws {
+        let segment = TextFilterSegment(
+            channel: .speaker, lang: "pt-BR", text: "say \"hi\"\nnow / café 日本", start: 0.125, end: 1.58249)
+        let line = String(decoding: textFilterInputLine(id: 12, segment: segment), as: UTF8.self)
+        #expect(line == #"{"id":12,"channel":"speaker","lang":"pt-BR","text":"say \"hi\"\nnow / café 日本","audio":{"start":0.125,"end":1.582}}"# + "\n")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        #expect(object["text"] as? String == "say \"hi\"\nnow / café 日本")
+    }
+
+    /// A segment without a span has no `audio`, as its record has none.
+    @Test func audioIsLeftOutWithoutASpan() {
+        for (start, end) in [(nil, nil), (0.5, nil), (nil, 1.0)] as [(Double?, Double?)] {
+            let line = textFilterInputLine(id: 0, segment: filterSegment("x", channel: .file, start: start, end: end))
+            #expect(String(decoding: line, as: UTF8.self) == #"{"id":0,"channel":"file","lang":"en-US","text":"x"}"# + "\n")
+        }
+    }
+
+    @Test func answersAreParsed() {
+        #expect(parseTextFilterAnswer(Data(#"{"id":2,"text":"fixed"}"#.utf8)) == .answer(id: 2, text: "fixed"))
+        #expect(parseTextFilterAnswer(Data(#"{"text":" spaced ","id":3,"extra":true}"#.utf8)) == .answer(id: 3, text: "spaced"))
+        #expect(parseTextFilterAnswer(Data(#"{"id":4,"text":""}"#.utf8)) == .answer(id: 4, text: ""))
+        #expect(parseTextFilterAnswer(Data(#"{"id":5,"text":"  "}"#.utf8)) == .answer(id: 5, text: ""))
+    }
+
+    @Test func malformedAnswersSayWhy() {
+        func reason(_ text: String) -> String? {
+            if case .malformed(let reason) = parseTextFilterAnswer(Data(text.utf8)) { return reason }
+            return nil
+        }
+        #expect(reason("") == "it is not JSON")
+        #expect(reason("not json") == "it is not JSON")
+        #expect(reason("[1]") == "it is not a JSON object")
+        #expect(reason(#"{"text":"x"}"#) == "it has no \"id\"")
+        #expect(reason(#"{"id":"1","text":"x"}"#) == "its \"id\" is not an integer")
+        #expect(reason(#"{"id":1.5,"text":"x"}"#) == "its \"id\" is not an integer")
+        #expect(reason(#"{"id":true,"text":"x"}"#) == "its \"id\" is not an integer")
+        #expect(reason(#"{"id":1}"#) == "it has no \"text\"")
+        #expect(reason(#"{"id":1,"text":3}"#) == "its \"text\" is not a string")
+    }
+
+    /// The command is resolved as an external engine's is, with errors that name the
+    /// filter and its flag.
+    @Test func commandIsResolvedWithFilterErrors() throws {
+        let script = try FakeFilterScript("exit 0")
+        defer { script.remove() }
+        let dir = script.dir.path
+        let plain = script.dir.appendingPathComponent("plain").path
+        try "data".write(toFile: plain, atomically: true, encoding: .utf8)
+
+        #expect(try TextFilter(command: script.path).executablePath() == script.path)
+        #expect(try TextFilter(command: "fake-filter", searchPath: "/nonexistent:\(dir)").executablePath() == script.path)
+
+        func message(_ command: String, _ searchPath: String?) -> String? {
+            do {
+                _ = try TextFilter(command: command, searchPath: searchPath).executablePath()
+                return nil
+            } catch {
+                return (error as? VoError)?.description
+            }
+        }
+        #expect(message("\(dir)/missing", nil) == "Text filter \(dir)/missing does not exist.")
+        #expect(message(plain, nil) == "Text filter \(plain) is not an executable file (try chmod +x).")
+        #expect(message("nope", dir) == "Text filter nope was not found in PATH. Give its path, as --text-filter /path/to/nope.")
+    }
+
+    /// The command is a dependency, so a run fails on it before any capture opens.
+    @Test func dependencyCheckFailsForACommandThatCannotRun() async throws {
+        await #expect(throws: VoError.self) {
+            try await resolveDependencies([TextFilter(command: "/nonexistent/filter").dependency])
+        }
+        #expect(try await resolveDependencies([TextFilter(command: "/bin/cat").dependency]).isEmpty)
+    }
+
+    @Test func failureMessageNamesTheFilterAndItsStderr() {
+        let withTail = VoError.textFilterFailed(filter: "fix.sh", reason: "exited with status 3", stderrTail: ["a", "b"])
+        #expect(withTail.description == "Text filter fix.sh exited with status 3.\nIts last stderr lines:\n  a\n  b")
+        let without = VoError.textFilterFailed(filter: "fix.sh", reason: "answered id 7 where vo expected id 0", stderrTail: [])
+        #expect(without.description == "Text filter fix.sh answered id 7 where vo expected id 0. It wrote nothing to stderr.")
+    }
+}
+
+// MARK: - Process
+
+@Suite("Text filter process")
+struct TextFilterProcessTests {
+    /// Each segment goes out as one line with a run-wide id, the answer's text is
+    /// committed, an empty answer commits nothing, and every segment has a trace line.
+    @Test func rewritesAndDropsInOrder() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let traces = Lines()
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { traces.append($0) })
+        let commits = Commits()
+        try filter.start()
+        try await filter.filter(filterSegment("teh cat"), commit: { await commits.commit($0) })
+        try await filter.filter(filterSegment("um", channel: .speaker, start: nil, end: nil), commit: { await commits.commit($0) })
+        try await filter.filter(filterSegment("on teh mat"), commit: { await commits.commit($0) })
+        try await filter.finish()
+
+        #expect(await commits.texts == ["the cat", "on the mat"])
+        #expect(await commits.all.map(\.seq) == [0, 1])
+        #expect(try script.read("in") == [
+            #"{"id":0,"channel":"mic","lang":"en-US","text":"teh cat","audio":{"start":0.5,"end":1.25}}"#,
+            #"{"id":1,"channel":"speaker","lang":"en-US","text":"um"}"#,
+            #"{"id":2,"channel":"mic","lang":"en-US","text":"on teh mat","audio":{"start":0.5,"end":1.25}}"#,
+        ].joined(separator: "\n") + "\n")
+        #expect(script.exists("closed"))
+        let lines = traces.all
+        #expect(lines.count == 3)
+        #expect(lines[0].hasPrefix("vo trace: text-filter id=0 channel=mic time="))
+        #expect(lines[1].hasPrefix("vo trace: text-filter id=1 channel=speaker time="))
+        #expect(lines.map { $0.hasSuffix("dropped=true") } == [false, true, false])
+    }
+
+    /// Two channels that submit at the same time commit in the order the filter got
+    /// their segments, one at a time, and the dropped ones leave no gap in seq.
+    @Test func concurrentChannelsCommitInWriteOrderWithContiguousSeq() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let commits = Commits()
+        try filter.start()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for channel in [AudioChannel.mic, .speaker] {
+                group.addTask {
+                    for i in 0..<25 {
+                        let text = i % 3 == 0 ? "um" : "\(channel.rawValue) \(i)"
+                        try await filter.filter(filterSegment(text, channel: channel), commit: { await commits.commit($0) })
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        try await filter.finish()
+
+        let written = try script.read("in").split(separator: "\n").map { line in
+            (try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["text"] as? String
+        }
+        let all = await commits.all
+        #expect(all.map(\.seq) == Array(0..<all.count))
+        #expect(all.map(\.text) == written.compactMap { $0 }.filter { $0 != "um" })
+        #expect(all.count == 32)
+    }
+
+    @Test func stderrIsForwardedWithAPrefix() async throws {
+        let script = try FakeFilterScript("echo 'loading rules' >&2\n" + sedFilterBody)
+        defer { script.remove() }
+        let logs = Lines()
+        let filter = TextFilter(command: script.path, log: { logs.append($0) }, trace: { _ in })
+        try filter.start()
+        try await filter.filter(filterSegment("x"), commit: { _ in })
+        try await filter.finish()
+        #expect(logs.all == ["[text-filter] loading rules"])
+    }
+
+    /// A crash fails the waiting segment with the status and the last stderr lines.
+    @Test func crashReportsStatusAndLastStderrLines() async throws {
+        let script = try FakeFilterScript(#"""
+        read line
+        for i in 1 2 3 4 5 6 7; do echo "log $i" >&2; done
+        exit 3
+        """#)
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+        let voError = try #require(error as? VoError)
+        guard case .textFilterFailed(let name, let reason, let tail) = voError else {
+            Issue.record("unexpected error \(voError)")
+            return
+        }
+        #expect(name == script.path)
+        #expect(reason == "exited with status 3")
+        #expect(tail == ["log 3", "log 4", "log 5", "log 6", "log 7"])
+        // A later segment gets the same failure at once.
+        #expect(failureReason(await thrownError { try await filter.filter(filterSegment("y"), commit: { _ in }) }) == reason)
+    }
+
+    /// A filter that exits while no segment waits fails the run anyway.
+    @Test func exitWithoutASegmentIsAFailure() async throws {
+        let script = try FakeFilterScript("exit 0")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.waitUntilEnded() }
+        #expect(failureReason(error) == "exited with status 0 before its input ended")
+    }
+
+    @Test func malformedAnswerFails() async throws {
+        let script = try FakeFilterScript("read line\necho 'not json'\ncat > /dev/null")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+        #expect(failureReason(error) == "wrote a stdout line that is not an answer, it is not JSON: not json")
+        // The misbehaving filter is stopped, and its stop is not a second failure.
+        #expect(failureReason(await thrownError { try await filter.waitUntilEnded() }) == failureReason(error))
+    }
+
+    @Test func wrongIdFails() async throws {
+        let script = try FakeFilterScript(#"read line; echo '{"id":7,"text":"x"}'; cat > /dev/null"#)
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+        #expect(failureReason(error) == "answered id 7 where vo expected id 0")
+    }
+
+    @Test func answerWithoutASegmentFails() async throws {
+        let script = try FakeFilterScript(#"echo '{"id":0,"text":"x"}'; cat > /dev/null"#)
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.waitUntilEnded() }
+        #expect(failureReason(error) == "answered id 0 while no segment waited for an answer")
+    }
+
+    /// A filter that reads its input to the end but leaves a segment unanswered failed.
+    @Test func unansweredSegmentAtExitFails() async throws {
+        let script = try FakeFilterScript("cat > /dev/null")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+        try await Task.sleep(for: .milliseconds(100))
+        filter.closeInput()
+        let error = await thrownError { try await waiting.value }
+        #expect(failureReason(error) == "exited with status 0 before it answered segment id 0")
+    }
+
+    /// A filter that closes its stdout but keeps running is stopped after the grace.
+    @Test func closedStdoutWhileRunningFails() async throws {
+        let script = try FakeFilterScript("exec 1>&-\nsleep 30")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let error = await thrownError { try await filter.waitUntilEnded() }
+        #expect(failureReason(error) == "closed its stdout before its input ended")
+    }
+
+    /// Shutdown sends SIGTERM, then SIGKILL to a filter that ignores it. A waiting
+    /// segment is cancelled, and the stop is not a failure.
+    @Test func shutdownKillsAFilterThatIgnoresSIGTERM() async throws {
+        let script = try FakeFilterScript("trap '' TERM\necho $$ > \"$DIR/pid\"\nwhile :; do sleep 0.1; done")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let pid = try await script.pid()
+        let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+
+        let started = ContinuousClock.now
+        await filter.shutdown()
+        let elapsed = ContinuousClock.now - started
+        #expect(elapsed >= .seconds(1.9))
+        #expect(elapsed < .seconds(5))
+        #expect(processIsGone(pid))
+        #expect(await thrownError { try await waiting.value } is CancellationError)
+        #expect(await thrownError { try await filter.waitUntilEnded() } == nil)
+    }
+
+    /// A cancelled caller stops waiting for an answer that does not come.
+    @Test func cancelledCallerStopsWaiting() async throws {
+        let script = try FakeFilterScript("cat > /dev/null")
+        defer { script.remove() }
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        try filter.start()
+        let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.cancel()
+        let outcome = try await withDeadline(seconds: 3) { await thrownError { try await waiting.value } is CancellationError }
+        #expect(outcome == true)
+        await filter.shutdown()
+    }
+}

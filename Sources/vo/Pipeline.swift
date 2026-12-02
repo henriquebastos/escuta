@@ -1247,9 +1247,25 @@ enum VoError: Error, CustomStringConvertible {
     case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
     case dependencyUnreachable(name: String, underlying: Error)
     case dependencyUnavailable(name: String, reason: String)
+    case textFilterNotFound(command: String, searchedPATH: Bool)
+    case textFilterNotExecutable(path: String)
+    case textFilterFailed(filter: String, reason: String, stderrTail: [String])
 
     var description: String {
         switch self {
+        case .textFilterNotFound(let command, let searchedPATH):
+            return searchedPATH
+                ? "Text filter \(command) was not found in PATH. Give its path, as --text-filter /path/to/\(command)."
+                : "Text filter \(command) does not exist."
+
+        case .textFilterNotExecutable(let path):
+            return "Text filter \(path) is not an executable file (try chmod +x)."
+
+        case .textFilterFailed(let filter, let reason, let stderrTail):
+            let head = "Text filter \(filter) \(reason)."
+            guard !stderrTail.isEmpty else { return head + " It wrote nothing to stderr." }
+            return ([head, "Its last stderr lines:"] + stderrTail.map { "  \($0)" }).joined(separator: "\n")
+
         case .externalEngineNotFound(let command, let searchedPATH):
             return searchedPATH
                 ? "External engine \(command) was not found in PATH. Give its path, as external:/path/to/\(command)."
