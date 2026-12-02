@@ -135,6 +135,15 @@ private func withDeadline<T: Sendable>(
     return try first.get()
 }
 
+/// Counts the calls of an injected read.
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    /// The number of this call, from 0.
+    func next() -> Int { lock.withLock { defer { count += 1 }; return count } }
+    var value: Int { lock.withLock { count } }
+}
+
 @Suite("Raw PCM on stdin (--input -)")
 struct RawPCMSourceTests {
     /// The same samples as raw s16le and in a 16-bit WAV reach the engine as the same
@@ -184,6 +193,75 @@ struct RawPCMSourceTests {
         let frames = try await readAll(source).map(\.samples.count)
         await writer.value
         #expect(frames == [100, 50])
+    }
+
+    /// A non-blocking stdin gives EAGAIN when it has no bytes. The read waits in poll
+    /// and tries again, and the pieces still make whole samples.
+    @Test func nonBlockingStdinWrittenInPieces() async throws {
+        let (r, w) = makePipe()
+        #expect(fcntl(r, F_SETFL, fcntl(r, F_GETFL) | O_NONBLOCK) == 0)
+        let samples = testSamples(count: 250)
+        let bytes = littleEndianBytes(samples)
+        // Every other read fails with EAGAIN, as when another reader of the same pipe
+        // took the bytes that poll saw.
+        let calls = CallCounter()
+        let source = try RawPCMSource(fileDescriptor: r, chunkFrames: 100, read: { fd, buffer, count in
+            if calls.next() % 2 == 0 {
+                errno = EAGAIN
+                return -1
+            }
+            return Darwin.read(fd, buffer, count)
+        })
+        // A source that fails closes the read end, so the writer must not die of SIGPIPE.
+        _ = fcntl(w, F_SETNOSIGPIPE, 1)
+        let writer = Task.detached {
+            pieces: for range in [0..<51, 51..<52, 52..<301, 301..<500] {
+                let piece = Array(bytes[range])
+                let written = piece.withUnsafeBytes { write(w, $0.baseAddress!, $0.count) }
+                guard written == piece.count else { break pieces }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            close(w)
+        }
+        let outcome: Result<[ReadBuffer]?, any Error>
+        do { outcome = .success(try await withDeadline(seconds: 10) { try await readAll(source) }) }
+        catch { outcome = .failure(error) }
+        close(r)
+        await writer.value
+        let buffers = try #require(try outcome.get())
+        #expect(buffers.map(\.samples.count) == [100, 100, 50])
+        #expect(buffers.flatMap(\.samples) == samples.map { Float($0) / 32768 })
+        #expect(calls.value > 4)
+    }
+
+    /// macOS poll does not take /dev/null. It is an empty input, not an error.
+    @Test func devNullIsAnEmptyInput() async throws {
+        let fd = open("/dev/null", O_RDONLY)
+        defer { close(fd) }
+        let source = try RawPCMSource(fileDescriptor: fd)
+        let buffers = try #require(try await withDeadline(seconds: 5) { try await readAll(source) })
+        #expect(buffers.isEmpty)
+    }
+
+    /// A descriptor that poll does not take, with no bytes yet, is tried again after a
+    /// pause, not in a loop that holds a core.
+    @Test func unpolledDescriptorWaitsBetweenRetries() async throws {
+        let fd = open("/dev/null", O_RDONLY)
+        defer { close(fd) }
+        let calls = CallCounter()
+        let source = try RawPCMSource(fileDescriptor: fd, read: { _, _, _ in
+            _ = calls.next()
+            errno = EAGAIN
+            return -1
+        })
+        let reading = Task { try await source.nextBuffer() }
+        try await Task.sleep(for: .milliseconds(200))
+        source.stop()
+        let result = try #require(try await withDeadline(seconds: 5) { try await reading.value == nil })
+        #expect(result)
+        // 200 ms at one try per 10 ms is about 20 tries. A spinning loop makes far more.
+        #expect(calls.value >= 2)
+        #expect(calls.value < 100)
     }
 
     /// `stop()` (the Ctrl-C drain) wakes a read that waits for a writer that stays

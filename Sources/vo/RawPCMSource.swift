@@ -27,10 +27,16 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
     /// The format AVAudioFile decodes a 16-bit mono WAV to, so `--input -` and the same
     /// samples in a WAV file feed the engine the same buffers.
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
+    /// `read(2)`. Tests replace it to get the results a real descriptor gives rarely.
+    typealias ReadFunction = @Sendable (Int32, UnsafeMutableRawPointer, Int) -> Int
+    /// How long a read waits before it tries again a descriptor that poll does not take
+    /// and that has no bytes yet.
+    static let unpolledRetryMilliseconds: Int32 = 10
 
     private let fileDescriptor: Int32
     private let chunkFrames: Int
     private let notice: @Sendable (String) -> Void
+    private let readBytes: ReadFunction
     private let queue = DispatchQueue(label: "vo.raw-pcm-input")
     private let wakeRead: Int32
     private let wakeWrite: Int32
@@ -44,7 +50,8 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
     init(
         fileDescriptor: Int32 = STDIN_FILENO,
         chunkFrames: Int = 4096,
-        notice: @escaping @Sendable (String) -> Void = emitProgress
+        notice: @escaping @Sendable (String) -> Void = emitProgress,
+        read: @escaping ReadFunction = { Darwin.read($0, $1, $2) }
     ) throws {
         var fds: [Int32] = [0, 0]
         guard pipe(&fds) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -57,6 +64,7 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
         self.fileDescriptor = fileDescriptor
         self.chunkFrames = chunkFrames
         self.notice = notice
+        self.readBytes = read
     }
 
     deinit {
@@ -94,16 +102,21 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: wanted)
         var count = 0
         reading: while count < wanted {
+            let polled: Bool
             switch try waitForInput() {
             case .stopped: break reading
-            case .readable: break
+            case .readable(let p): polled = p
             }
-            let n = bytes.withUnsafeMutableBytes { read(fileDescriptor, $0.baseAddress! + count, wanted - count) }
+            let n = bytes.withUnsafeMutableBytes { readBytes(fileDescriptor, $0.baseAddress! + count, wanted - count) }
             if n > 0 {
                 count += n
             } else if n == 0 {
                 ended = true
                 break
+            } else if errno == EAGAIN, !polled {
+                // poll returns at once for this descriptor, so without a pause the loop
+                // would spin at full CPU until the writer sends bytes.
+                waitForWake(milliseconds: Self.unpolledRetryMilliseconds)
             } else if errno == EINTR || errno == EAGAIN {
                 continue
             } else {
@@ -130,7 +143,13 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
         return timed
     }
 
-    private enum Wait { case readable, stopped }
+    /// `polled` is false when poll did not wait for the descriptor to be readable.
+    private enum Wait { case readable(polled: Bool), stopped }
+
+    private func waitForWake(milliseconds: Int32) {
+        var wake = pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0)
+        _ = poll(&wake, 1, milliseconds)
+    }
 
     private func waitForInput() throws -> Wait {
         while true {
@@ -150,9 +169,9 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
                 // descriptor is read without the wait, so only a stop during the read
                 // waits for the writer.
                 guard fcntl(fileDescriptor, F_GETFD) != -1 else { throw POSIXError(.EBADF) }
-                return .readable
+                return .readable(polled: false)
             }
-            if fds[0].revents != 0 { return .readable }
+            if fds[0].revents != 0 { return .readable(polled: true) }
         }
     }
 }
