@@ -1200,12 +1200,15 @@ func makeSilentBuffer(frames: AVAudioFrameCount, format: AVAudioFormat) -> AVAud
 }
 
 /// Convert one PCM buffer to the analyzer's preferred format. Handles sample-rate conversion.
-private func convertBuffer(_ source: AVAudioPCMBuffer, to dstFormat: AVAudioFormat) -> AVAudioPCMBuffer? {
+func convertBuffer(_ source: AVAudioPCMBuffer, to dstFormat: AVAudioFormat) -> AVAudioPCMBuffer? {
     let srcFormat = source.format
     if srcFormat == dstFormat {
         return source
     }
     guard let converter = AVAudioConverter(from: srcFormat, to: dstFormat) else { return nil }
+    // Without downmix a stereo source keeps only its left channel, so speech panned
+    // right, from a speaker tap or a stereo mic or file, never reached the engine.
+    converter.downmix = true
 
     let ratio = dstFormat.sampleRate / srcFormat.sampleRate
     let outCapacity = AVAudioFrameCount(Double(source.frameLength) * ratio + 1024)

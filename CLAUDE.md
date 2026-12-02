@@ -51,7 +51,7 @@ the engine in order, a failed `prepare()` stops the capture and is the error thr
 `prepare()` is reported before a failed capture, a model to download is fetched after one notice
 and before the capture opens, a failed download opens no capture, a Ctrl-C during `prepare()` keeps the captured audio, and two channels share one
 `sessionStart`, and a speaker-app change rebuilds the speaker capture in the same session with no device notice), the
-`ChannelDrain` in `ChannelDrainTests`, the speaker-app matching in `SpeakerAppsTests` (own bundle ID, dot-child,
+`ChannelDrain` in `ChannelDrainTests`, the stereo to mono downmix of `convertBuffer` in `ConvertBufferTests`, the speaker-app matching in `SpeakerAppsTests` (own bundle ID, dot-child,
 responsible app, no partial-prefix match, the excluded pids, the add-only change decision, the live tap update and
 its rebuild fallback, the waiting, update and rebuild notices, `--speaker-app` validation, app names, with the bundle ID winning, a name of two apps and the label), the `--doctor` audio process report and its JSON in
 `DoctorAudioProcessTests`, the speaker `SilenceClock` in `SilenceClockTests`, the rebind reason in `RebindBoxTests`, the `VO_TRACE_VAD` line fields in `SileroVADTraceTests`, the `UtteranceSegmenter` driven by scripted per-frame speech probabilities (re-framing any chunk size,
