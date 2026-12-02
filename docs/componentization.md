@@ -272,15 +272,20 @@ This answers open question 10.2. Raw audio out is a flag of the normal run, `--r
 
 What it does:
 
-- Each channel writes one WAV: `DIR/mic.wav` and `DIR/speaker.wav` in a live run, `DIR/file.wav` with `--input`. vo creates `DIR` when it is missing.
+- Each channel writes one WAV. A live run writes `DIR/mic.wav` and `DIR/speaker.wav`, and a run with `--input` writes `DIR/file.wav`. vo creates `DIR` when it is missing.
 - The file holds the samples that the resampler sends to the engine input, so it includes the silence padding from `sessionStart` and the silence that bridges a device rebind. Sample 0 is `sessionStart`, and `vo --input DIR/mic.wav` gives the same `audio.start` and `audio.end`.
 - The format is 16-bit PCM WAV at the engine input rate, with the channel count of the engine input. Every engine takes mono.
 - A file that exists is never overwritten. The check runs before the TCC re-exec and is a `ValidationError` that names the file.
-- Nothing goes to stdout. The TTY banner names the files.
+- Nothing goes to stdout. The TTY banner names the files. Without a TTY, one stderr line names them.
 
 Where it sits:
 
-- `AudioRecording.swift` holds the new code. The hooks are small: one field and two closes in `Pipeline.run()` and `cancel()`, a `begin` and `sendToEngine` in the two resamplers, the flag in `Vo.swift`, and the check and the banner line in `Listen.swift`.
+- `AudioRecording.swift` holds the new code. The hooks in the other files are small:
+  - `Pipeline` has two new fields, `recordAudio` (the folder and the channels) and `recorders` (the open files).
+  - `Pipeline.run()` opens the files after the dependencies. The rest of the old `run()` moved into `runChannels`, which `run()` wraps in a `do`/`catch` that closes every file on success and on error. `cancel()` also closes every file.
+  - `runChannel` and `runFileChannel` take the channel's `WAVRecorder` and pass it to their resampler. Each resampler calls `begin` when it knows the engine input format and sends every chunk through `sendToEngine`. `runFileChannel` calls `begin` after the input file opens.
+  - `AudioInputBuffer.send` returns whether the chunk can still reach the engine.
+  - `Vo.swift` has the flag. `Listen.swift` has the check, the banner line and the stderr line, and passes the recording to the pipeline.
 - The recorder is a side output of the resampler, the last audio stage before the engine. In the terms of section 5.1 it is an audio sink. It is not a component behind a protocol, because it has one member and no option (section 9, cost against value).
 
 Decisions:
@@ -289,23 +294,29 @@ Decisions:
 - **An existing file stops the run, with a `ValidationError` that names it.** A recording is the raw input of a session that cannot be repeated. A numbered name or a time stamp folder would hide the mistake, and a prompt does not work in JSONL mode. The files are also opened with `O_EXCL`, so a file that appears after the check is not overwritten either (`VoError.audioRecordingFailed`).
 - **The files open after the dependencies and before any capture.** A run that stops on a dependency leaves no file, and the first captured sample is recorded.
 - **The header is complete after every write.** `WAVRecorder` writes the data with `pwrite` and then the two sizes in the header. So the file is valid after the drain, EOF, an error and a kill, and closing it only releases the descriptor. The cost is two 4-byte writes per buffer.
-- **Writes run on the recorder's own serial queue.** `WAVRecorder` is an actor with a `DispatchSerialQueue` executor, so a blocking write never runs on an audio thread or on the cooperative pool. The resampler sends a chunk to the engine first and then awaits the write. So the disk never delays the engine, and at most one buffer per channel waits for the disk. A slow disk slows the resampler, and the live capture stream holds the audio, as it does while the engine prepares.
+- **Writes run on the recorder's own serial queue.** `WAVRecorder` is an actor with a `DispatchSerialQueue` executor, so a blocking write never runs on an audio thread or on the cooperative pool. The resampler sends a chunk to the engine first and then awaits the write. So a write never delays the chunk it records, and at most one buffer per channel waits for the disk. A slow disk slows the next send, and live audio waits in the capture stream, as it does while the engine prepares.
 - **What "fed" means.** `AudioInputBuffer.send` now returns false when `finish()` dropped the chunk, and such a chunk is not recorded. A chunk that is in the queue when an engine stops reading early is recorded, so the file can be up to eight chunks longer than what such an engine read.
-- **A file that the engine never fed is removed.** The header needs the sample rate, and the rate is known only after `prepare()`. If `prepare()` fails, or Ctrl-C ends a file run during `prepare()`, vo removes the empty file instead of leaving an invalid one.
+- **A file without a whole header is removed.** The header needs the sample rate, and the rate is known only after `prepare()`. If `prepare()` fails, or Ctrl-C ends a file run during `prepare()`, vo removes the empty file instead of leaving an invalid one. A file run writes the header only after the input file opens, so a wrong `--input` path leaves no file that would block the corrected run. A failed header write also removes the file.
 - **A write failure does not stop the transcription.** vo prints one line on stderr and stops that recording. The 4 GB limit of a WAV file (about 37 hours at 16 kHz) does the same.
 - **Float samples scale by 32768.** AVAudioFile reads 16-bit samples back with the same scale, so a float input that came from a 16-bit file is written back exactly. Values beyond full scale clip, and a value that is not finite becomes 0.
 
 Checks:
 
-- New tests in `AudioRecordingTests`: in file mode with a fake engine, the WAV holds the samples that the engine got (and those of the 16-bit input file). A live run with a fake capture that starts 0.3 s after `sessionStart` and has a 0.3 s gap records the silence, and the same engine on the WAV with `--input` gives the same offsets. A failed engine leaves a valid WAV, a failed `prepare()` leaves no file, the header is complete after every write, and an existing file is never overwritten. `AudioInputBufferTests` checks the result of `send`.
-- Deliberate fault: the live resampler sent its silence padding without recording it. `replayingTheRecordingGivesTheSameOffsets` failed on the samples, the padding length and the replay offsets.
-- With the debug build, `parakeet` on `en-dialogue.wav` and on `en-george-pauses.mp3` (resampled from 44.1 kHz), then again with `--input` on the recorded `file.wav`: the records have the same `audio` and the same text. With an `external:` command that copies its stdin, the data of `file.wav` is byte for byte the bytes the command got. Ctrl-C during a paced file run left a valid WAV of 8.448 s, and the last segment ended at 8.436 s. A second run into the same folder failed with the `ValidationError`.
+- The new tests are in `AudioRecordingTests`. In file mode with a fake engine, the WAV holds the samples that the engine got (and those of the 16-bit input file). A live run with a fake capture that starts 0.3 s after `sessionStart` and has a 0.3 s gap records the silence, and the same engine on the WAV with `--input` gives the same offsets. A failed engine leaves a valid WAV, and a failed `prepare()` or a missing input file leaves no file. The size limit (lowered for the test) stops the recording with one notice while the engine still gets every sample. A live run with fake mic and speaker captures writes each channel's samples to its own file. `cancel()` closes the files. The header is complete after every write, and neither an existing file nor a dangling link is overwritten. `AudioInputBufferTests` checks the result of `send`.
+- Deliberate faults, each of which failed its test:
+  - The live resampler sent its silence padding without recording it. `replayingTheRecordingGivesTheSameOffsets` failed on the samples, the padding length and the replay offsets.
+  - `begin` before the input file opens (`missingInputLeavesNoFile`).
+  - The size check against the fixed limit instead of the recorder's (`sizeLimitStopsTheRecordingButNotTheRun`).
+  - `cancel()` without closing the files (`cancelClosesTheRecordings`).
+  - The existence check with `fileExists`, which follows a link (`danglingLinkIsRejected`).
+  - The speaker channel given the mic recorder (`liveRunRecordsEachChannel`).
+- With the debug build, `parakeet` ran on `en-dialogue.wav` and on `en-george-pauses.mp3` (resampled from 44.1 kHz), then again with `--input` on the recorded `file.wav`. The records have the same `audio` and the same text. With an `external:` command that copies its stdin, the data of `file.wav` is byte for byte the bytes the command got. Ctrl-C during a paced file run left a valid WAV of 8.448 s, and the last segment ended at 8.436 s. A second run into the same folder failed with the `ValidationError`.
 
 Not checked:
 
 - A live run. The microphone and Audio Recording grants were not used. The live path is covered by the fake capture test only.
 - `apple`. Its input format comes from `SpeechAnalyzer` and was not seen on this machine.
-- A full disk and the 4 GB limit.
+- A full disk, a failed header write, and the real 4 GB limit.
 
 ## 8 What ffmpeg can replace
 

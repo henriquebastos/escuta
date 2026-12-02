@@ -269,7 +269,7 @@ struct Pipeline {
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
     let inputURL: URL?
-    /// `--record-audio`: one WAV per channel of the samples fed to the engine.
+    /// `--record-audio`, one WAV per channel of the samples fed to the engine.
     var recordAudio: AudioRecording? = nil
     /// The open recordings, closed when `run()` ends and by `cancel()`.
     let recorders: AudioRecorders = AudioRecorders()
@@ -325,7 +325,8 @@ struct Pipeline {
 
         // Opened after the dependencies, so a run that stops on one leaves no file, and
         // before any capture, so the first sample is recorded. A WAV is valid after
-        // every write, so closing it here and in cancel() only releases it.
+        // every write, so closing it here and in cancel() releases it, and removes a
+        // file that never got a format because the engine got no audio.
         let recordings = try await recordAudio?.open(notice: progress) ?? [:]
         await recorders.register(recordings.values)
         do {

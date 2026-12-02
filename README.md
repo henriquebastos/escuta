@@ -196,8 +196,8 @@ $ vo --input ~/rec/standup/mic.wav --engine whisperkit > again.jsonl
 - The file holds the samples after the resampler. It includes the silence that aligns the channel to the session start and the silence that fills the gap of a device switch. Sample 0 is the session start, so `vo --input DIR/mic.wav` gives the same `audio.start` and `audio.end` as the live run. Use it to try another engine or other engine options on the same audio.
 - `vo` writes the WAV header after each buffer, so the file is valid after Ctrl-C, after the end of the input, after an error, and after a crash.
 - `vo` never overwrites a file. If `DIR/mic.wav` (or another file of the run) exists, the run stops at once with an error that names the file.
-- If the engine never gets any audio (it failed to load), `vo` removes the empty file. If a write fails (for example, the disk is full), `vo` prints one line on stderr, stops the recording, and continues the transcription.
-- `vo` writes nothing about the recording to stdout. The TTY banner names the files.
+- If the engine never gets any audio (it failed to load, or the `--input` file did not open), `vo` removes the empty file. If a write fails (for example, the disk is full), `vo` prints one line on stderr, stops the recording, and continues the transcription.
+- `vo` writes nothing about the recording to stdout. The TTY banner names the files. Without a TTY, one line on stderr names them.
 
 ### Bidirectional translation
 

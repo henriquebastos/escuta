@@ -41,7 +41,7 @@ struct Vo: AsyncParsableCommand {
     @Option(name: .long, help: "Transcribe an on-disk audio file instead of live mic / speaker. Any format AVAudioFile can read (wav, m4a, mp3, caf, …). Runs as fast as the analyzer allows. Mutually exclusive with --no-mic / --no-speaker / --voice-processing / --select-device.")
     var input: String?
 
-    @Option(name: .long, help: ArgumentHelp("Record the audio each channel feeds the engine into DIR, as mic.wav and speaker.wav, or file.wav with --input. 16-bit PCM mono WAV at the engine input rate, sample 0 at the session start, so `vo --input DIR/mic.wav` gives the same audio offsets. DIR is created if missing, and an existing file is never overwritten.", valueName: "dir"))
+    @Option(name: .long, help: ArgumentHelp("Record the audio each channel feeds the engine into DIR, one WAV per channel (mic.wav, speaker.wav, or file.wav with --input). 16-bit PCM mono WAV at the engine input rate, sample 0 at the session start, so `vo --input DIR/mic.wav` gives the same audio offsets. DIR is created if missing, and an existing file is never overwritten.", valueName: "dir"))
     var recordAudio: String?
 
     // MARK: - Diagnostic

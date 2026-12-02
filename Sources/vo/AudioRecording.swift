@@ -94,7 +94,7 @@ actor AudioRecorders {
 /// The writes run on the actor's own serial queue, never on an audio thread or the
 /// cooperative pool, and the resampler awaits each one, so at most one buffer per
 /// channel waits for the disk. The header gets the data size after every write, so
-/// the file is a valid WAV at any moment: after the Ctrl-C drain, after EOF, after an
+/// the file is a valid WAV at any moment, after the Ctrl-C drain, after EOF, after an
 /// error, and after a kill.
 actor WAVRecorder {
     nonisolated let url: URL
@@ -276,7 +276,8 @@ func int16Sample(_ value: Float) -> Int16 {
 }
 
 /// Send one buffer to the engine input, and record it when the engine can still read
-/// it. The send comes first, so the disk never delays the engine.
+/// it. The send comes first, so a write never delays the chunk it records. A slow disk
+/// slows the next send, and live audio waits in the capture stream.
 func sendToEngine(_ buffer: AVAudioPCMBuffer, input: PCMInput, recorder: WAVRecorder?) async {
     let chunk = PCMChunk(buffer: buffer)
     if await input.send(chunk) { await recorder?.write(chunk) }
