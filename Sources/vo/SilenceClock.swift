@@ -39,6 +39,7 @@ struct SilenceClock {
 
     /// Records a real buffer of `frames` at `hostTime`. Returns the frames to drop and the
     /// host time to stamp on the rest, or nil when the silence already covered all of it.
+    @discardableResult
     mutating func admit(hostTime: Double, frames: Int, sampleRate: Double, now: Double) -> Admission? {
         lastRealDelivery = now
         guard sampleRate > 0, silenceLast, hostTime < deliveredEnd else {
