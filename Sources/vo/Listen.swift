@@ -17,6 +17,7 @@ func runListen(
     voiceProcessing: Bool,
     selectDevice: Bool,
     input: String?,
+    textFilter textFilterCommand: String? = nil,
     transcript: String?,
     summary: Bool = false,
     summaryOut: String? = nil,
@@ -40,6 +41,10 @@ func runListen(
         guard mic || speaker else {
             throw ValidationError("Cannot disable both mic and speaker. Drop one of --no-mic / --no-speaker.")
         }
+    }
+
+    if let textFilterCommand, textFilterCommand.trimmingCharacters(in: .whitespaces).isEmpty {
+        throw ValidationError("--text-filter needs a command.")
     }
 
     if summary {
@@ -215,6 +220,7 @@ func runListen(
         inputURL: inputURL
     )
     configuredPipeline.speakerApps = speakerApps
+    configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
     let pipeline = configuredPipeline
 
     let startedAt = Date()

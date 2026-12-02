@@ -284,6 +284,9 @@ struct Pipeline {
     var trace: @Sendable (String) -> Void = emitTrace
     /// Where the download notice goes.
     var progress: @Sendable (String) -> Void = emitProgress
+    /// `--text-filter`. Every finalized segment passes through it before `seq`,
+    /// translation and output.
+    var textFilter: TextFilter? = nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -317,13 +320,42 @@ struct Pipeline {
         // Every dependency is on disk before any capture opens or any component loads.
         // A download is never recorded, and a dependency the run cannot have (a
         // translation model only System Settings installs) fails it before any download.
-        try await resolveDependencies(engine.dependencies + translationDependencies, notify: progress)
+        try await resolveDependencies(
+            engine.dependencies + translationDependencies + (textFilter.map { [$0.dependency] } ?? []),
+            notify: progress)
 
+        if let textFilter {
+            try await runFiltered(through: textFilter, counter: counter)
+        } else {
+            try await runChannels(counter: counter)
+        }
+        await renderer.handle(.eof)
+        await renderer.flush()
+    }
+
+    /// Run the channels with the filter started first and ended after them. A filter
+    /// that fails while no segment waits still fails the run at once.
+    private func runFiltered(through textFilter: TextFilter, counter: SeqCounter) async throws {
+        try textFilter.start()
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await self.runChannels(counter: counter)
+                    try await textFilter.finish()
+                }
+                group.addTask { try await textFilter.waitUntilEnded() }
+                for try await _ in group {}
+            }
+        } catch {
+            await textFilter.shutdown()
+            throw error
+        }
+    }
+
+    private func runChannels(counter: SeqCounter) async throws {
         if let inputURL {
             try await prepareRun()
             try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
-            await renderer.handle(.eof)
-            await renderer.flush()
             return
         }
 
@@ -353,9 +385,6 @@ struct Pipeline {
             }
             for try await _ in group {}
         }
-
-        await renderer.handle(.eof)
-        await renderer.flush()
     }
 
     /// The translation model of every pair. It cannot be fetched headlessly, so its
@@ -387,8 +416,14 @@ struct Pipeline {
     /// Ending the input lets `run()` return, so the caller has to own finalization
     /// before calling this (Listen.swift claims its FinalizeGate first).
     func drain(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
         await stops.stopAll()
-        return await drains.drain(timeout: timeout)
+        let drained = await drains.drain(timeout: timeout)
+        // The filter's input closes only after the last segment, so a channel that is
+        // still running leaves it to `cancel()`.
+        guard let textFilter, drained else { return drained }
+        textFilter.closeInput()
+        return await textFilter.waitForEnd(timeout: deadline - .now)
     }
 
     /// Stop every registered audio source, then let the engine release what would
@@ -396,7 +431,9 @@ struct Pipeline {
     /// `drain(timeout:)`, or alone on a repeat Ctrl-C that exits at once.
     func cancel() async {
         await stops.stopAll()
+        async let filterStopped: Void? = textFilter?.shutdown()
         await engine.shutdown()
+        _ = await filterStopped
     }
 
     // MARK: - Per-channel
@@ -585,7 +622,6 @@ struct Pipeline {
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))
             case .finalized(let segment):
-                let seq = await counter.next()
                 let srcLang = segment.lang ?? configuredSourceLang
                 // The renderer formats offsets through Int(_:), which traps on a
                 // non-finite value, so no engine's offset reaches it unguarded.
@@ -599,21 +635,33 @@ struct Pipeline {
                 // Waiting for one would hold the ordered commit, and every later chunk,
                 // until EOF, so the renderer commits it untranslated instead.
                 let lane = lanes.lane(forSource: srcLang)
-                await renderer.handle(.finalized(
-                    channel: channel,
-                    seq: seq,
-                    source: segment.text,
-                    timing: ChunkTiming(
-                        timestamp: timestampFor(start),
-                        audioStart: start,
-                        audioEnd: end
-                    ),
-                    confidence: segment.confidence,
-                    srcLangOverride: srcLang,
-                    dstLangOverride: dstLangByLocale[srcLang],
-                    awaitsTranslation: lane != nil
-                ))
-                lane?.builder.yield(TranslationItem(seq: seq, text: segment.text))
+                let renderer = renderer
+                let timing = ChunkTiming(timestamp: timestampFor(start), audioStart: start, audioEnd: end)
+                let dstLang = dstLangByLocale[srcLang]
+                let confidence = segment.confidence
+                // seq is assigned at commit, so a segment the text filter drops leaves no
+                // gap, and the filter's one answer order sets the order across channels.
+                let commit: @Sendable (String) async -> Void = { text in
+                    let seq = await counter.next()
+                    await renderer.handle(.finalized(
+                        channel: channel,
+                        seq: seq,
+                        source: text,
+                        timing: timing,
+                        confidence: confidence,
+                        srcLangOverride: srcLang,
+                        dstLangOverride: dstLang,
+                        awaitsTranslation: lane != nil
+                    ))
+                    lane?.builder.yield(TranslationItem(seq: seq, text: text))
+                }
+                if let textFilter {
+                    try await textFilter.filter(
+                        TextFilterSegment(channel: channel, lang: srcLang, text: segment.text, start: start, end: end),
+                        commit: commit)
+                } else {
+                    await commit(segment.text)
+                }
             }
         }
     }

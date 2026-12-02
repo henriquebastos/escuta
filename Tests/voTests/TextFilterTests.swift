@@ -413,3 +413,271 @@ struct TextFilterProcessTests {
         await filter.shutdown()
     }
 }
+
+// MARK: - Pipeline
+
+/// Engine with a scripted transcript: it yields `.ready`, reads its input (slowly when
+/// `chunkDelay` is set), and finalizes `segments` once the input ends. With
+/// `holdsStreamOpen` it never ends its stream.
+private struct ScriptedEngine: TranscriptionEngine {
+    static let optionSchema: [EngineOptionSpec] = []
+    let name = "fake"
+    var segments: [TranscriptSegment] = []
+    var chunkDelay: Duration? = nil
+    var holdsStreamOpen = false
+    let consumed = ConsumedSeconds()
+
+    func prepare() async throws {}
+
+    func inputFormat() async throws -> AVAudioFormat {
+        AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    }
+
+    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
+        AsyncThrowingStream { events in
+            let session = Task {
+                events.yield(.ready)
+                for await chunk in input {
+                    await consumed.add(Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate)
+                    if let chunkDelay { try? await Task.sleep(for: chunkDelay) }
+                    if holdsStreamOpen { break }
+                }
+                if holdsStreamOpen { try? await Task.sleep(for: .seconds(3600)) }
+                for segment in segments { events.yield(.finalized(segment)) }
+                events.finish()
+            }
+            events.onTermination = { _ in session.cancel() }
+        }
+    }
+}
+
+private actor ConsumedSeconds {
+    private(set) var seconds = 0.0
+    func add(_ s: Double) { seconds += s }
+}
+
+/// The source texts the transcript sink got, in commit order.
+private final class RecordingSink: TranscriptSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var chunks: [CommittedChunk] = []
+    var needsRecord: Bool { false }
+    func commit(_ chunk: CommittedChunk) { lock.withLock { chunks.append(chunk) } }
+    func flush() async {}
+    var sources: [String] { lock.withLock { chunks.map(\.source) } }
+}
+
+private func makeWAV(seconds: Double, in dir: URL) throws -> URL {
+    let url = dir.appendingPathComponent("input.wav")
+    let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: 16000,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+    ]
+    let frames = AVAudioFrameCount(seconds * 16000)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+    buffer.frameLength = frames
+    do {
+        let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
+    }
+    return url
+}
+
+private struct FilteredRun: Sendable {
+    let lines: [[String: String]]
+    let seqs: [Int]
+    let sinkSources: [String]
+    let error: (any Error)?
+}
+
+/// Run `Pipeline` in file mode through `filter`, with a same-language translation pair
+/// so `dst` echoes the text the translation lane got, and return what reached stdout and
+/// the transcript sink.
+private func runFiltered(
+    engine: ScriptedEngine,
+    filter: TextFilter,
+    script: FakeFilterScript,
+    seconds: Double = 1.0,
+    duringRun: (@Sendable (Pipeline) async -> Void)? = nil
+) async throws -> FilteredRun {
+    let url = try makeWAV(seconds: seconds, in: script.dir)
+    let pipe = Pipe()
+    let sink = RecordingSink()
+    let renderer = StreamRenderer(
+        mode: .jsonl,
+        engineName: engine.name,
+        sourceLang: "en-US",
+        targetLang: "en-US",
+        translationEnabled: true,
+        showChannelLabel: false,
+        out: pipe.fileHandleForWriting,
+        sinks: [sink]
+    )
+    var pipeline = Pipeline(
+        engine: engine,
+        sourceLocales: [Locale(identifier: "en-US")],
+        targetLocales: [Locale(identifier: "en-US")],
+        renderer: renderer,
+        enableMic: false,
+        enableSpeaker: false,
+        voiceProcessing: false,
+        micDeviceID: nil,
+        speakerDeviceUID: nil,
+        inputURL: url
+    )
+    pipeline.textFilter = filter
+    let configured = pipeline
+
+    let concurrent = duringRun.map { action in Task { await action(configured) } }
+    var thrown: Error?
+    do {
+        try await configured.run()
+        await concurrent?.value
+    } catch {
+        concurrent?.cancel()
+        thrown = error
+        await renderer.handle(.eof)
+        await renderer.flush()
+    }
+    try? pipe.fileHandleForWriting.close()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    try? pipe.fileHandleForReading.close()
+    let objects = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
+        (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+    }
+    return FilteredRun(
+        lines: objects.map { object in
+            [
+                "src": (object["src"] as? [String: Any])?["text"] as? String ?? "",
+                "dst": (object["dst"] as? [String: Any])?["text"] as? String ?? "",
+            ]
+        },
+        seqs: objects.compactMap { $0["seq"] as? Int },
+        sinkSources: sink.sources,
+        error: thrown
+    )
+}
+
+@Suite("Text filter through Pipeline file mode")
+struct TextFilterPipelineTests {
+    /// A fix reaches the JSONL, the translation and the transcript sink, and a dropped
+    /// segment leaves no gap in seq.
+    @Test func fixesReachEveryOutputAndDropsLeaveNoSeqGap() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let engine = ScriptedEngine(segments: [
+            TranscriptSegment(text: "teh one", start: 0.25, end: 0.5, lang: nil, confidence: nil),
+            TranscriptSegment(text: "um", start: 0.5, end: 0.6, lang: nil, confidence: nil),
+            TranscriptSegment(text: "two", start: nil, end: nil, lang: nil, confidence: nil),
+        ])
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let run = try await runFiltered(engine: engine, filter: filter, script: script)
+
+        #expect(run.error == nil)
+        #expect(run.seqs == [0, 1])
+        #expect(run.lines == [["src": "the one", "dst": "the one"], ["src": "two", "dst": "two"]])
+        #expect(run.sinkSources == ["the one", "two"])
+        #expect(try script.read("in") == [
+            #"{"id":0,"channel":"file","lang":"en-US","text":"teh one","audio":{"start":0.25,"end":0.5}}"#,
+            #"{"id":1,"channel":"file","lang":"en-US","text":"um","audio":{"start":0.5,"end":0.6}}"#,
+            #"{"id":2,"channel":"file","lang":"en-US","text":"two"}"#,
+        ].joined(separator: "\n") + "\n")
+        #expect(script.exists("closed"))
+    }
+
+    /// A filter that fails on a segment fails the run with its error.
+    @Test func filterFailureFailsTheRun() async throws {
+        let script = try FakeFilterScript("read line\necho 'broken rules' >&2\nexit 2")
+        defer { script.remove() }
+        let engine = ScriptedEngine(segments: [TranscriptSegment(text: "x", start: nil, end: nil, lang: nil, confidence: nil)])
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let run = try await runFiltered(engine: engine, filter: filter, script: script)
+        guard case .textFilterFailed(_, let reason, let tail)? = run.error as? VoError else {
+            Issue.record("expected textFilterFailed, got \(String(describing: run.error))")
+            return
+        }
+        #expect(reason == "exited with status 2")
+        #expect(tail == ["broken rules"])
+        #expect(run.lines.isEmpty)
+    }
+
+    /// A filter that dies while no segment waits fails the run at once, even when the
+    /// engine would never end on its own.
+    @Test func filterDeathFailsTheRunWhileNoSegmentWaits() async throws {
+        let script = try FakeFilterScript("exit 1")
+        defer { script.remove() }
+        let engine = ScriptedEngine(holdsStreamOpen: true)
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let outcome = try await withDeadline(seconds: 10) {
+            failureReason(try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5).error)
+        }
+        let reason = try #require(outcome, "run() did not return after the filter died")
+        #expect(reason == "exited with status 1")
+    }
+
+    /// Ctrl-C's drain lets the engine finalize the segment it holds, sends it through
+    /// the filter, then closes the filter's stdin and waits for it to exit.
+    @Test func drainClosesTheFilterAfterTheLastSegment() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let engine = ScriptedEngine(
+            segments: [TranscriptSegment(text: "teh held", start: 0.5, end: 1.0, lang: nil, confidence: nil)],
+            chunkDelay: .milliseconds(50)
+        )
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let drained = DrainOutcome()
+        let outcome = try await withDeadline(seconds: 20) {
+            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
+                while await engine.consumed.seconds < 1.0 {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                // A loaded machine can take seconds to start the shell, which would
+                // spend the drain timeout before the filter reads anything.
+                _ = try? await script.pid()
+                await drained.record(await pipeline.drain(timeout: .seconds(3)))
+                await pipeline.cancel()
+            })
+        }
+        let run = try #require(outcome, "run() did not return after the drain")
+        #expect(run.error == nil)
+        #expect(run.lines == [["src": "the held", "dst": "the held"]])
+        #expect(await drained.complete == true)
+        #expect(script.exists("closed"))
+        #expect(processIsGone(try await script.pid()))
+        // The drain ended the input before the file did.
+        #expect(await engine.consumed.seconds < 29)
+    }
+
+    /// Ctrl-C's cancel stops the filter with the engine.
+    @Test func cancelStopsTheFilter() async throws {
+        let script = try FakeFilterScript("echo $$ > \"$DIR/pid\"\ntrap '' TERM\nwhile :; do sleep 0.1; done")
+        defer { script.remove() }
+        let engine = ScriptedEngine(holdsStreamOpen: true)
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let stopped = DrainOutcome()
+        let run = Task {
+            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
+                guard let pid = try? await script.pid() else { return }
+                await pipeline.cancel()
+                await stopped.record(processIsGone(pid))
+            })
+        }
+        let outcome = try await withDeadline(seconds: 10) {
+            while await stopped.complete == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return await stopped.complete
+        }
+        run.cancel()
+        _ = try? await run.value
+        #expect(outcome == true)
+    }
+}
+
+private actor DrainOutcome {
+    private(set) var complete: Bool?
+    func record(_ value: Bool) { complete = value }
+}
