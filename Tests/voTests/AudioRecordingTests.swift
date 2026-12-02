@@ -135,9 +135,10 @@ private struct OnsetEngine: TranscriptionEngine {
 /// A live capture that delivers `bursts` at once when opened. Each burst's first
 /// sample has the host time of the open plus its offset, so the pipeline pads the
 /// time before it and between bursts with silence.
-private func burstCapture(_ bursts: [(offset: Double, samples: [Float])]) -> LiveCapture {
+private func burstCapture(_ bursts: [(offset: Double, samples: [Float])], openedAt: OpenTime? = nil) -> LiveCapture {
     let (stream, continuation) = AsyncStream<TimedBuffer>.makeStream()
     let opened = hostTimeNowSeconds()
+    openedAt?.set(opened)
     for burst in bursts {
         for start in stride(from: 0, to: burst.samples.count, by: 160) {
             let slice = Array(burst.samples[start..<min(start + 160, burst.samples.count)])
@@ -145,6 +146,14 @@ private func burstCapture(_ bursts: [(offset: Double, samples: [Float])]) -> Liv
         }
     }
     return LiveCapture(stream: stream, stop: { continuation.finish() })
+}
+
+/// The host time a `burstCapture` opened at, which its burst offsets count from.
+private final class OpenTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened: Double?
+    func set(_ value: Double) { lock.withLock { opened = value } }
+    var value: Double? { lock.withLock { opened } }
 }
 
 private func pipeline(
@@ -287,7 +296,9 @@ struct AudioRecordingTests {
         let liveEngine = OnsetEngine()
         let live = JSONLCapture()
         var livePipeline = pipeline(engine: liveEngine, renderer: live.renderer, inputURL: nil, recording: recording)
-        livePipeline.openCapture = { _, _ in burstCapture([(0.3, first), (1.1, second)]) }
+        let openedAt = OpenTime()
+        livePipeline.openCapture = { _, _ in burstCapture([(0.3, first), (1.1, second)], openedAt: openedAt) }
+        let runStarted = hostTimeNowSeconds()
         let run = Task { [livePipeline] in try await livePipeline.run() }
         let deadline = ContinuousClock.now + .seconds(10)
         while liveEngine.received.of(.mic).count < Int(1.1 * sampleRate) + second.count, ContinuousClock.now < deadline {
@@ -303,8 +314,14 @@ struct AudioRecordingTests {
         let wav = try WAVContents(url: wavURL)
         let got = liveEngine.received.of(.mic)
         #expect(wav.samples == got.map(int16Sample))
+        // The padding runs from sessionStart to the first sample, 0.3 s after the
+        // capture opened. sessionStart is taken after run() starts and before the
+        // capture opens, and a loaded machine can put time between the two.
         let padding = wav.samples.prefix { $0 == 0 }.count
-        #expect(abs(padding - Int(0.3 * sampleRate)) < 400)
+        let opened = try #require(openedAt.value)
+        let shortest = Int(0.3 * sampleRate) - 1
+        let longest = Int(((opened - runStarted) + 0.3) * sampleRate) + 1
+        #expect(padding >= shortest && padding <= longest, "padding \(padding) outside \(shortest)...\(longest)")
         let liveRanges = live.audioRanges()
         #expect(liveRanges.count == 1)
 
