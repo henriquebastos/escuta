@@ -444,6 +444,8 @@ private struct ScriptedEngine: TranscriptionEngine {
     var segments: [TranscriptSegment] = []
     var chunkDelay: Duration? = nil
     var holdsStreamOpen = false
+    /// Thrown after `.ready`, before any input is read.
+    var failure: VoError? = nil
     let consumed = ConsumedSeconds()
 
     func prepare() async throws {}
@@ -456,6 +458,10 @@ private struct ScriptedEngine: TranscriptionEngine {
         AsyncThrowingStream { events in
             let session = Task {
                 events.yield(.ready)
+                if let failure {
+                    events.finish(throwing: failure)
+                    return
+                }
                 for await chunk in input {
                     await consumed.add(Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate)
                     if let chunkDelay { try? await Task.sleep(for: chunkDelay) }
@@ -635,6 +641,26 @@ struct TextFilterPipelineTests {
         }
         let reason = try #require(outcome, "run() did not return after the filter died")
         #expect(reason == "exited with status 1")
+    }
+
+    /// An engine error with a filter set fails the run with that error and stops the
+    /// filter, which would otherwise wait on its stdin forever.
+    @Test func engineFailureStopsTheFilter() async throws {
+        let script = try FakeFilterScript(sedFilterBody)
+        defer { script.remove() }
+        let engine = ScriptedEngine(failure: .dependencyUnavailable(name: "fake", reason: "broken"))
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
+        let outcome = try await withDeadline(seconds: 15) {
+            try await runFiltered(engine: engine, filter: filter, script: script).error
+        }
+        let error = try #require(outcome, "run() did not return after the engine failed")
+        guard case .dependencyUnavailable(let name, _)? = error as? VoError else {
+            Issue.record("expected the engine's error, got \(String(describing: error))")
+            return
+        }
+        #expect(name == "fake")
+        // The filter can die before its shell writes its pid, so ask the filter.
+        #expect(await filter.waitForEnd(timeout: .zero))
     }
 
     /// Ctrl-C's drain lets the engine finalize the segment it holds, sends it through

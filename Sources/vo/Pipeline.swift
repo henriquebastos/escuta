@@ -340,7 +340,14 @@ struct Pipeline {
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    try await self.runChannels(counter: counter)
+                    do {
+                        try await self.runChannels(counter: counter)
+                    } catch {
+                        // The other task waits for the filter to end, and a filter
+                        // waits on its stdin, so a channel error has to stop it.
+                        await textFilter.shutdown()
+                        throw error
+                    }
                     try await textFilter.finish()
                 }
                 group.addTask { try await textFilter.waitUntilEnded() }
