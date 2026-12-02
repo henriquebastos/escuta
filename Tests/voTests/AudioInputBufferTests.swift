@@ -64,4 +64,29 @@ struct AudioInputBufferTests {
         await buffer.finish()
         #expect(await consumer.value == nil)
     }
+
+    /// `send` tells whether its item can still reach the consumer: taken at once,
+    /// queued, or let in by a take, but not dropped by `finish()` before or during the
+    /// wait. `--record-audio` records only the items that return true.
+    @Test func sendReportsWhetherTheItemReachesTheConsumer() async {
+        let buffer = AudioInputBuffer<Int>(capacity: 1)
+        let consumer = Task { await buffer.next() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await buffer.send(0))
+        #expect(await consumer.value == 0)
+
+        #expect(await buffer.send(1))
+        let admitted = Task { await buffer.send(2) }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await buffer.next() == 1)
+        #expect(await admitted.value)
+
+        let dropped = Task { await buffer.send(3) }
+        try? await Task.sleep(for: .milliseconds(50))
+        await buffer.finish()
+        #expect(await dropped.value == false)
+        #expect(await buffer.send(4) == false)
+        #expect(await buffer.next() == 2)
+        #expect(await buffer.next() == nil)
+    }
 }
