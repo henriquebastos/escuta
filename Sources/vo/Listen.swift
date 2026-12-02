@@ -138,8 +138,11 @@ func runListen(
     // e.g. piped JSONL run or summary view), skip the temp file entirely so we don't
     // burn disk I/O writing bytes we know we are about to discard, and don't leave a
     // large temp behind on a SIGKILL.
-    let canSaveTranscript = transcript != nil || (isTTY && !isSummaryView && canPromptForLog())
-    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript) : nil
+    // With `--input -` stdin carries the audio, so the prompts read the terminal.
+    let prompt = PromptInput.forRun(stdinCarriesAudio: stdinCarriesAudio)
+    let savePolicy = transcriptSavePolicy(isTTY: isTTY, isSummaryView: isSummaryView, canPrompt: canPromptForLog(prompt), stdinCarriesAudio: stdinCarriesAudio)
+    let canSaveTranscript = transcript != nil || savePolicy != .none
+    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript, prompt: prompt) : nil
 
     // If we throw out of this function before finalizeSession runs (e.g. the pipeline
     // errors mid-stream), make sure no temp file is left behind. In explicit mode we
@@ -281,6 +284,8 @@ func runListen(
             let count = await renderer.utteranceCount
             await finalizeSession(
                 sessionLog: sessionLog,
+                savePolicy: savePolicy,
+                prompt: prompt,
                 isTTY: isTTY,
                 count: count,
                 duration: Date().timeIntervalSince(startedAt),
@@ -305,6 +310,8 @@ func runListen(
         let count = await renderer.utteranceCount
         await finalizeSession(
             sessionLog: sessionLog,
+            savePolicy: savePolicy,
+            prompt: prompt,
             isTTY: isTTY,
             count: count,
             duration: Date().timeIntervalSince(startedAt),
@@ -343,6 +350,8 @@ private actor FinalizeGate {
 /// Called from both the SIGINT handler and the natural-completion path.
 private func finalizeSession(
     sessionLog: SessionLog?,
+    savePolicy: TranscriptSavePolicy,
+    prompt: PromptInput,
     isTTY: Bool,
     count: Int,
     duration: TimeInterval,
@@ -350,12 +359,18 @@ private func finalizeSession(
     isSummaryView: Bool = false
 ) async {
     if let sessionLog {
-        // Gate the save prompt on isTTY (renderer mode), not just on canPromptForLog().
-        // When in isSummaryView, don't show the interactive prompt on STDOUT to preserve
+        // The policy gates the save prompt on isTTY (renderer mode), not just on
+        // canPromptForLog(). In isSummaryView it never prompts on STDOUT, to preserve
         // the clean live summary view.
-        let canPrompt = isTTY && !isSummaryView && canPromptForLog()
-        let status = resolveSessionLog(sessionLog: sessionLog, canPrompt: canPrompt)
-        if isTTY && !isSummaryView {
+        let status = resolveSessionLog(
+            sessionLog: sessionLog,
+            canPrompt: savePolicy == .ask,
+            prompt: prompt,
+            keepUnasked: savePolicy == .keep
+        )
+        if savePolicy == .keep, let status {
+            emitProgress(status)
+        } else if isTTY && !isSummaryView {
             if let status { print(status) }
         } else if let status, sessionLog.isExplicit {
             FileHandle.standardError.write(Data((status + "\n").utf8))
