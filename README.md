@@ -11,6 +11,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Live translation via [`TranslationSession`](https://developer.apple.com/documentation/translation/translationsession) (on-device)
 - Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--engine apple --src en-US,ja-JP --dst ja-JP,en-US` in one process)
 - Mic and system speaker captured as separate channels
+- Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome and Safari; meeting apps are not verified yet)
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Strict source-order output, even when translations arrive out of order
 - `Ctrl-C` finalizes the utterance in progress before exiting
@@ -138,6 +139,29 @@ By default `vo` captures from the system default microphone and output device an
 `--select-device` instead prompts you to pick the mic and speaker device at startup and pins the choice, so a later system-default change is ignored and the chosen device stays in use. The picker writes its menu to stderr and reads your choice from stdin, so `vo --select-device --json > out.jsonl` keeps stdout pure JSONL while you select. It needs a terminal for stdin and stderr, so it errors out when stdin is piped.
 
 A pinned device that is unplugged mid-session goes quiet rather than rebuilding, so re-run `vo` to pick a new one. The startup banner shows which device each channel is using, with a `(default)` or `[pinned]` note.
+
+### Capturing one app
+
+`--speaker-app BUNDLE_ID` makes the speaker channel capture only that app's audio instead of the whole system output, so a notification sound or a video in another app does not reach the transcript. Repeat it for more apps. Their audio is mixed into the one speaker channel, and the JSONL `channel` stays `speaker`.
+
+```console
+$ vo --no-mic --speaker-app com.google.Chrome
+$ vo --speaker-app com.google.Chrome --speaker-app com.apple.Safari
+```
+
+Chrome and Safari were checked live. Meeting apps such as Zoom (`us.zoom.xos`) and Teams are not verified yet, because their call audio can come from a process that these rules do not find. Run `vo --doctor --speaker-app <bundle-id>` during the app's test sound first (see `LIVE.md`).
+
+An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app ID` shows which processes a run would take now.
+
+If the app plays nothing yet, the speaker channel waits for it, with one notice on stderr. When the app starts a new audio process, `vo` rebuilds its tap and says so on stderr.
+
+It has these limits.
+
+- Matching a helper to its app uses a private macOS call. If a macOS release removes it, `vo` says so at startup and takes only processes whose own bundle ID matches, which misses Safari's WebKit processes.
+- A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long.
+- A process started from a terminal (`say`, `afplay`) has no bundle ID and belongs to the terminal app, so `--speaker-app` with the terminal's bundle ID takes every sound from that terminal.
+- `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. Whether the app's audio is also taken when the app plays on another output device is not verified.
+- `--speaker-app` needs the speaker channel, so it cannot go with `--no-speaker` or `--input`.
 
 ### Voice processing
 
@@ -310,6 +334,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
 | `--no-speaker` | (off, speaker on) | Disable system audio capture |
+| `--speaker-app <bundle-id>` | (none, whole system output) | Capture only this app's audio, with its helper processes, on the speaker channel. Repeatable (see Capturing one app) |
 | `--select-device` | off | Interactively pick (and pin) the mic / speaker device at startup. Needs a terminal |
 | `--voice-processing` | off | Apply echo cancellation on mic input |
 | `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
@@ -319,7 +344,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--summary-prompt <prompt>` | (none) | Custom prompt or instructions for the AI summary |
 | `--doctor` | | Print full environment diagnostics and exit |
 
-`vo --doctor` lists supported locales, installed speech models, each engine's models with their status, location and size, available translation languages, and audio input devices. Run it first if something behaves unexpectedly.
+`vo --doctor` lists supported locales, installed speech models, each engine's models with their status, location and size, available translation languages, audio input devices, and the processes that have opened audio with their bundle IDs. Run it first if something behaves unexpectedly.
 
 ## Requirements
 
@@ -360,6 +385,8 @@ Run `vo --doctor` first. It reports the macOS version, which speech models are i
 **Nothing is transcribed.** Check the TCC permissions. `vo` needs Microphone, Speech Recognition, and (unless `--no-speaker`) Audio Recording. If you denied any, enable them under System Settings > Privacy & Security, then restart `vo`. Also confirm the grants reached `vo` itself. The signed `scripts/build.sh` and Homebrew binaries claim `vo`'s own TCC identity, so the grants attach to the `vo` entry; a plain `swift build` binary has no embedded usage descriptions and runs under the launching terminal's identity instead, so its grants attach to your terminal app, which is easy to overlook. Prefer the signed binary. Finally, make sure `--src` matches the spoken language; on the first run for a locale `vo` blocks while it downloads the speech model (a `Downloading speech model <locale>…` line on stderr).
 
 **The speaker side transcribes nothing while the mic works.** Look at the startup banner. The `speaker` line names the output device `vo` is capturing from, and `vo` only hears audio that actually plays through that device. If an app (a meeting client, for instance) is set to output to a different device than the one shown, its audio never reaches `vo`. Point the app's output at the same device, or pin the right one with `--select-device`. Restarting `vo` alone does not help when the system default never changed, because `vo` re-reads that same default on each launch.
+
+**`--speaker-app` transcribes nothing.** Run `vo --doctor --speaker-app <bundle-id>` while the app plays. If it lists no pid, the app plays through a process that neither carries the app's bundle ID nor is charged to the app. Look for the process with `●` in the `out` column and pass its bundle ID instead.
 
 **A device disappears mid-session and that channel goes quiet.** An unpinned channel follows the system default and rebuilds on the new one automatically. A channel pinned with `--select-device` does not follow, so an unplugged pinned device stays silent. Re-run `vo` to pick another.
 

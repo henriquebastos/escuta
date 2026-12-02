@@ -13,6 +13,7 @@ func runListen(
     json: Bool,
     mic: Bool,
     speaker: Bool,
+    speakerApps speakerAppArguments: [String] = [],
     voiceProcessing: Bool,
     selectDevice: Bool,
     input: String?,
@@ -21,6 +22,7 @@ func runListen(
     summaryOut: String? = nil,
     summaryPrompt: String? = nil
 ) async throws {
+    let speakerAppIDs = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
@@ -91,6 +93,18 @@ func runListen(
     // single-source mode the defaults are what JSONL uses, so pass the actual id.
     let primarySource = sourceLocales[0]
     let primaryTarget = targetLocales?[0]
+
+    // After the re-exec, so the notices are printed once.
+    var speakerApps: SpeakerApps?
+    if !speakerAppIDs.isEmpty {
+        if !responsibleProcessLookupAvailable {
+            emitProgress("vo: this macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed.")
+        }
+        for id in speakerAppIDs where !isInstalledApp(bundleID: id) {
+            emitProgress("vo: no installed app has the bundle ID \(id). vo still follows the processes that match it.")
+        }
+        speakerApps = SpeakerApps(apps: speakerAppIDs)
+    }
 
     // Resolve pinned devices before any capture starts. Done after the re-exec so the
     // prompt runs once in the disclaimed child (which owns stdin), and before the
@@ -188,7 +202,7 @@ func runListen(
         }
     }
 
-    let pipeline = Pipeline(
+    var configuredPipeline = Pipeline(
         engine: engine,
         sourceLocales: sourceLocales,
         targetLocales: targetLocales,
@@ -200,6 +214,8 @@ func runListen(
         speakerDeviceUID: selectedDevices.speakerDeviceUID,
         inputURL: inputURL
     )
+    configuredPipeline.speakerApps = speakerApps
+    let pipeline = configuredPipeline
 
     let startedAt = Date()
     if isTTY {
@@ -216,6 +232,7 @@ func runListen(
                 targetLocales: targetLocales,
                 mic: mic,
                 speaker: speaker,
+                speakerApps: speakerAppIDs,
                 micDevice: deviceLabels.mic,
                 speakerDevice: deviceLabels.speaker
             )
@@ -404,6 +421,7 @@ private func printBanner(
     targetLocales: [Locale]?,
     mic: Bool,
     speaker: Bool,
+    speakerApps: [String],
     micDevice: CaptureDeviceLabel?,
     speakerDevice: CaptureDeviceLabel?
 ) {
@@ -423,7 +441,11 @@ private func printBanner(
         let label = (channel == .mic) ? "mic" : "speaker"
         let padded = label.padding(toLength: max(labelWidth, label.count), withPad: " ", startingAt: 0)
         let note = device.pinned ? "[pinned]" : "(default)"
-        print("  \(ansi256(channel.tint256, padded))  \(device.name) \(ansi256(244, note))")
+        // With speaker apps the output device only clocks the tap, so the apps lead.
+        let source = channel == .speaker && !speakerApps.isEmpty
+            ? "\(speakerApps.joined(separator: ", ")), clocked by \(device.name)"
+            : device.name
+        print("  \(ansi256(channel.tint256, padded))  \(source) \(ansi256(244, note))")
     }
     if mic, let micDevice { deviceLine(.mic, micDevice) }
     if speaker, let speakerDevice { deviceLine(.speaker, speakerDevice) }

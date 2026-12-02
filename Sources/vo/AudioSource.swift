@@ -181,21 +181,32 @@ final class SpeakerCapture: @unchecked Sendable {
     let stream: AsyncStream<TimedBuffer>
     /// Invoked once if the default output device changes out from under the aggregate.
     var onDeviceLost: (@Sendable () -> Void)?
+    /// Invoked once when a `--speaker-app` app starts an audio process this tap lacks.
+    var onSpeakerAppsChanged: (@Sendable () -> Void)?
     private let builder: AsyncStream<TimedBuffer>.Continuation
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
     private var deviceListener: DefaultDeviceChangeListener?
+    private var processListener: SpeakerAppProcessListener?
+    private var silenceTimer: DispatchSourceTimer?
     // When set, the aggregate anchors to this output device instead of the system
-    // default. Pinning also suppresses the default-change listener below.
+    // default. Pinning also suppresses the default-change listener below. With speaker
+    // apps the device is the clock. Apple documents that a tap without a device UID
+    // takes the process's output on every device, but that is not verified for an app
+    // that plays on a device other than this one.
     private let outputDeviceUID: String?
+    // When set, the tap mixes only these apps' audio processes instead of the whole
+    // system output.
+    private let speakerApps: SpeakerApps?
     // Runs the IOProc off Core Audio's real-time IO thread: the block deep-copies
     // and yields into an AsyncStream, neither of which is safe on the RT thread.
     private let ioQueue = DispatchQueue(label: "vo.spk.audio")
 
-    init(outputDeviceUID: String? = nil) {
+    init(outputDeviceUID: String? = nil, speakerApps: SpeakerApps? = nil) {
         self.outputDeviceUID = outputDeviceUID
+        self.speakerApps = speakerApps
         let (s, b) = AsyncStream<TimedBuffer>.makeStream()
         self.stream = s
         self.builder = b
@@ -214,10 +225,24 @@ final class SpeakerCapture: @unchecked Sendable {
     }
 
     private func startUnchecked() async throws {
-        // Global system-output tap. vo never plays audio, so there is nothing of
-        // our own to exclude from the mix. A live simulation excludes the player that
-        // stands in for the user's voice, so its audio reaches only the mic.
-        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
+        let startedAt = hostTimeNowSeconds()
+        // A pid whose object did not resolve is not in the tap, so it stays out of the
+        // tapped list too, and a later object for it still rebuilds the tap.
+        let tapped = tappableProcesses(speakerApps?.pidsToTap() ?? [], object: audioProcessObject(pid:))
+        let tappedPIDs = tapped.map(\.pid)
+        let tapDescription: CATapDescription
+        if speakerApps != nil {
+            tapDescription = CATapDescription(stereoMixdownOfProcesses: tapped.map(\.object))
+            // Restore adds any new process with a tapped bundle ID, from any app, so a
+            // tap of Safari's WebKit GPU process would also take Mail's. vo follows the
+            // processes itself instead.
+            tapDescription.isProcessRestoreEnabled = false
+        } else {
+            // Global system-output tap. vo never plays audio, so there is nothing of
+            // our own to exclude from the mix. A live simulation excludes the player that
+            // stands in for the user's voice, so its audio reaches only the mic.
+            tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
+        }
         tapDescription.uuid = UUID()
         tapDescription.muteBehavior = .unmuted
         tapDescription.isPrivate = true
@@ -233,7 +258,7 @@ final class SpeakerCapture: @unchecked Sendable {
         let outputUID = try outputDeviceUID ?? defaultOutputDeviceUID()
         let aggregateUID = UUID().uuidString
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "vo-system-tap",
+            kAudioAggregateDeviceNameKey: speakerApps == nil ? "vo-system-tap" : "vo-app-tap",
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -261,6 +286,8 @@ final class SpeakerCapture: @unchecked Sendable {
         }
 
         let builder = self.builder
+        let firstBuffer = speakerApps.map { FirstBufferTrace(speakerApps: $0, startedAt: startedAt) }
+        let silence = SilenceFeeder(start: startedAt, format: format, builder: builder)
         var procID: AudioDeviceIOProcID?
         status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregate, ioQueue) { _, inInputData, inInputTime, _, _ in
             // The no-copy buffer aliases Core Audio's IO memory; downstream consumers
@@ -272,7 +299,9 @@ final class SpeakerCapture: @unchecked Sendable {
             // back to the current host time otherwise so the value is always present.
             let ts = inInputTime.pointee
             let hostTime = ts.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: ts.mHostTime) : hostTimeNowSeconds()
-            builder.yield(TimedBuffer(buffer: owned, hostTime: hostTime))
+            firstBuffer?.seen()
+            guard let admitted = silence.admit(owned, hostTime: hostTime) else { return }
+            builder.yield(admitted)
         }
         guard status == noErr, let procID else {
             throw CoreAudioError(code: status, op: "CreateIOProc")
@@ -281,6 +310,16 @@ final class SpeakerCapture: @unchecked Sendable {
 
         status = AudioDeviceStart(aggregate, procID)
         guard status == noErr else { throw CoreAudioError(code: status, op: "DeviceStart") }
+
+        // A tap calls the IOProc only while a tapped process runs output, so without
+        // this the engine would hold the last utterance of a source that went quiet
+        // until its next sound. The timer shares the IOProc's queue, so the clock sees
+        // real buffers and silence in order.
+        let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+        timer.schedule(deadline: .now() + SilenceFeeder.tick, repeating: SilenceFeeder.tick)
+        timer.setEventHandler { silence.tick() }
+        timer.resume()
+        self.silenceTimer = timer
 
         // The aggregate stays anchored to the output device it was built on. If the
         // default output changes, the tap keeps reading a stale (or vanished) device
@@ -294,11 +333,29 @@ final class SpeakerCapture: @unchecked Sendable {
             listener.start()
             self.deviceListener = listener
         }
+
+        // vo cannot change the process list of a live tap (setting
+        // kAudioTapPropertyDescription returns kAudioDevicePermissionsError), so a new
+        // process of a speaker app rebuilds the capture through the same rebind as a
+        // device change.
+        if let speakerApps {
+            emitTrace(String(format: "vo trace: speaker-app pids=%@ start=%.3f", tappedPIDs.map(String.init).joined(separator: ","), hostTimeNowSeconds() - startedAt))
+            let listener = SpeakerAppProcessListener(
+                check: { speakerApps.pidsToAdd(tapped: tappedPIDs) },
+                onChange: { [weak self] _ in self?.onSpeakerAppsChanged?() }
+            )
+            listener.start()
+            self.processListener = listener
+        }
     }
 
     func stop() async {
         deviceListener?.cancel()
         deviceListener = nil
+        processListener?.cancel()
+        processListener = nil
+        silenceTimer?.cancel()
+        silenceTimer = nil
         if let procID = ioProcID, aggregateID != AudioObjectID(kAudioObjectUnknown) {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -341,6 +398,67 @@ final class SpeakerCapture: @unchecked Sendable {
             op: "TapFormat"
         )
         return asbd
+    }
+}
+
+/// Traces the first buffer of a speaker-app tap, from the start of the tap and from the
+/// process change that caused it. Only the IO queue calls it.
+private final class FirstBufferTrace: @unchecked Sendable {
+    private let speakerApps: SpeakerApps
+    private let startedAt: Double
+    private var done = !traceEnabled
+
+    init(speakerApps: SpeakerApps, startedAt: Double) {
+        self.speakerApps = speakerApps
+        self.startedAt = startedAt
+    }
+
+    func seen() {
+        guard !done else { return }
+        done = true
+        let sinceChange = speakerApps.takeSecondsSinceChange().map { String(format: " since-change=%.3f", $0) } ?? ""
+        emitTrace(String(format: "vo trace: speaker-app first-buffer=%.3f%@", hostTimeNowSeconds() - startedAt, sinceChange))
+    }
+}
+
+/// Delivers the silence a `SilenceClock` asks for into a speaker capture's stream. Only
+/// the capture's IO queue calls it.
+private final class SilenceFeeder: @unchecked Sendable {
+    static let tick = DispatchTimeInterval.milliseconds(100)
+
+    private var clock: SilenceClock
+    private let format: AVAudioFormat
+    private let builder: AsyncStream<TimedBuffer>.Continuation
+
+    init(start: Double, format: AVAudioFormat, builder: AsyncStream<TimedBuffer>.Continuation) {
+        self.clock = SilenceClock(start: start)
+        self.format = format
+        self.builder = builder
+    }
+
+    /// The real buffer to yield, without the frames that silence already covered, or nil
+    /// when the silence covered all of it.
+    func admit(_ buffer: AVAudioPCMBuffer, hostTime: Double) -> TimedBuffer? {
+        let admission = clock.admit(hostTime: hostTime, frames: Int(buffer.frameLength), sampleRate: format.sampleRate, now: hostTimeNowSeconds())
+        guard let admission else {
+            emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", Int(buffer.frameLength)))
+            return nil
+        }
+        guard admission.dropFrames > 0 else { return TimedBuffer(buffer: buffer, hostTime: admission.hostTime) }
+        // A margin too small for this device shows here.
+        emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", admission.dropFrames))
+        guard let rest = buffer.droppingLeadingFrames(AVAudioFrameCount(admission.dropFrames)) else { return nil }
+        return TimedBuffer(buffer: rest, hostTime: admission.hostTime)
+    }
+
+    func tick() {
+        guard let silence = clock.silence(now: hostTimeNowSeconds(), sampleRate: format.sampleRate) else { return }
+        // The first tick after a long quiet start covers the whole span, so split it as
+        // feedSilence does to keep each buffer small.
+        for chunk in silenceChunks(frames: silence.frames, sampleRate: format.sampleRate) {
+            guard let buffer = makeSilentBuffer(frames: AVAudioFrameCount(chunk.frames), format: format) else { return }
+            builder.yield(TimedBuffer(buffer: buffer, hostTime: silence.hostTime + Double(chunk.offset) / format.sampleRate))
+        }
     }
 }
 
@@ -409,6 +527,25 @@ extension AVAudioPCMBuffer {
             let bytes = Int(min(src[i].mDataByteSize, dst[i].mDataByteSize))
             if let s = src[i].mData, let d = dst[i].mData {
                 memcpy(d, s, bytes)
+            }
+        }
+        return out
+    }
+
+    /// A copy without the first `count` frames, or nil when no frame is left.
+    func droppingLeadingFrames(_ count: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+        guard count < frameLength else { return nil }
+        let kept = frameLength - count
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: kept) else { return nil }
+        out.frameLength = kept
+        // Each buffer of the list holds every channel it carries, interleaved or one
+        // channel, so a frame is the same number of bytes in all of them.
+        let bytesPerFrame = Int(format.streamDescription.pointee.mBytesPerFrame)
+        let src = UnsafeMutableAudioBufferListPointer(mutableAudioBufferList)
+        let dst = UnsafeMutableAudioBufferListPointer(out.mutableAudioBufferList)
+        for i in 0..<min(src.count, dst.count) {
+            if let s = src[i].mData, let d = dst[i].mData {
+                memcpy(d, s + Int(count) * bytesPerFrame, Int(kept) * bytesPerFrame)
             }
         }
         return out
