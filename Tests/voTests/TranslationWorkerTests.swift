@@ -49,6 +49,30 @@ private final class Recorder: Sendable {
     func openGate() { state.withLock { $0.gateOpen = true } }
 }
 
+/// Closes one call's in-flight count exactly once. A finishing call closes it before
+/// `finish`, because `AsyncThrowingStream` runs `onTermination` after it has released
+/// its lock, so a worker that sees the end of the stream at once can start its next
+/// call before the handler of the last one has run, which would read as two calls in
+/// flight.
+private final class CallSlot: Sendable {
+    private let open = Mutex(true)
+    private let recorder: Recorder
+    private let generation: Int
+
+    init(recorder: Recorder, generation: Int) {
+        self.recorder = recorder
+        self.generation = generation
+    }
+
+    func close() {
+        let wasOpen = open.withLock { open in
+            defer { open = false }
+            return open
+        }
+        if wasOpen { recorder.state.withLock { $0.inFlight[generation, default: 0] -= 1 } }
+    }
+}
+
 private struct FakeBackend: TranslationBackend {
     let generation: Int
     let recorder: Recorder
@@ -73,10 +97,9 @@ private struct FakeBackend: TranslationBackend {
         }
         let call = script(generation, seqs)
         let recorder = recorder
+        let slot = CallSlot(recorder: recorder, generation: generation)
         return AsyncThrowingStream { cont in
-            cont.onTermination = { _ in
-                recorder.state.withLock { $0.inFlight[generation, default: 0] -= 1 }
-            }
+            cont.onTermination = { _ in slot.close() }
             Task {
                 switch call {
                 case .answer:
@@ -88,11 +111,13 @@ private struct FakeBackend: TranslationBackend {
                         try? await Task.sleep(for: interval)
                         cont.yield(TranslationItem(seq: item.seq, text: "t:\(item.text)"))
                     }
+                    slot.close()
                     cont.finish()
                     return
                 case .hang:
                     return
                 case .fail:
+                    slot.close()
                     cont.finish(throwing: FakeError())
                     return
                 case .strays(let interval):
@@ -104,6 +129,7 @@ private struct FakeBackend: TranslationBackend {
                     }
                 }
                 for item in batch { cont.yield(TranslationItem(seq: item.seq, text: "t:\(item.text)")) }
+                slot.close()
                 cont.finish()
             }
         }
