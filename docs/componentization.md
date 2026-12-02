@@ -264,6 +264,49 @@ Not checked:
 - `apple` end to end. Its download moved into `SpeechAsset`, but this machine reports no supported speech locale, so the asset check and fetch did not run. `external:` was checked by its tests only.
 - A FluidAudio cache without its revision marker, the online check described in `CLAUDE.md`. It goes through the same `ModelHub.download` path as the real download above.
 
+### 7.2 Phase 2 and 3 results
+
+#### 7.2.5 Recording the engine input
+
+This answers open question 10.2. Raw audio out is a flag of the normal run, `--record-audio DIR`, and not a `vo capture` subcommand. vo stays a flat command, and the recording uses the grant, the capture and the drain of the run.
+
+What it does:
+
+- Each channel writes one WAV: `DIR/mic.wav` and `DIR/speaker.wav` in a live run, `DIR/file.wav` with `--input`. vo creates `DIR` when it is missing.
+- The file holds the samples that the resampler sends to the engine input, so it includes the silence padding from `sessionStart` and the silence that bridges a device rebind. Sample 0 is `sessionStart`, and `vo --input DIR/mic.wav` gives the same `audio.start` and `audio.end`.
+- The format is 16-bit PCM WAV at the engine input rate, with the channel count of the engine input. Every engine takes mono.
+- A file that exists is never overwritten. The check runs before the TCC re-exec and is a `ValidationError` that names the file.
+- Nothing goes to stdout. The TTY banner names the files.
+
+Where it sits:
+
+- `AudioRecording.swift` holds the new code. The hooks are small: one field and two closes in `Pipeline.run()` and `cancel()`, a `begin` and `sendToEngine` in the two resamplers, the flag in `Vo.swift`, and the check and the banner line in `Listen.swift`.
+- The recorder is a side output of the resampler, the last audio stage before the engine. In the terms of section 5.1 it is an audio sink. It is not a component behind a protocol, because it has one member and no option (section 9, cost against value).
+
+Decisions:
+
+- **`--input` is allowed.** The cost is one more channel name. It lets a test check the resampler and the replay without a microphone.
+- **An existing file stops the run, with a `ValidationError` that names it.** A recording is the raw input of a session that cannot be repeated. A numbered name or a time stamp folder would hide the mistake, and a prompt does not work in JSONL mode. The files are also opened with `O_EXCL`, so a file that appears after the check is not overwritten either (`VoError.audioRecordingFailed`).
+- **The files open after the dependencies and before any capture.** A run that stops on a dependency leaves no file, and the first captured sample is recorded.
+- **The header is complete after every write.** `WAVRecorder` writes the data with `pwrite` and then the two sizes in the header. So the file is valid after the drain, EOF, an error and a kill, and closing it only releases the descriptor. The cost is two 4-byte writes per buffer.
+- **Writes run on the recorder's own serial queue.** `WAVRecorder` is an actor with a `DispatchSerialQueue` executor, so a blocking write never runs on an audio thread or on the cooperative pool. The resampler sends a chunk to the engine first and then awaits the write. So the disk never delays the engine, and at most one buffer per channel waits for the disk. A slow disk slows the resampler, and the live capture stream holds the audio, as it does while the engine prepares.
+- **What "fed" means.** `AudioInputBuffer.send` now returns false when `finish()` dropped the chunk, and such a chunk is not recorded. A chunk that is in the queue when an engine stops reading early is recorded, so the file can be up to eight chunks longer than what such an engine read.
+- **A file that the engine never fed is removed.** The header needs the sample rate, and the rate is known only after `prepare()`. If `prepare()` fails, or Ctrl-C ends a file run during `prepare()`, vo removes the empty file instead of leaving an invalid one.
+- **A write failure does not stop the transcription.** vo prints one line on stderr and stops that recording. The 4 GB limit of a WAV file (about 37 hours at 16 kHz) does the same.
+- **Float samples scale by 32768.** AVAudioFile reads 16-bit samples back with the same scale, so a float input that came from a 16-bit file is written back exactly. Values beyond full scale clip, and a value that is not finite becomes 0.
+
+Checks:
+
+- New tests in `AudioRecordingTests`: in file mode with a fake engine, the WAV holds the samples that the engine got (and those of the 16-bit input file). A live run with a fake capture that starts 0.3 s after `sessionStart` and has a 0.3 s gap records the silence, and the same engine on the WAV with `--input` gives the same offsets. A failed engine leaves a valid WAV, a failed `prepare()` leaves no file, the header is complete after every write, and an existing file is never overwritten. `AudioInputBufferTests` checks the result of `send`.
+- Deliberate fault: the live resampler sent its silence padding without recording it. `replayingTheRecordingGivesTheSameOffsets` failed on the samples, the padding length and the replay offsets.
+- With the debug build, `parakeet` on `en-dialogue.wav` and on `en-george-pauses.mp3` (resampled from 44.1 kHz), then again with `--input` on the recorded `file.wav`: the records have the same `audio` and the same text. With an `external:` command that copies its stdin, the data of `file.wav` is byte for byte the bytes the command got. Ctrl-C during a paced file run left a valid WAV of 8.448 s, and the last segment ended at 8.436 s. A second run into the same folder failed with the `ValidationError`.
+
+Not checked:
+
+- A live run. The microphone and Audio Recording grants were not used. The live path is covered by the fake capture test only.
+- `apple`. Its input format comes from `SpeechAnalyzer` and was not seen on this machine.
+- A full disk and the 4 GB limit.
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
@@ -359,7 +402,7 @@ Limits: the speech is synthetic (ElevenLabs), and the noise is stationary and mi
 ## 10 Open questions
 
 1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow.
-2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run.
+2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run. Answered in 7.2.5: an output flag, `--record-audio DIR`.
 3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor.
 
 ## 11 Sources
