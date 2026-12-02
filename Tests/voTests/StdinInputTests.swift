@@ -1,3 +1,4 @@
+import ArgumentParser
 @preconcurrency import AVFoundation
 import Darwin
 import Foundation
@@ -304,8 +305,20 @@ struct RawPCMSourceTests {
     }
 
     @Test func rejectsATerminalOnStdin() {
-        #expect(throws: (any Error).self) { try validateStandardInputAudio(isTerminal: true) }
-        #expect(throws: Never.self) { try validateStandardInputAudio(isTerminal: false) }
+        #expect(throws: (any Error).self) { try validateStandardInputAudio(isTerminal: true, isOpen: true) }
+        #expect(throws: Never.self) { try validateStandardInputAudio(isTerminal: false, isOpen: true) }
+    }
+
+    /// A closed stdin is rejected, since the next descriptor vo opens would become
+    /// descriptor 0 and be read as the audio.
+    @Test func rejectsAClosedStdin() throws {
+        let error = #expect(throws: ValidationError.self) { try validateStandardInputAudio(isTerminal: false, isOpen: false) }
+        #expect(error?.message.contains("stdin is closed") == true)
+        let (r, w) = makePipe()
+        defer { close(r); close(w) }
+        #expect(descriptorIsOpen(r))
+        // A closed number could be reused by a test that runs at the same time.
+        #expect(!descriptorIsOpen(-1))
     }
 }
 

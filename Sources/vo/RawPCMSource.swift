@@ -176,8 +176,18 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
     }
 }
 
-/// `--input -` with stdin on a terminal would read keystrokes as audio.
-func validateStandardInputAudio(isTerminal: Bool) throws {
+/// Whether `fd` is an open descriptor.
+func descriptorIsOpen(_ fd: Int32) -> Bool {
+    fcntl(fd, F_GETFD) != -1
+}
+
+/// `--input -` with stdin on a terminal would read keystrokes as audio. With stdin
+/// closed, the next descriptor vo opens (the terminal for the prompts, a pipe) would
+/// get number 0 and be read as the audio.
+func validateStandardInputAudio(isTerminal: Bool, isOpen: Bool) throws {
+    if !isOpen {
+        throw ValidationError("--input - reads raw 16 kHz mono s16le PCM from stdin, but stdin is closed. Pipe audio into vo, for example: ffmpeg -nostdin -i meeting.m4a -f s16le -ac 1 -ar 16000 - | vo --input -")
+    }
     if isTerminal {
         throw ValidationError("--input - reads raw 16 kHz mono s16le PCM from stdin, but stdin is a terminal. Pipe audio into vo, for example: ffmpeg -nostdin -i meeting.m4a -f s16le -ac 1 -ar 16000 - | vo --input -")
     }

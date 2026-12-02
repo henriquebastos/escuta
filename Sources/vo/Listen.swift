@@ -36,7 +36,7 @@ func runListen(
         if voiceProcessing { throw ValidationError("--voice-processing only applies to mic capture; drop it when using --input.") }
         if selectDevice { throw ValidationError("--select-device only applies to mic / speaker capture; drop it when using --input.") }
         if stdinCarriesAudio {
-            try validateStandardInputAudio(isTerminal: isatty(STDIN_FILENO) != 0)
+            try validateStandardInputAudio(isTerminal: isatty(STDIN_FILENO) != 0, isOpen: descriptorIsOpen(STDIN_FILENO))
             inputURL = nil
         } else {
             // Expand `~` so a quoted or non-shell-supplied path resolves the same way the
