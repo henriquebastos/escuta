@@ -301,7 +301,7 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 
 [docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
 
-`external` accepts any key and passes it to its command (see External engines).
+`external` accepts any key and passes it to its command (see External engines). The one exception is `segmenter`, which selects utterance mode, and with it the endpointing keys above, which `vo` then reads itself.
 
 #### External engines
 
@@ -320,6 +320,20 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 
 The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend on where the command is installed. The full contract is in [CLAUDE.md](CLAUDE.md#external-engine-contract).
 
+##### Utterance mode
+
+With `--engine-option segmenter=silero`, `vo` cuts the audio with the Silero VAD segmenter of its `parakeet` engine, and the command only recognizes each utterance. `vo` starts it with `--mode utterance` added. The endpointing options in the table above then apply, and `vo` does not pass them to the command. `max-utterance` takes up to 29 s, with a default of 14 s.
+
+- stdin carries one record per utterance: a JSON header line, `{"start":1.5,"end":4.2,"samples":43200}`, then exactly that many samples of 16 kHz mono s16le. The times are seconds on the session timeline.
+- stdout carries exactly one JSON line per utterance, in order, such as `{"text":"Hello.","start":1.6,"end":3.9}`. `lang`, `confidence`, `start` and `end` are optional. Without times, the segment gets the header's span. `{"text":""}` gives no segment.
+- A missing or extra answer when the command exits ends the run with an error.
+
+```console
+$ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-option segmenter=silero --src en-US
+```
+
+On the project's corpus, engine-rs with Parakeet had a word error rate of 2.7% in utterance mode and 4.4% in stream mode ([docs/bench/external-utterance.md](docs/bench/external-utterance.md)).
+
 [examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs, or, with `--engine-option asr=whisper`, Whisper through whisper.cpp on the Neural Engine and the GPU. Its README covers the build and the model download.
 
 ```console
@@ -332,7 +346,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--engine` | `parakeet` | Transcription engine, `apple`, `parakeet`, `whisperkit`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
-| `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options) |
+| `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options). With `external:<cmd>`, `segmenter=silero` selects utterance mode (see Utterance mode) |
 | `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet`, `whisperkit` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |

@@ -264,6 +264,49 @@ Not checked:
 - `apple` end to end. Its download moved into `SpeechAsset`, but this machine reports no supported speech locale, so the asset check and fetch did not run. `external:` was checked by its tests only.
 - A FluidAudio cache without its revision marker, the online check described in `CLAUDE.md`. It goes through the same `ModelHub.download` path as the real download above.
 
+### 7.2 Phase 2 and 3 results
+
+#### 7.2.3 Utterance mode for external engines
+
+This answers open question 10.1 with the first option: one framed record per utterance on stdin.
+
+What changed for the user:
+
+- `--engine external:<cmd> --engine-option segmenter=silero` selects utterance mode. vo cuts the input with its Silero segmenter and starts `<cmd> --channel C --lang L --mode utterance [--key value]...` once per channel. Without `segmenter`, `external:` is the stream engine as before.
+- In utterance mode, `segmenter` and the nine endpointing keys are vo's options. vo checks their ranges and does not pass them on. `max-utterance` takes 1 to 29 s, default 14. `mode` is reserved. `--doctor` lists vo's options apart from the ones that pass through.
+- stdin carries one record per utterance: a header line `{"start":S,"end":E,"samples":N}`, then N samples of 16 kHz mono s16le. stdout carries one answer line per utterance, in order. An answer without `start` and `end` gets the utterance's span, and an empty text gives no segment. A missing or extra answer is `VoError.externalEngineFailed`.
+- `examples/engine-rs` answers with `--mode utterance`. It skips its energy VAD and recognizes each record whole with the selected `asr`. Stream mode stays its default.
+
+Structure:
+
+- `ExternalUtteranceEngine` is an `UtteranceEngine` preset of `SileroSegmenter` and `ExternalUtteranceRecognizer` (`ExternalUtteranceEngine.swift`). It reuses `ExternalEngineProcess` and `parseExternalEngineLine`. The stream path did not change, and its tests pass unchanged.
+- The utterance recognizer kind got two hooks. `channelRecognizer(channel:)` gets the channel, because the command line names it. `ChannelRecognizer.withSession(input:ready:_:)` runs around the session. Its default yields `.ready` at once, so `parakeet` and `whisperkit` behave as before. The external recognizer uses it to report the command's ready line, to end the input when the command stops early, and to check the exit and the answer count.
+- `RecognizedToken.confidence` became optional, because an answer can give a span without a confidence.
+- `EngineOptions` stays one type. For `external`, `resolved` holds vo's options in utterance mode and is empty in stream mode, and `passthrough` holds the rest.
+
+Decisions made while building it:
+
+- **One utterance in flight.** vo sends an utterance only after the previous one has its answer. The contract allows more, and engine-rs reads in order, so vo can pipeline later without a contract change. The session loop already waits for each recognition, as for the built-in engines, and the pipe adds about 10 ms.
+- **`.ready` comes from the command.** A preset that yields `.ready` at once would start the translation warm-up and the paced bench clock while the command still loads its model.
+- **A line vo cannot read is an answer.** It gives no segment and one warning, so the answers after it stay with their utterances. A blank line and a second ready line are not answers.
+- **A stopped command ends the live session at once.** When stdout ends before vo closed stdin, vo ends the input. Otherwise a command that dies during silence would be reported only at the next utterance.
+- **A child stopped by vo ends its stream.** On `shutdown()` the session ends without an error and the stream finishes. Stream mode leaves its stream open. The SIGINT handler owns finalization in both cases.
+- **`max-utterance` up to 29 s.** vo does not know the model behind the command. 29 s is the `whisperkit` limit, inside Whisper's 30 s window, and the default 14 s is Parakeet's.
+- **Config values are text first.** The config file's `external` section is read as passthrough text, then vo's keys are parsed from that text. So `"min-silence": "0.4"` is accepted as well as `0.4`.
+- **Option names of engine-rs.** engine-rs takes `channel`, `lang`, `mode`, `asr`, `whisper-model` and `model`. None of them collides with `segmenter` or an endpointing key.
+
+Checks:
+
+- The test suite: 386 tests pass, 19 of them new. They cover the options from the CLI and the config file, the record and the answer mapping, process tests against `/bin/sh` fakes behind a fixed-window segmenter (arguments and records, `.ready`, a missing answer, an extra answer, a crash, an early exit, an unreadable answer, shutdown, a terminated stream), and `Pipeline` in file mode and through the Ctrl-C drain. A deliberate fault, the watcher that ends the input when stdout ends early removed, made the early-exit test hit its one-minute time limit.
+- engine-rs: 42 cargo tests pass, 9 of them new (record framing across reads, broken framing, one answer per record, the empty answer, joined pieces, the span fallback, `--mode`).
+- `scripts/bench-corpus.sh` on the 11 corpus files (`docs/bench/external-utterance.md`). engine-rs with Parakeet ONNX had WER 4.4% in stream mode and 2.7% in utterance mode, and the built-in `parakeet` had 1.4%. Utterance mode gives the same 88 segments as `parakeet`. The median end-of-speech-to-line latency, estimated from the traces, was 0.58 s for `parakeet`, 0.69 s for utterance mode and 0.70 s for stream mode.
+
+Not checked:
+
+- A live session. Utterance mode uses the same capture, resampler and drain as the other engines, and the drain was checked in file mode.
+- Whisper in utterance mode on the corpus. Its path in engine-rs is the same function as Parakeet's, and the cargo tests cover it with a fake recognizer.
+- The `energy` segmenter of the parallel segmenter work. `segmenter` takes `silero` only until that work is merged.
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
@@ -358,7 +401,7 @@ Limits: the speech is synthetic (ElevenLabs), and the noise is stationary and mi
 
 ## 10 Open questions
 
-1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow.
+1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow. Decided: one framed record per utterance (section 7.2.3).
 2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run.
 3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor.
 
