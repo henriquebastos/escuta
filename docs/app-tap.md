@@ -1,6 +1,6 @@
 # A speaker source for one app
 
-Status: investigation and throwaway prototype on branch `app-tap` (from main 5da44af). Not for merge as is.
+Status: design record of `--speaker-app` (branch `speaker-app`). Sections 1 to 3 are the investigation and the throwaway prototype on branch `app-tap`. Section 4 is the design as built, section 5 the live check of the built version, and section 8 a draft issue for upstream.
 
 The question is whether vo can transcribe the audio of one app, for example a meeting app or a browser, instead of the whole system output, and how vo should expose that.
 
@@ -50,7 +50,7 @@ Consequences for matching.
 - The macOS 26 property `CATapDescription.bundleIDs` is not usable for this. It resolves to one process object only. With `bundleIDs = ["com.google.Chrome.helper"]`, the tap read back `processes=[153]`, an idle helper of the user's Chrome, and stayed silent while the test Chrome's helper played. `com.apple.Safari` and `com.google.Chrome` gave silent taps, because no audio process carries those IDs.
 - `isProcessRestoreEnabled` is on by default (a description that never set it read back `restore=true`). It adds a new process with a tapped bundle ID when a tapped process exits. After the tapped Chrome helper was killed, the tap picked up the helper of a second Chrome instance with a different responsible pid. With restore off, the tap stayed silent. For a WebKit tap, restore would pull in the GPU process of any WebKit app. vo must turn it off and follow the processes itself.
 - The process list of a live tap cannot be changed from vo. `AudioObjectIsPropertySettable` says `kAudioTapPropertyDescription` is settable, but every set returned `'!hog'` (560492391, `kAudioDevicePermissionsError`). That includes a set of the unchanged description, a changed copy of the read-back description, a public and a private tap, a stopped aggregate and a tap without an aggregate. A change needs a new tap and aggregate. It is not known whether a signed binary with its own TCC identity (the release vo) may set it.
-- An IOProc gets no callback while no tapped process has run output since the tap started. This was so for an empty tap, a tap of an idle process, and a global tap that excluded the only two playing processes. After a tapped process exited, the tap kept delivering zero buffers.
+- An IOProc gets no callback while no tapped process has run output since the tap started. This was so for an empty tap, a tap of an idle process, and a global tap that excluded the only two playing processes. After a tapped process exited, the tap kept delivering zero buffers. The live check in section 5 confirmed that a tap that has played keeps delivering zeros, also the global tap after the last sound, so the gap occurs only in a tap whose processes have not played yet.
 - Create to start of a tap and its aggregate took 50 to 290 ms in `tapprobe` and 99 to 494 ms in vo (`speaker tap started`). The first buffer came 231 to 474 ms after the start began when the app was already playing.
 
 ## 3 Prototype
@@ -92,54 +92,64 @@ Prototype defects that a production version must fix.
 - It rebuilds also when a matched process exits, which only cuts the audio of the others. Only an added pid needs a rebuild.
 - It rebuilds for idle processes that will never play.
 
-## 4 Proposal
+## 4 Design as built
 
-### 4a Interface
+The proposal of the investigation was approved as is, with the silence clock as its own change. The code is in `Sources/vo/SpeakerApps.swift`, `SpeakerCapture` in `AudioSource.swift`, `Sources/vo/SilenceClock.swift` and `Doctor.swift`.
 
-- `--speaker-app BUNDLE_ID`, repeatable. The speaker channel then mixes only the audio of those apps. One tap mixes all given apps into the one speaker channel.
-- Matching. A process belongs to an app when its bundle ID or its responsible app's bundle ID is the given ID or a dot-separated child of it (`com.google.Chrome` takes `com.google.Chrome.helper`, never `com.google.Chromium`). vo's own pid never matches. vo never uses `CATapDescription.bundleIDs` or process restore.
-- Not running or not playing yet. Wait and follow. vo starts with an empty tap, writes one stderr notice (`vo: waiting for com.google.Chrome to play audio`), and rebuilds when a matching process appears. A meeting app often starts after vo. If no installed app has the bundle ID (`LSCopyApplicationURLsForBundleIdentifier`), vo warns once, because the ID is probably a typo, but does not fail, since a CLI tool or an unbundled helper can still match through its responsible app.
-- Rebuild rule. Rebuild only when a matching pid is added. An exited process only goes silent in the tap. The notice says that the app's audio processes changed, not the device.
-- `--speaker-pid PID` is not recommended for the first version. Pids are short-lived and the one current user, the test harness, already has `VO_TAP_EXCLUDE_PIDS`. It can come later as "this pid and every process it is responsible for".
-- `--doctor` lists the audio processes, with pid, bundle ID, responsible app and bundle ID, and running output or input, and marks the ones that each `--speaker-app` would match. In JSON this is an `audioProcesses` array. This is how a user finds the bundle ID to pass.
-- `VO_TAP_EXCLUDE_PIDS` keeps its meaning, never in the speaker channel. With `--speaker-app`, vo removes those pids from the matched set.
-- `--select-device` picks the output device that anchors the aggregate, so with `--speaker-app` it picks only the clock. A process tap without a `deviceUID` takes the app's output on any device. This is from the API documentation and was not tested with two devices. `CATapDescription(processes:deviceUID:stream:)` could restrict the tap to one device, but nobody asked for that.
-- `--no-speaker` with `--speaker-app`, and `--input` with `--speaker-app`, are `ValidationError`s, as for the other capture flags.
-- Two-channel runs stay mic plus speaker. The mic still hears the app when it plays out loud, as today.
-- The JSONL `channel` stays `speaker`, so vo-dictate and other readers keep working, and the TTY label stays `[spk]`. The banner names the apps (`listening on mic + com.google.Chrome`). A per-app field in each record, or one channel per app, can come later if someone needs it. One channel per app means new `AudioChannel` cases and one tap per app.
-- A config key such as `defaults.speaker-app` is not needed in the first version.
+- `--speaker-app BUNDLE_ID`, repeatable. One tap mixes every given app into the one speaker channel. The JSONL schema does not change, and `channel` stays `speaker`. The TTY banner names the apps on the speaker line (`speaker  com.apple.Safari, clocked by MacBook Pro Speakers (default)`).
+- Matching (`speakerApp(of:in:)`). A process matches when its own bundle ID or its responsible process's bundle ID is the ID or a dot-child of it. `com.google.Chrome` takes `com.google.Chrome.helper` and never `com.google.ChromeX`. The responsible pid comes from `responsibility_get_pid_responsible_for_pid` through `dlsym`. Without that symbol vo matches by the own bundle ID only, and says so once on stderr at startup and in `--doctor`. vo's own pid and the `VO_TAP_EXCLUDE_PIDS` pids never match.
+- The tap. `CATapDescription(stereoMixdownOfProcesses:)` of the matched objects, with `isProcessRestoreEnabled = false`. vo never sets `bundleIDs`.
+- Wait and follow. With no match the tap starts empty, and the first such tap of a run prints `vo: no audio process of APP is running yet. The speaker channel waits for one.` `SpeakerAppProcessListener` listens to `kAudioHardwarePropertyProcessObjectList` and compares pids, not object IDs. Only a matching pid that the tap lacks rebuilds it (`speakerAppPIDsToAdd`), with the notice `vo: APP started audio process PID. Rebuilding the speaker tap.` A pid that left needs no rebuild.
+- The rebuild goes through the device-follow path. `RebindBox` now carries why it rebuilds (`CaptureChange.device` or `.speakerApps`), and `reopenCapture` prints the device notices only for a device change. A device change pending with a speaker-app change keeps the device notice.
+- A bundle ID that LaunchServices does not know (`LSCopyApplicationURLsForBundleIdentifier`) gives a warning, not an error. `--speaker-app` with `--no-speaker` or with `--input`, and a malformed ID, are `ValidationError`s.
+- `--select-device` still picks the output device, which then only clocks the aggregate.
+- `--doctor` lists every process with a Core Audio object, playing ones first, with pid, output and input, bundle ID and responsible app. `--doctor --speaker-app ID` adds, per ID, whether an app with it is installed and the pids a run would tap now. JSON has the `audioProcesses` object (`responsibleLookup`, `processes`, and `speakerApps` when given).
+- `VO_TRACE=1` adds `vo trace: speaker-app pids=... start=S` for each tap and `vo trace: speaker-app first-buffer=S since-change=S` for its first buffer.
+- The silence clock (`SilenceClock`, `SilenceFeeder`). When a speaker tap has delivered nothing for 0.25 s, the capture delivers silence from where the audio ended up to 0.1 s behind now, every 0.1 s, in whole frames. A real buffer that starts inside silence already delivered would be shifted by the resampler, and `VO_TRACE=1` reports it as `speaker silence overlap=S`. It never appeared in the live check. The clock applies to the global tap too. Mic and file input do not change.
 
-### 4b Upstream
+## 5 Live check of the built version
 
-k1LoW/vo could accept it. The flag is opt-in, the default output does not change, the feature uses the process-tap API that vo already depends on (macOS 26 only), and upstream already resolves a private responsibility call with `dlsym`. Two things can stop it. The responsible-pid lookup is a second private call, and the maintainer may want app selection in an interactive picker like `--select-device`. Open an issue upstream with this document's findings before writing the pull request. `VO_TAP_EXCLUDE_PIDS` exists only in this fork, so the upstream version must not depend on it.
+Debug build of the `speaker-app` branch, macOS 26.6.2, the same clips and browsers as in section 1. No TCC prompt was seen, and every tap delivered audio.
 
-### 4c Risks
+| Check | Result |
+|---|---|
+| `--speaker-app com.google.Chrome`, Chrome and Safari playing, terminal `say "The purple elephant dances on the roof"` at 20 s (40 s) | 6 segments, only the Chrome text. No Safari word, no "elephant". The tap took pids 38718, 67148, 80442, 80445 (the test Chrome's helper and three idle processes of the user's Chrome). |
+| `--speaker-app com.apple.Safari` (25 s) | 5 segments, only the Safari text. Two Safari WebKit GPU processes matched, and the WebKit GPU process of `com.apple.SoftwareUpdateNotificationManager` did not. |
+| Wait and follow. Safari quit, vo started, Safari opened at 8.0 s | The waiting notice at 0.2 s. Safari started two processes, at 9.5 s and 11.3 s, and each rebuilt the tap (start 0.21 s and 0.23 s). The first buffer came 0.49 s after the second change, and every loop of the Safari text was transcribed from 12.0 s. |
+| Rebuild while an app keeps playing. Safari playing, `--speaker-app com.apple.Safari --speaker-app com.google.Chrome`, Chrome opened at 12.0 s | Chrome's new helper rebuilt the tap at 13.8 s. Its first buffer came 0.36 s after the change, so Safari lost about 0.36 s, bridged with silence. Both apps were then transcribed, mixed. |
+| Tap start and first buffer | `start=` 0.18 to 0.53 s, first buffer 0.22 to 0.58 s after the start began. The slowest were the first tap of a run. A rebuild while the app played gave its first buffer 0.24 to 0.36 s after the change. |
+| Silence clock. `--speaker-app dev.herdr.core`, `afplay` of a clip with 39 ms of trailing silence, and an idle helper that opened a Core Audio client 50 ms after the clip ended, so the tap was rebuilt onto processes that do not play | Without the clock the last utterance came at Ctrl-C, 14.4 s after the clip ended. With it, 0.47 s after. |
+| The same clip without the idle helper, with `--speaker-app` and with the global tap, with and without the clock | The last utterance came 0.2 to 0.3 s after the clip ended in all four runs, because a tap that has played keeps delivering zeros. |
+| File mode, `--input` of a three-sentence clip, before and after the silence clock | The same three segments with the same times and confidences. The raw bytes differ between any two runs, also of one binary, because the JSONL key order varies per process, so the check compares the records with sorted keys. |
+| `--doctor` | 41 processes listed, the two playing ones first. `--speaker-app com.example.Missing` gave the not-installed warning. |
+| Validation | `--no-speaker`, `--input` and `"com apple"` each gave their `ValidationError`. |
 
-- The responsible-pid call is private. If Apple removes it, helper matching by app stops, and only the bundle ID prefix is left (Chrome still works, Safari and probably Zoom do not). vo must then say so in `--doctor` and in a notice, not go silent.
-- Audio that starts less than about 0.3 s after its process object appears is lost until the tap is rebuilt. The objects seen here appeared 0.6 to 2 s before their output. Building the new tap before stopping the old one would remove the gap for processes that keep playing, but the resampler would then see overlapping buffers from two taps, so that needs a switch at the new tap's first buffer.
-- The engine gets no samples while no tapped process runs output. The resampler bridges the gap with silence when the next buffer comes, so offsets stay right, but an utterance whose app stops its output stream right at the end of speech stays open until the next sound from that app, or until Ctrl-C. The global tap has the same behaviour when the whole system is silent (a global tap that excluded the only playing processes got no callback). A silence clock in the resampler, which feeds silence when no buffer came for some hundred milliseconds, fixes both. It is a separate change.
-- Matching by the terminal's bundle ID takes every sound from that terminal, also from other sessions in it. This is visible in `--doctor`, but it can surprise.
-- Meeting apps were not tested. Zoom, Teams and Google Meet in a browser can play call audio from a process that the rules here do not expect.
-- Process taps of other apps need the same Audio Recording grant as today. No new TCC grant was seen, but the release build was not tested.
+## 6 Risks
 
-### 4d Open questions
+- The responsible-pid call is private. If Apple removes it, helper matching by app stops, and only the bundle ID rule is left (Chrome still works, Safari and probably Zoom do not). vo then says so at startup and in `--doctor`.
+- Audio that a new process plays during a rebuild (0.2 to 0.5 s) is lost, and the other processes of the apps go silent for that long. The objects seen here appeared 0.6 to 2 s before their output, so a new process usually loses nothing. Building the new tap before stopping the old one would remove the gap, but the resampler would then see buffers of two taps, so it needs a switch at the new tap's first buffer.
+- Matching the terminal's bundle ID takes every sound from that terminal, also from other sessions in it. In the live check another session's process rebuilt the tap once.
+- Meeting apps are not tested yet. `LIVE.md` has the manual check with Zoom's and Teams' test sounds.
+- The release build, with its own TCC identity, was not tested.
+
+## 7 Open questions
 
 1. Can a signed vo with its own TCC identity set `kAudioTapPropertyDescription` on a live tap? If yes, a process change needs no rebuild and no gap.
-2. Which process plays the call audio in Zoom and in Teams, and does the responsible app find it? This needs a test call that Henrique runs.
-3. Does an app tap hear the app's output on a device other than the aggregate's anchor, for example a Bluetooth headset while the default output is the built-in speaker?
+2. Which process plays the call audio in Zoom and in Teams, and does the responsible app find it? `LIVE.md` step 3.
+3. Does an app tap hear the app's output on a device other than the aggregate's clock device, for example a Bluetooth headset while the default output is the built-in speaker?
 4. Should `--speaker-app` also accept an app name (`Google Chrome`) and resolve it to a bundle ID through LaunchServices?
-5. Is the JSONL `channel` value `speaker` right for Henrique's readers, or do they want the app named in each record?
+5. Do Henrique's readers want the app named in each JSONL record, or one channel per app?
 
-### 4e Cost of a production version
+## 8 Draft issue for k1LoW/vo
 
-About 1 to 1.5 days of agent work, plus one manual session with Henrique for a meeting app.
+Not filed. Henrique decides whether and when to file it.
 
-| Part | Size | Unit tests without TCC |
-|---|---|---|
-| Process listing, matching, add-only rebuild decision, notices (`AppTap.swift`) | about 250 lines | Matching with recorded process shapes (Chrome helper, WebKit GPU per app, Zoom helper, terminal tools, dot boundary, own pid), the rebuild decision (added pid yes, removed pid no, idle process), the `VO_TAP_EXCLUDE_PIDS` subtraction |
-| `--speaker-app` flag, validation, banner, `SpeakerCapture` and `Pipeline` plumbing | about 80 lines | Flag parsing and every rejected combination (`--no-speaker`, `--input`, an empty ID) |
-| `--doctor` text and JSON | about 100 lines | The JSON shape and the match marks from a fake process list |
-| Rebind on a process change in a live session | reuse | `ReadyOverlapTests`-style test with a fake `LiveCapture` whose `onDeviceLost` fires, checking that the session continues and offsets stay aligned |
-| CLAUDE.md, README, this document trimmed to the findings | | |
-
-The Core Audio calls (the list, the responsible pid, the tap) stay covered only by a manual check, as for the current speaker tap. The silence clock is a separate change of about half a day with its own resampler tests.
+> **Title:** Capture one app's audio on the speaker channel (`--speaker-app`)
+>
+> **Motivation.** The speaker channel taps the whole system output. During a meeting that also takes notification sounds, a video in another tab, or a `say` from a terminal, and they end up in the transcript. I would like to transcribe only the meeting app, or only the browser.
+>
+> **Design.** A repeatable `--speaker-app BUNDLE_ID` makes the speaker tap a `CATapDescription(stereoMixdownOfProcesses:)` of that app's audio processes, mixed into the one speaker channel, so the JSONL schema does not change. The app usually plays through a helper, so a process counts when its own bundle ID is the ID or under it (`com.google.Chrome.helper`), or when the app is its responsible process (Safari plays through `com.apple.WebKit.GPU`, which every WebKit app has, and only the responsible process tells Safari's from Mail's). `CATapDescription.bundleIDs` cannot do this. On macOS 26.6 it resolved to one process only, and process restore, which is on by default, re-added a new process with the same bundle ID from another app. vo watches `kAudioHardwarePropertyProcessObjectList` instead, waits when the app plays nothing yet, and rebuilds the tap through the existing device-follow rebind when the app starts a new audio process (0.2 to 0.5 s). Setting `kAudioTapPropertyDescription` on a live tap returned `kAudioDevicePermissionsError`, so a rebuild was the only way I found. `vo --doctor` lists the processes that have opened audio, with their bundle IDs and apps. A branch with the change, its tests and the measurements is ready.
+>
+> **The private call.** The responsible process comes from `responsibility_get_pid_responsible_for_pid`, resolved with `dlsym`, as `Responsibility.swift` does for the disclaim call. Without the symbol vo falls back to the bundle ID rule and says so.
+>
+> **Question.** Do you want this in vo? If yes, would you prefer the flag as described, or app selection in the `--select-device` picker as well?
