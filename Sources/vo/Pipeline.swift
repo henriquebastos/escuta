@@ -898,7 +898,7 @@ struct Pipeline {
             do {
                 source = try RawPCMSource(fileDescriptor: rawPCMDescriptor)
             } catch {
-                throw VoError.standardInputReadFailed(underlying: error)
+                throw VoError.standardInputSetupFailed(underlying: error)
             }
             readFailed = { VoError.standardInputReadFailed(underlying: $0) }
         } else if let inputURL {
@@ -1350,6 +1350,7 @@ enum VoError: Error, CustomStringConvertible {
     case inputFileOpenFailed(url: URL, underlying: Error)
     case inputFileReadFailed(url: URL, underlying: Error)
     case standardInputReadFailed(underlying: Error)
+    case standardInputSetupFailed(underlying: Error)
     case audioDeviceNotReady(channel: AudioChannel, format: String)
     case audioTapInstallFailed(channel: AudioChannel, underlying: Error)
     case foundationModelNotAvailable(reason: String)
@@ -1445,6 +1446,9 @@ enum VoError: Error, CustomStringConvertible {
 
         case .standardInputReadFailed(let underlying):
             return "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)"
+
+        case .standardInputSetupFailed(let underlying):
+            return "Could not start reading stdin (--input -): \(underlying)"
 
         case .translationModelNotInstalled(let s, let t):
             return """

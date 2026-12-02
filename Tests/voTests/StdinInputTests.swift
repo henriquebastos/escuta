@@ -320,6 +320,14 @@ struct RawPCMSourceTests {
         // A closed number could be reused by a test that runs at the same time.
         #expect(!descriptorIsOpen(-1))
     }
+
+    /// A failure to set up the source names stdin and what failed, not a read.
+    @Test func setupFailureNamesTheWakePipe() {
+        let message = VoError.standardInputSetupFailed(underlying: RawPCMSourceError.wakePipe(errno: EMFILE)).description
+        #expect(message.contains("stdin"))
+        #expect(message.contains("pipe that lets Ctrl-C stop the read"))
+        #expect(message.contains(String(cString: strerror(EMFILE))))
+    }
 }
 
 /// Collects every sample its session gets and, at the end of the input, finalizes one

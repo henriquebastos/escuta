@@ -54,7 +54,7 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
         read: @escaping ReadFunction = { Darwin.read($0, $1, $2) }
     ) throws {
         var fds: [Int32] = [0, 0]
-        guard pipe(&fds) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard pipe(&fds) == 0 else { throw RawPCMSourceError.wakePipe(errno: errno) }
         for fd in fds {
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
@@ -172,6 +172,18 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
                 return .readable(polled: false)
             }
             if fds[0].revents != 0 { return .readable(polled: true) }
+        }
+    }
+}
+
+/// Why `RawPCMSource` could not start.
+enum RawPCMSourceError: Error, CustomStringConvertible {
+    case wakePipe(errno: Int32)
+
+    var description: String {
+        switch self {
+        case .wakePipe(let code):
+            return "could not create the pipe that lets Ctrl-C stop the read (\(String(cString: strerror(code))))"
         }
     }
 }
