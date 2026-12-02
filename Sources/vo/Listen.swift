@@ -160,12 +160,11 @@ func runListen(
     // has flagged the temp file as preserved for manual recovery (move-target failure),
     // since that is the one case where the temp file holding the captured data is what
     // we want the user to find.
+    // With the .keep policy the run's transcript is kept on this path too, since a
+    // failed `--input -` run with no terminal would otherwise lose it without a word.
     defer {
-        if let sessionLog {
-            sessionLog.close()
-            if !sessionLog.isExplicit && !sessionLog.preservedForRecovery {
-                sessionLog.discard()
-            }
+        if let sessionLog, let status = releaseUnresolvedSessionLog(sessionLog, keep: savePolicy == .keep) {
+            emitProgress(status)
         }
     }
 

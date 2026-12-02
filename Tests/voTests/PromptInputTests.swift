@@ -54,6 +54,31 @@ struct PromptInputTests {
         #expect(!FileManager.default.fileExists(atPath: log.path))
     }
 
+    /// When the run ends before the save prompt (an error), the `.keep` policy keeps
+    /// the temp transcript and names it.
+    @Test func keepsTheTranscriptOfAFailedRun() throws {
+        let log = try SessionLog.open(explicitPath: nil)
+        defer { log.discard() }
+        log.append("{}")
+        let status = releaseUnresolvedSessionLog(log, keep: true)
+        #expect(FileManager.default.fileExists(atPath: log.path))
+        #expect(log.preservedForRecovery)
+        #expect(status?.contains(log.path) == true)
+    }
+
+    /// Without `keep`, the unresolved temp transcript of a failed run is discarded, as
+    /// before, and an empty one is discarded with `keep` too.
+    @Test func discardsTheTranscriptOfAFailedRunOtherwise() throws {
+        let log = try SessionLog.open(explicitPath: nil)
+        log.append("{}")
+        #expect(releaseUnresolvedSessionLog(log, keep: false) == nil)
+        #expect(!FileManager.default.fileExists(atPath: log.path))
+
+        let empty = try SessionLog.open(explicitPath: nil)
+        #expect(releaseUnresolvedSessionLog(empty, keep: true) == nil)
+        #expect(!FileManager.default.fileExists(atPath: empty.path))
+    }
+
     /// The save prompt reads its answer from the prompt input it is given (the
     /// terminal with `--input -`), not from stdin.
     @Test func saveAnswerComesFromThePromptInput() throws {

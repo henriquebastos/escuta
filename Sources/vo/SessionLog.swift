@@ -208,10 +208,7 @@ func resolveSessionLog(
     }
 
     guard canPrompt else {
-        if keepUnasked {
-            sessionLog.preservedForRecovery = true
-            return "No terminal to ask where to save the transcript. Kept it at \(sessionLog.path)"
-        }
+        if keepUnasked { return keepUnresolved(sessionLog) }
         sessionLog.discard()
         return nil
     }
@@ -244,6 +241,22 @@ func resolveSessionLog(
             return "Failed to save transcript to \(target): \(describe(error))\n  Transcript preserved at: \(sessionLog.path)"
         }
     }
+}
+
+private func keepUnresolved(_ sessionLog: SessionLog) -> String {
+    sessionLog.preservedForRecovery = true
+    return "No terminal to ask where to save the transcript. Kept it at \(sessionLog.path)"
+}
+
+/// The safety net at exit, also when the run ends before `resolveSessionLog` (an
+/// error). A temp transcript that nobody resolved is discarded, or kept with `keep`.
+/// Returns the status to print, or nil for silent.
+func releaseUnresolvedSessionLog(_ sessionLog: SessionLog, keep: Bool) -> String? {
+    sessionLog.close()
+    guard !sessionLog.isExplicit, !sessionLog.preservedForRecovery else { return nil }
+    if keep, !sessionLog.isEmpty { return keepUnresolved(sessionLog) }
+    sessionLog.discard()
+    return nil
 }
 
 /// Prompt for overwrite confirmation if `path` already exists. Returns `true` to proceed,
