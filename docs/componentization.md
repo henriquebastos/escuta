@@ -396,7 +396,7 @@ Decisions made while building it:
 
 Checks:
 
-- The test suite: 396 tests pass. `TextFilterTests` adds 29 tests. They cover the lines, the answer parser, the command resolution, process tests with `/bin/sh` and `sed` fakes, the example filter (it needs `python3`), `Pipeline` file mode with a fake engine, and the park path. Deliberate faults each made a new test fail.
+- The test suite: 426 tests after the merge with record-audio. `TextFilterTests` adds 29 tests. They cover the lines, the answer parser, the command resolution, process tests with `/bin/sh` and `sed` fakes, the example filter (it needs `python3`), `Pipeline` file mode with a fake engine, and the park path. Deliberate faults each made a new test fail.
   - With `seq` taken before the filter, `fixesReachEveryOutputAndDropsLeaveNoSeqGap` saw `seq` 0 and 2.
   - Without the wait on the filter beside the channels, `filterDeathFailsTheRunWhileNoSegmentWaits` hung until its deadline.
   - Without `shutdown()` on a channel error, `engineFailureStopsTheFilter` hung until its deadline.
