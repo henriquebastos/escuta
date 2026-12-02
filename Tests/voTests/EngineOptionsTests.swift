@@ -412,7 +412,7 @@ struct EngineOptionsTests {
     /// written for them still reads the same way, except vad-threshold, which now
     /// applies to 32 ms windows (docs/bench/parakeet-endpointing.md).
     @Test func parakeetDefaultsKeepThePreviousOptions() throws {
-        let settings = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter.settings
+        let settings = try sileroSettings(ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter)
         #expect(settings.minSilenceSeconds == 0.5)
         #expect(settings.maxUtteranceSeconds == 14)
         #expect(settings.preRollSeconds == 0.5)
@@ -426,7 +426,7 @@ struct EngineOptionsTests {
                 "min-silence=0.3", "min-silence-floor=0.1", "silence-decay-start=2", "silence-decay-end=8",
                 "max-utterance=10", "cut-lookback=1.5", "pre-roll=0.2", "post-roll=0.2", "vad-threshold=0.7",
             ])
-        let settings = ParakeetEngine(hint: nil, options: options).segmenter.settings
+        let settings = try sileroSettings(ParakeetEngine(hint: nil, options: options).segmenter)
         #expect(settings.minSilenceSeconds == 0.3)
         #expect(settings.minSilenceFloorSeconds == 0.1)
         #expect(settings.silenceDecayStartSeconds == 2)

@@ -34,7 +34,7 @@ struct WhisperKitEngine: UtteranceEngine {
         + endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: WhisperKitRecognizer.maxUtteranceSeconds)
 
     let name = EngineKind.whisperkit.rawValue
-    let segmenter: SileroSegmenter
+    let segmenter: any Segmenter
     let recognizer: WhisperKitRecognizer
 
     /// Throws a `ValidationError` when Whisper does not know the language of `source`,

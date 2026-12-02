@@ -18,7 +18,7 @@ struct ParakeetEngine: UtteranceEngine {
         maxUtteranceLimit: ParakeetRecognizer.maxUtteranceSeconds)
 
     let name = EngineKind.parakeet.rawValue
-    let segmenter: SileroSegmenter
+    let segmenter: any Segmenter
     let recognizer: ParakeetRecognizer
 
     /// `hint` is `--src`, passed to the decoder as a script filter when FluidAudio has

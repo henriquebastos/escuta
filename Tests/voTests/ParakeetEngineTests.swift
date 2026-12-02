@@ -175,7 +175,7 @@ struct ParakeetEngineTests {
     /// speech threshold as in Silero's own hysteresis, and min-silence can go down to a
     /// single window.
     @Test func settingsFollowTheSileroWindow() throws {
-        let settings = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter.settings
+        let settings = try sileroSettings(ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter)
         #expect(settings.frameSize == 512)
         #expect(settings.sampleRate == 16000)
         #expect(sileroWindowSeconds == 0.032)
@@ -196,7 +196,7 @@ struct ParakeetEngineTests {
         options = EngineOptions(engine: .parakeet, resolved: options.resolved.map {
             $0.spec.key == "vad-threshold" ? ResolvedEngineOption(spec: $0.spec, value: .double(0.1), source: .cli) : $0
         })
-        let settings = ParakeetEngine(hint: nil, options: options).segmenter.settings
+        let settings = try sileroSettings(ParakeetEngine(hint: nil, options: options).segmenter)
         #expect(settings.speechThreshold == 0.1)
         #expect(settings.silenceThreshold == 0.01)
     }
