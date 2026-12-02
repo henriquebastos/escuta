@@ -34,6 +34,16 @@ One child process per channel, spawned by `vo` with the command from `--engine e
 
 `vo` skips a stdout line that is not a JSON object with a string `text`, with one warning on stderr. It takes `lang` only when the engine reports it, normalized to BCP-47, and a `confidence` scalar becomes both `src.confidence.mean` and `.min`. Missing times omit `audio`. The JSONL `engine` field is `external:<basename of cmd>`.
 
+### Utterance mode
+
+`--engine-option segmenter=silero` selects utterance mode. `vo` then cuts the input with its own segmenter and the command only recognizes. Without `segmenter`, the command is a stream engine as above, so the change is backward compatible.
+
+- Options. `segmenter` is reserved and never passed on. With it, the endpointing keys (`min-silence`, `max-utterance` and the others of the built-in engines) are also `vo`'s. `vo` checks their ranges and does not pass them on. `max-utterance` takes 1 to 29 s, default 14. `mode` is reserved, because `vo` sets it. Without `segmenter`, every key passes through as before.
+- Command line: `<cmd> --channel C --lang L --mode utterance [--key value]...`.
+- stdin: per utterance, one JSON header line `{"start":S,"end":E,"samples":N}`, then exactly N samples of 16 kHz mono s16le (2N bytes). S and E are seconds on the input timeline, as `audio.start` and `audio.end`. stdin closes at the end of the input and on the drain.
+- stdout: `{"ready":true}` stays optional. Then exactly one JSON line per utterance, in order: `{"text":...}`, with optional `lang`, `confidence`, `start` and `end` (absolute seconds on the same timeline). Without `start` and `end`, `vo` uses the header's span. An empty text gives no segment. A line that is not such an object is that utterance's answer, with no segment and one warning.
+- `vo` may send the next utterance before the answer to the previous one comes. A missing or extra answer at exit is an error that names the exit status and the last stderr lines.
+
 Keep it this simple until a second external engine needs more.
 
 ## Quality and latency requirements
