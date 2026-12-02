@@ -160,7 +160,7 @@ It has these limits.
 - Matching a helper to its app uses a private macOS call. If a macOS release removes it, `vo` says so at startup and takes only processes whose own bundle ID matches, which misses Safari's WebKit processes.
 - A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long.
 - A process started from a terminal (`say`, `afplay`) has no bundle ID and belongs to the terminal app, so `--speaker-app` with the terminal's bundle ID takes every sound from that terminal.
-- `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. Whether the app's audio is also taken when the app plays on another output device is not verified.
+- `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. The app's audio is also taken when the app plays on another output device (checked with Zoom on the built-in speakers while AirPods clocked the capture).
 - `--speaker-app` needs the speaker channel, so it cannot go with `--no-speaker` or `--input`.
 
 ### Voice processing
