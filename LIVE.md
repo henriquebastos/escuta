@@ -37,11 +37,11 @@ Some vo behaviour needs real devices, TCC grants and other apps, so no unit test
 
 ### 3 A meeting app
 
-This check finds out which process plays a meeting app's call audio. Use only the app's own test sound or test call.
+This check finds out which process plays a meeting app's call audio. Use only the app's own test sound or test call. No other person is needed. Zoom's test meeting plays back what you say, which is the same path as a remote participant's voice.
 
 1. Zoom: open **Settings > Audio** and click **Test Speaker**, or join the test meeting at <https://zoom.us/test>. Teams: open **Settings > Devices** and click **Make a test call**.
 2. While the test sound plays, run `vo --doctor --speaker-app us.zoom.xos` (Zoom) or `vo --doctor --speaker-app com.microsoft.teams2` (Teams). In the **Audio processes** list, note the process with `●` in the `out` column, its bundle ID and its app. The last lines show which pids `--speaker-app` takes.
-3. Run `VO_TRACE=1 vo --no-mic --speaker-app us.zoom.xos` (or the Teams ID) during the test sound, and check that its voice is transcribed.
+3. Run `VO_TRACE=1 vo --no-mic --speaker-app us.zoom.xos` (or the Teams ID) during the test. In Zoom's microphone test, say a short sentence. Zoom plays it back, and vo must transcribe the playback. Use headphones, so the playback cannot reach the mic.
 4. Record in `docs/app-tap.md` which process played, its bundle ID and responsible app, and whether step 3 transcribed. If no pid matched in step 2, record the bundle ID of the playing process, since `--speaker-app` must then take that ID.
 
 ### 4 Clean up

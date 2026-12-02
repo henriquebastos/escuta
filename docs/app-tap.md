@@ -12,7 +12,8 @@ The short answer is yes. A Core Audio tap of the app's own process objects isola
 - All test audio was public. `say` generated two clips, `chrome.wav` (voice Samantha, "This is the Chrome browser speaking. Apples and oranges grow in the orchard. The quick brown fox jumps over the lazy dog.") and `other.wav` (voice Daniel, "Here is a different voice from another app. Mountains rivers and seven blue bicycles."). A local HTML page played each one in a loop.
 - Chrome ran as separate instances with temporary profiles (`open -na "Google Chrome" --args --user-data-dir=/tmp/... --autoplay-policy=no-user-gesture-required`), so the user's own Chrome was not touched. launchd started them, so their responsibility is the same as a normal Chrome launch. Safari was not running before the test. It opened the local page in the background and was quit with SIGTERM afterwards.
 - Two probes under `/tmp/vo-app-tap` (removed after the work). `probe` lists `kAudioHardwarePropertyProcessObjectList` with pid, bundle ID, parent pid, responsible pid and path, and `IsRunning`, `IsRunningOutput`, `IsRunningInput`. Its watch mode adds property listeners and also polls every 50 ms. `tapprobe` builds a process tap and an aggregate as `SpeakerCapture` does and prints the RMS every 0.25 s.
-- Not tested. Zoom (a call is private content, and its test speaker needs UI clicks), Teams (not installed), Music (playing a file in Music adds it to the library).
+- Not tested. Teams (not installed), Music (playing a file in Music adds it to the library).
+- Zoom was tested later by Henrique with the v0.15.0 release binary, in Zoom's test meeting (<https://zoom.us/test>) with AirPods as the default output. See the Zoom row in 2a. `vo --no-mic --speaker-app us.zoom.xos` tapped pids 35376, 36870, 38699, 39952 and 40283, got its first buffer 0.058 s after the tap started, transcribed the speaker test tone as "Mm." and the played-back microphone test as "Hello.", with `est_live` 0.594 s.
 
 ## 2 Findings about process objects
 
@@ -24,7 +25,7 @@ The short answer is yes. A Core Audio tap of the app's own process objects isola
 | Safari 26 | `com.apple.WebKit.GPU` XPC service | `com.apple.WebKit.GPU` | 1 (launchd) | Safari |
 | WKWebView in a CLI tool | `com.apple.WebKit.GPU` | `com.apple.WebKit.GPU` | 1 | the terminal (`herdr-core`) |
 | `afplay`, `say` from a terminal | `/usr/bin/afplay`, `/usr/bin/say` | empty | the shell | the terminal (`dev.herdr.core`) |
-| Zoom (not tested) | expected in `zoom.us` or a helper app | helpers are `us.zoom.CptHost`, `us.zoom.aomhost`, `us.zoom.caphost`, `us.zoom.airhost`, the app is `us.zoom.xos` | | |
+| Zoom 6.7.7, test meeting | the app's main process, `zoom.us` | `us.zoom.xos` | 1 (launchd) | itself |
 
 Consequences for matching.
 
@@ -129,13 +130,13 @@ Debug build of the `speaker-app` branch, macOS 26.6.2, the same clips and browse
 - The responsible-pid call is private. If Apple removes it, helper matching by app stops, and only the bundle ID rule is left (Chrome still works, Safari and probably Zoom do not). vo then says so at startup and in `--doctor`.
 - Audio that a new process plays during a rebuild (0.2 to 0.5 s) is lost, and the other processes of the apps go silent for that long. The objects seen here appeared 0.6 to 2 s before their output, so a new process usually loses nothing. Building the new tap before stopping the old one would remove the gap, but the resampler would then see buffers of two taps, so it needs a switch at the new tap's first buffer.
 - Matching the terminal's bundle ID takes every sound from that terminal, also from other sessions in it. In the live check another session's process rebuilt the tap once.
-- Meeting apps are not tested yet. `LIVE.md` has the manual check with Zoom's and Teams' test sounds.
-- The release build, with its own TCC identity, was not tested.
+- Teams is not tested yet. `LIVE.md` has the manual check with its test call.
+- The release build, with its own TCC identity, was tested only with Zoom. It did not test setting `kAudioTapPropertyDescription` on a live tap (question 1).
 
 ## 7 Open questions
 
 1. Can a signed vo with its own TCC identity set `kAudioTapPropertyDescription` on a live tap? If yes, a process change needs no rebuild and no gap.
-2. Which process plays the call audio in Zoom and in Teams, and does the responsible app find it? `LIVE.md` step 3.
+2. Which process plays the call audio in Teams, and does the responsible app find it? `LIVE.md` step 3. Zoom is answered. Its main process `us.zoom.xos` plays the call audio, and its helpers (`us.zoom.caphost`, `us.zoom.ZoomClips`, a `com.apple.WebKit.GPU` charged to Zoom) match through the responsible app too.
 3. Does an app tap hear the app's output on a device other than the aggregate's clock device, for example a Bluetooth headset while the default output is the built-in speaker?
 4. Should `--speaker-app` also accept an app name (`Google Chrome`) and resolve it to a bundle ID through LaunchServices?
 5. Do Henrique's readers want the app named in each JSONL record, or one channel per app?

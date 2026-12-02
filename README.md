@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Live translation via [`TranslationSession`](https://developer.apple.com/documentation/translation/translationsession) (on-device)
 - Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--engine apple --src en-US,ja-JP --dst ja-JP,en-US` in one process)
 - Mic and system speaker captured as separate channels
-- Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome and Safari; meeting apps are not verified yet)
+- Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome, Safari and Zoom; Teams is not verified yet)
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Strict source-order output, even when translations arrive out of order
 - `Ctrl-C` finalizes the utterance in progress before exiting
@@ -149,7 +149,7 @@ $ vo --no-mic --speaker-app com.google.Chrome
 $ vo --speaker-app com.google.Chrome --speaker-app com.apple.Safari
 ```
 
-Chrome and Safari were checked live. Meeting apps such as Zoom (`us.zoom.xos`) and Teams are not verified yet, because their call audio can come from a process that these rules do not find. Run `vo --doctor --speaker-app <bundle-id>` during the app's test sound first (see `LIVE.md`).
+Chrome, Safari and Zoom (`vo --speaker-app us.zoom.xos`) were checked live. Zoom plays call audio from its main process. Teams is not verified yet, and another meeting app can play its call audio from a process that these rules do not find. Run `vo --doctor --speaker-app <bundle-id>` during the app's test sound first (see `LIVE.md`).
 
 An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app ID` shows which processes a run would take now.
 
