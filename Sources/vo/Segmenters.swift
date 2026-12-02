@@ -68,3 +68,41 @@ func makeSegmenter(_ kind: SegmenterKind, options: EngineOptions) -> any Segment
         return EnergySegmenter(settings: settings, threshold: options.double(SegmenterOptionKey.energyThreshold))
     }
 }
+
+/// Rejects the threshold option of a segmenter that the run does not use, since it would
+/// change nothing. The rejection applies only when the threshold comes from the same
+/// layer as the segmenter choice or a later one. A config file can then keep
+/// `energy-threshold` next to `"segmenter": "energy"`, and `--engine-option
+/// segmenter=silero` still runs. A no-op for options without a `segmenter` key.
+func checkSegmenterOptions(_ options: EngineOptions, configPath: String) throws {
+    guard let choice = options.resolved.first(where: { $0.spec.key == SegmenterOptionKey.segmenter }),
+          case .string(let name) = choice.value,
+          let kind = SegmenterKind(rawValue: name)
+    else { return }
+    for other in SegmenterKind.allCases where other != kind {
+        guard let threshold = options.resolved.first(where: { $0.spec.key == other.thresholdKey }),
+              threshold.source != .default,
+              threshold.source.rank >= choice.source.rank
+        else { continue }
+        let reason = "\(threshold.spec.key) applies only to segmenter=\(other.rawValue), "
+            + "and the segmenter is \(kind.rawValue) (\(choice.source.rawValue))."
+        switch threshold.source {
+        case .cli:
+            throw ValidationError("--engine-option \(threshold.spec.key)=\(threshold.value): \(reason)")
+        case .config, .default:
+            throw VoError.invalidConfigFile(
+                path: configPath, reason: "engine \(options.engine.rawValue): \(reason)")
+        }
+    }
+}
+
+extension EngineOptionSource {
+    /// Later layers override earlier ones.
+    fileprivate var rank: Int {
+        switch self {
+        case .default: 0
+        case .config: 1
+        case .cli: 2
+        }
+    }
+}

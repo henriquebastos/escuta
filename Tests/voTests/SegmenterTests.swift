@@ -50,7 +50,58 @@ struct SegmenterTests {
         #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=energy", "energy-threshold=-5"]) }
     }
 
-    /// `--doctor` lists the new options with their values and sources.
+    /// `energy-threshold` set at or after the layer that chose silero changes nothing,
+    /// so it is refused, from the command line as a ValidationError and from the file as
+    /// a config file error.
+    @Test func refusesTheEnergyThresholdWithSilero() throws {
+        do {
+            _ = try resolve(cli: ["energy-threshold=-35"])
+            Issue.record("energy-threshold with the default segmenter resolved")
+        } catch let error as ValidationError {
+            #expect(error.message == "--engine-option energy-threshold=-35: energy-threshold applies only to "
+                + "segmenter=energy, and the segmenter is silero (default).")
+        }
+        #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=energy", "energy-threshold=-35", "segmenter=silero"]) }
+        #expect(throws: ValidationError.self) {
+            try resolve(config: #"{"engines": {"parakeet": {"segmenter": "silero"}}}"#, cli: ["energy-threshold=-35"])
+        }
+        do {
+            _ = try resolve(config: #"{"engines": {"parakeet": {"energy-threshold": -35}}}"#)
+            Issue.record("energy-threshold in the file with the default segmenter resolved")
+        } catch let error as VoError {
+            #expect(error.description.contains(configPath))
+            #expect(error.description.contains("engine parakeet: energy-threshold applies only to segmenter=energy, "
+                + "and the segmenter is silero (default)."))
+        }
+    }
+
+    /// The same rule for `vad-threshold`, the threshold of Silero.
+    @Test func refusesTheVadThresholdWithEnergy() throws {
+        #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=energy", "vad-threshold=0.5"]) }
+        #expect(throws: VoError.self) {
+            try resolve(config: #"{"engines": {"parakeet": {"segmenter": "energy", "vad-threshold": 0.5}}}"#)
+        }
+        #expect(throws: ValidationError.self) {
+            try resolve(.whisperkit, config: #"{"engines": {"whisperkit": {"segmenter": "energy"}}}"#, cli: ["vad-threshold=0.5"])
+        }
+    }
+
+    /// A later layer that picks the other segmenter overrides the earlier threshold, so a
+    /// config file can keep its energy settings and a run can still pick silero.
+    @Test func aLaterSegmenterChoiceLeavesAnEarlierThreshold() throws {
+        let energyConfig = #"{"engines": {"parakeet": {"segmenter": "energy", "energy-threshold": -35}}}"#
+        let silero = try resolve(config: energyConfig, cli: ["segmenter=silero"])
+        #expect(SegmenterKind(options: silero) == .silero)
+        let sileroConfig = #"{"engines": {"parakeet": {"vad-threshold": 0.5}}}"#
+        let energy = try resolve(config: sileroConfig, cli: ["segmenter=energy"])
+        #expect(SegmenterKind(options: energy) == .energy)
+        let both = try resolve(cli: ["segmenter=energy", "energy-threshold=-35"])
+        #expect(both.double("energy-threshold") == -35)
+        #expect(try resolve(config: energyConfig).double("energy-threshold") == -35)
+    }
+
+    /// `--doctor` lists the new options with their values and sources, and reports a
+    /// refused threshold as the engine's error.
     @Test func doctorListsTheSegmenterOptions() throws {
         let file = try EngineConfigFile.parse(Data("{}".utf8), path: configPath)
         let reports = engineOptionsReports(
@@ -62,6 +113,8 @@ struct SegmenterTests {
         let whisper = try #require(reports.first { $0.engine == .whisperkit })
         #expect(whisper.options.map(\.spec.key).contains("energy-threshold"))
 
+        let refused = engineOptionsReports(configFile: file, selected: .parakeet, assignments: ["energy-threshold=-45"])
+        #expect(refused.first { $0.engine == .parakeet }?.error?.contains("applies only to segmenter=energy") == true)
     }
 
     // MARK: Registry
