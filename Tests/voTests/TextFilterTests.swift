@@ -358,12 +358,12 @@ struct TextFilterProcessTests {
 
     /// A filter that reads its input to the end but leaves a segment unanswered failed.
     @Test func unansweredSegmentAtExitFails() async throws {
-        let script = try FakeFilterScript("cat > /dev/null")
+        let script = try FakeFilterScript(#"tee "$DIR/in" > /dev/null"#)
         defer { script.remove() }
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
-        try await Task.sleep(for: .milliseconds(100))
+        _ = try await script.waitFor("in")
         filter.closeInput()
         let error = await thrownError { try await waiting.value }
         #expect(failureReason(error) == "exited with status 0 before it answered segment id 0")
