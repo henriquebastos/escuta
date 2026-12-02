@@ -1,6 +1,6 @@
 # A speaker source for one app
 
-Status: design record of `--speaker-app` (branch `speaker-app`). Sections 1 to 3 are the investigation and the throwaway prototype on branch `app-tap`. Section 4 is the design as built, section 5 the live check of the built version, and section 8 a draft issue for upstream.
+Status: design record of `--speaker-app` (merged into `main`, released in v0.15.0). Sections 1 to 3 are the investigation and the throwaway prototype on branch `app-tap`. Section 4 is the design as built, section 5 the live check of the built version, and section 8 an upstream issue draft that is not planned.
 
 The question is whether vo can transcribe the audio of one app, for example a meeting app or a browser, instead of the whole system output, and how vo should expose that.
 
@@ -143,7 +143,7 @@ Debug build of the `speaker-app` branch, macOS 26.6.2, the same clips and browse
 
 ## 8 Draft issue for k1LoW/vo
 
-Not filed. Henrique decides whether and when to file it.
+Not planned. Henrique does not plan to propose `--speaker-app` to k1LoW/vo, so the draft is kept only as a summary of the design.
 
 > **Title:** Capture one app's audio on the speaker channel (`--speaker-app`)
 >
