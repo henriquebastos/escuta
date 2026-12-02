@@ -127,6 +127,14 @@ struct SilenceClockTests {
         #expect(shifts.allSatisfy { abs($0) < 1e-9 })
     }
 
+    @Test func longSilenceIsSplitIntoOneSecondBuffers() {
+        let chunks = silenceChunks(frames: 120_000, sampleRate: rate)
+        #expect(chunks.map(\.offset) == [0, 48000, 96000])
+        #expect(chunks.map(\.frames) == [48000, 48000, 24000])
+        #expect(silenceChunks(frames: 4800, sampleRate: rate).map(\.frames) == [4800])
+        #expect(silenceChunks(frames: 0, sampleRate: rate).isEmpty)
+    }
+
     @Test func droppingLeadingFramesKeepsTheRestOfEveryChannel() throws {
         let planar = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false))
         let interleaved = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: true))

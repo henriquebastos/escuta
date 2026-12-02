@@ -67,3 +67,10 @@ struct SilenceClock {
         return (start, frames)
     }
 }
+
+/// Splits `frames` of silence into buffers of at most one second, each with its offset
+/// in frames from the start.
+func silenceChunks(frames: Int, sampleRate: Double) -> [(offset: Int, frames: Int)] {
+    let chunk = max(1, Int(sampleRate.rounded()))
+    return stride(from: 0, to: max(0, frames), by: chunk).map { ($0, min(chunk, frames - $0)) }
+}

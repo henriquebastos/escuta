@@ -449,9 +449,13 @@ private final class SilenceFeeder: @unchecked Sendable {
     }
 
     func tick() {
-        guard let silence = clock.silence(now: hostTimeNowSeconds(), sampleRate: format.sampleRate),
-              let buffer = makeSilentBuffer(frames: AVAudioFrameCount(silence.frames), format: format) else { return }
-        builder.yield(TimedBuffer(buffer: buffer, hostTime: silence.hostTime))
+        guard let silence = clock.silence(now: hostTimeNowSeconds(), sampleRate: format.sampleRate) else { return }
+        // The first tick after a long quiet start covers the whole span, so split it as
+        // feedSilence does to keep each buffer small.
+        for chunk in silenceChunks(frames: silence.frames, sampleRate: format.sampleRate) {
+            guard let buffer = makeSilentBuffer(frames: AVAudioFrameCount(chunk.frames), format: format) else { return }
+            builder.yield(TimedBuffer(buffer: buffer, hostTime: silence.hostTime + Double(chunk.offset) / format.sampleRate))
+        }
     }
 }
 
