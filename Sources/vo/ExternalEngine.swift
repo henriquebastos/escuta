@@ -200,7 +200,7 @@ private func int16Bytes(_ buffer: AVAudioPCMBuffer) -> Data? {
     return Data(bytes: samples, count: Int(buffer.frameLength) * MemoryLayout<Int16>.size)
 }
 
-private func linePreview(_ line: Data) -> String {
+func linePreview(_ line: Data) -> String {
     let text = String(decoding: line, as: UTF8.self)
     return text.count > 200 ? String(text.prefix(200)) + "…" : text
 }
@@ -592,7 +592,7 @@ final class ExternalEngineChildren: @unchecked Sendable {
 }
 
 /// The last `capacity` lines of a child's stderr, for the error that reports its exit.
-private final class LineTail: @unchecked Sendable {
+final class LineTail: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity: Int
     private var buffer: [String] = []
