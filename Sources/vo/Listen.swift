@@ -24,6 +24,8 @@ func runListen(
 ) async throws {
     let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
+    // `--input -` is raw PCM on stdin, in file mode like a file.
+    let stdinCarriesAudio = input == "-"
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
         // is rejected with its own message so the user knows which flag to drop.
@@ -31,10 +33,15 @@ func runListen(
         if !speaker { throw ValidationError("--no-speaker has no meaning with --input (speaker capture is already off).") }
         if voiceProcessing { throw ValidationError("--voice-processing only applies to mic capture; drop it when using --input.") }
         if selectDevice { throw ValidationError("--select-device only applies to mic / speaker capture; drop it when using --input.") }
-        // Expand `~` so a quoted or non-shell-supplied path resolves the same way the
-        // user's shell would, matching SessionLog's handling of `--transcript`.
-        let resolved = (input as NSString).expandingTildeInPath
-        inputURL = URL(fileURLWithPath: resolved)
+        if stdinCarriesAudio {
+            try validateStandardInputAudio(isTerminal: isatty(STDIN_FILENO) != 0)
+            inputURL = nil
+        } else {
+            // Expand `~` so a quoted or non-shell-supplied path resolves the same way the
+            // user's shell would, matching SessionLog's handling of `--transcript`.
+            let resolved = (input as NSString).expandingTildeInPath
+            inputURL = URL(fileURLWithPath: resolved)
+        }
     } else {
         inputURL = nil
         guard mic || speaker else {
@@ -151,7 +158,7 @@ func runListen(
 
     // File mode is always single-channel, so suppress the [file] label the same way the
     // single-channel live modes (--no-mic / --no-speaker) suppress [mic] / [spk].
-    let showChannelLabel = inputURL == nil && mic && speaker
+    let showChannelLabel = input == nil && mic && speaker
 
     let effectiveSummaryLocales = targetLocales ?? sourceLocales
     let uniqueLangNames = Set(effectiveSummaryLocales.map { Summarizer.languageDisplayName(for: $0) })
@@ -215,13 +222,14 @@ func runListen(
         inputURL: inputURL
     )
     configuredPipeline.speakerApps = speakerApps
+    if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
     let pipeline = configuredPipeline
 
     let startedAt = Date()
     if isTTY {
-        if let inputURL {
+        if input != nil {
             printFileBanner(
-                inputURL: inputURL,
+                display: inputURL.map { $0.isFileURL ? $0.path : $0.absoluteString } ?? "raw PCM from stdin",
                 sourceLocales: sourceLocales,
                 targetLocales: targetLocales
             )
@@ -454,13 +462,12 @@ private func printBanner(
 }
 
 private func printFileBanner(
-    inputURL: URL,
+    display: String,
     sourceLocales: [Locale],
     targetLocales: [Locale]?
 ) {
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
     let version = Vo.configuration.version
-    let display = inputURL.isFileURL ? inputURL.path : inputURL.absoluteString
     print("vo \(version) — transcribing \(display) (\(langs))")
     print("")
 }

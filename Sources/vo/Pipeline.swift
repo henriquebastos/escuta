@@ -269,6 +269,9 @@ struct Pipeline {
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
     let inputURL: URL?
+    /// `--input -`: read raw 16 kHz mono s16le PCM from this descriptor in file mode,
+    /// instead of `inputURL`.
+    var rawPCMDescriptor: Int32? = nil
     /// Lets callers (notably the SIGINT handler in Listen.swift) stop every active
     /// audio source without having to wait for `run()` to unwind on its own.
     let stops: StopRegistry = StopRegistry()
@@ -319,9 +322,9 @@ struct Pipeline {
         // translation model only System Settings installs) fails it before any download.
         try await resolveDependencies(engine.dependencies + translationDependencies, notify: progress)
 
-        if let inputURL {
+        if inputURL != nil || rawPCMDescriptor != nil {
             try await prepareRun()
-            try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
+            try await runFileChannel(counter: counter, sessionStart: 0)
             await renderer.handle(.eof)
             await renderer.flush()
             return
@@ -784,7 +787,8 @@ struct Pipeline {
     ///   - sessionStart is 0, so audio offsets in JSONL line up with the file's playback
     ///     position (the first buffer's hostTime is also 0; the resampler injects no
     ///     leading silence)
-    ///   - end-to-end backpressure via pull-based `FileSource.nextBuffer()` plus a
+    ///   - end-to-end backpressure via a pull-based source (`FileSource`, or
+    ///     `RawPCMSource` for `--input -`) plus a
     ///     bounded `PCMInput`. A push stream would let memory grow with file duration
     ///     when the disk feeds audio faster than the engine drains it.
     ///   - the engine input ends when the file hits EOF, which makes the engine finalize
@@ -794,17 +798,29 @@ struct Pipeline {
     ///     via `try await resampler.value` at the end, instead of the silent truncation
     ///     a `break`-on-error feeder would produce.
     private func runFileChannel(
-        inputURL: URL,
         counter: SeqCounter,
         sessionStart: Double
     ) async throws {
         let inputFormat = try await engine.inputFormat()
 
-        let source: FileSource
-        do {
-            source = try FileSource(url: inputURL)
-        } catch {
-            throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
+        let source: any PullAudioSource
+        let readFailed: @Sendable (Error) -> VoError
+        if let rawPCMDescriptor {
+            do {
+                source = try RawPCMSource(fileDescriptor: rawPCMDescriptor)
+            } catch {
+                throw VoError.standardInputReadFailed(underlying: error)
+            }
+            readFailed = { VoError.standardInputReadFailed(underlying: $0) }
+        } else if let inputURL {
+            do {
+                source = try FileSource(url: inputURL)
+            } catch {
+                throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
+            }
+            readFailed = { VoError.inputFileReadFailed(url: inputURL, underlying: $0) }
+        } else {
+            preconditionFailure("file mode needs inputURL or rawPCMDescriptor")
         }
 
         // Register the stopper before any read so a SIGINT that races startup still
@@ -825,15 +841,15 @@ struct Pipeline {
         // VoError.inputFileReadFailed; either way the input is finished, so the engine
         // has consumed everything before it finalizes.
         let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
-        let resampler: Task<Void, Error> = Task.detached { [inputURL] in
+        let resampler: Task<Void, Error> = Task.detached {
             var fedEndHostTime: Double? = nil
             while !Task.isCancelled {
                 let timed: TimedBuffer?
                 do {
-                    timed = try source.nextBuffer()
+                    timed = try await source.nextBuffer()
                 } catch {
                     await input.finish()
-                    throw VoError.inputFileReadFailed(url: inputURL, underlying: error)
+                    throw readFailed(error)
                 }
                 guard let timed else { break }
                 let reference = fedEndHostTime ?? sessionStart
@@ -1236,6 +1252,7 @@ enum VoError: Error, CustomStringConvertible {
     case unsupportedTranslationPair(source: Locale, target: Locale)
     case inputFileOpenFailed(url: URL, underlying: Error)
     case inputFileReadFailed(url: URL, underlying: Error)
+    case standardInputReadFailed(underlying: Error)
     case audioDeviceNotReady(channel: AudioChannel, format: String)
     case audioTapInstallFailed(channel: AudioChannel, underlying: Error)
     case foundationModelNotAvailable(reason: String)
@@ -1308,6 +1325,9 @@ enum VoError: Error, CustomStringConvertible {
         case .inputFileReadFailed(let url, let underlying):
             let path = url.isFileURL ? url.path : url.absoluteString
             return "Read failure on input file \(path) (the file may be corrupt or truncated, or the volume may have disconnected): \(underlying.localizedDescription)"
+
+        case .standardInputReadFailed(let underlying):
+            return "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)"
 
         case .translationModelNotInstalled(let s, let t):
             return """
