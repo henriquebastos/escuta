@@ -32,7 +32,7 @@ struct AudioRecording: Sendable, Equatable {
         guard let path else { return nil }
         guard !path.isEmpty else { throw ValidationError("--record-audio needs a folder.") }
         let resolved = (path as NSString).expandingTildeInPath
-        let directory = URL(fileURLWithPath: resolved, isDirectory: true).standardizedFileURL
+        let directory = URL(fileURLWithPath: resolved, isDirectory: true)
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), !isDirectory.boolValue {
             throw ValidationError("--record-audio \(directory.path) is a file. Give a folder.")
