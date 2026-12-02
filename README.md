@@ -194,9 +194,9 @@ $ ffmpeg -nostdin -i meeting.mkv -f s16le -ac 1 -ar 16000 - | vo --input - > mee
 
 `-nostdin` stops ffmpeg from reading keys from the terminal. vo does not check the format, because raw PCM has no header. Audio at a different rate, with two channels, or in a different sample format gives a bad transcript, not an error.
 
-The run is the same as `--input` with a file. The channel is `file`, `audio.start` and `audio.end` count from the first sample, the same flags are rejected, and vo reads from the pipe only as fast as the engine takes the audio. A WAV of the same samples gives the same JSONL. vo rejects `--input -` when stdin is a terminal.
+The run is the same as `--input` with a file. The channel is `file`, `audio.start` and `audio.end` count from the first sample, the same flags are rejected, and vo reads from the pipe only as fast as the engine takes the audio. A WAV of the same samples gives the same JSONL. vo rejects `--input -` when stdin is a terminal or is closed.
 
-The save prompt and the overwrite prompt read your answer from the terminal (`/dev/tty`), because stdin carries the audio. When there is no terminal to ask, vo keeps the transcript in its temporary file and writes the path on stderr. Ctrl-C ends the input at once and transcribes the audio that vo has already read. Audio still in the pipe is not read.
+The save prompt and the overwrite prompt read your answer from the terminal (`/dev/tty`), because stdin carries the audio. When there is no terminal to ask, vo keeps the transcript in its temporary file and writes the path on stderr. It does this also when the run stops with an error. Ctrl-C ends the input at once and transcribes the audio that vo has already read. Audio still in the pipe is not read.
 
 ### Level for a meter
 
