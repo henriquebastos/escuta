@@ -52,14 +52,11 @@ struct ExternalEngine: TranscriptionEngine {
         ["--channel", channel.rawValue, "--lang", language] + options.flatMap { ["--\($0.key)", $0.value] }
     }
 
-    /// Fail before any capture when the command cannot run.
-    func prepare() async throws {
-        _ = try executablePath()
-    }
+    /// The command. vo downloads nothing for an external engine, which loads its own
+    /// model after it starts, in `transcribe`.
+    var dependencies: [any Dependency] { [ExternalCommand(engine: self)] }
 
-    /// vo downloads nothing for an external engine. Its command loads its own model
-    /// after it starts, in `transcribe`.
-    func preparesWithoutDownload() async -> Bool { true }
+    func prepare() async throws {}
 
     func executablePath() throws -> String {
         try resolveExternalEngineExecutable(command, searchPath: ProcessInfo.processInfo.environment["PATH"])
@@ -624,5 +621,17 @@ private final class OnceFlag: @unchecked Sendable {
             defer { claimed = true }
             return !claimed
         }
+    }
+}
+
+/// The command of an external engine. A run fails before any capture when it cannot run.
+struct ExternalCommand: Dependency {
+    let engine: ExternalEngine
+
+    var name: String { "external engine \(engine.command)" }
+
+    func check() async throws -> Bool {
+        _ = try engine.executablePath()
+        return true
     }
 }

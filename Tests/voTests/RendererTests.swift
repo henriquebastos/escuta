@@ -130,7 +130,7 @@ struct RendererTests {
             translationEnabled: false,
             showChannelLabel: true,
             out: pipe.fileHandleForWriting,
-            logSink: log
+            sinks: [log]
         )
         await renderer.handle(.finalized(channel: .mic, seq: 0, source: "logged", timing: timing, confidence: nil))
         await renderer.handle(.eof)

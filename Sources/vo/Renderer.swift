@@ -87,10 +87,8 @@ actor StreamRenderer: Renderer {
     private let translationEnabled: Bool
     private let showChannelLabel: Bool
     private let sourceColumnPad: String
-    private let logSink: SessionLog?
-    private let summarizer: Summarizer?
+    private let sinks: [any TranscriptSink]
     private let isSummaryView: Bool
-    private var appendTask: Task<Void, Never>?
 
     private var commitQueue: [Pair] = []
     private var volatileTexts: [AudioChannel: String] = [:]
@@ -114,8 +112,7 @@ actor StreamRenderer: Renderer {
         translationEnabled: Bool = true,
         showChannelLabel: Bool = true,
         out: FileHandle = .standardOutput,
-        logSink: SessionLog? = nil,
-        summarizer: Summarizer? = nil,
+        sinks: [any TranscriptSink] = [],
         isSummaryView: Bool = false
     ) {
         self.mode = mode
@@ -128,8 +125,7 @@ actor StreamRenderer: Renderer {
         // With label: "HH:MM:SS" (8) + " " (1) + "[mic]" (5) + "  " (2) = 16.
         // Without:    "HH:MM:SS" (8) + "   " (3)                        = 11.
         self.sourceColumnPad = String(repeating: " ", count: showChannelLabel ? 16 : 11)
-        self.logSink = logSink
-        self.summarizer = summarizer
+        self.sinks = sinks
         self.isSummaryView = isSummaryView
     }
 
@@ -177,7 +173,7 @@ actor StreamRenderer: Renderer {
     }
 
     func flush() async {
-        _ = await appendTask?.result
+        for sink in sinks { await sink.flush() }
         try? out.synchronize()
     }
 
@@ -221,31 +217,13 @@ actor StreamRenderer: Renderer {
         writeLine(chunk.summaryText + "\n")
     }
 
-    private func feedSummarizer(channel: AudioChannel, timestamp: Date, source: String, target: String?) {
-        guard let summarizer else { return }
-        let combined: String
-        if let target, !target.isEmpty && target != source {
-            combined = "\(source) (\(target))"
-        } else {
-            combined = source
-        }
-        let timeStr = StreamRenderer.ttyTime.string(from: timestamp)
-        let channelName: String
-        switch channel {
-        case .mic:     channelName = "mic"
-        case .speaker: channelName = "speaker"
-        case .file:    channelName = "file"
-        }
-        let line = Summarizer.TranscriptLine(
-            timestamp: timeStr,
-            channel: channelName,
-            text: combined
-        )
-        // Maintain strict arrival order across asynchronous appends
-        appendTask = Task { [previous = appendTask] in
-            _ = await previous?.result
-            await summarizer.append(line)
-        }
+    /// True when stdout or a sink reads the JSONL record of a chunk.
+    private var needsRecord: Bool {
+        mode == .jsonl || sinks.contains { $0.needsRecord }
+    }
+
+    private func commitToSinks(_ chunk: CommittedChunk) {
+        for sink in sinks { sink.commit(chunk) }
     }
 
     private func emitSourceOnly(channel: AudioChannel, seq: Int, source: String, timing: ChunkTiming, confidence: ChunkConfidence?, srcLangOverride: String?) {
@@ -253,12 +231,11 @@ actor StreamRenderer: Renderer {
         // mode with no transcript sink (e.g. `vo < /dev/null` where stdout is a TTY
         // but stdin isn't, so SessionLog is never opened) the serialized bytes
         // would just be thrown away.
-        let jsonl: String? = (mode == .jsonl || logSink != nil)
+        let jsonl: String? = needsRecord
             ? buildJSONL(seq: seq, channel: channel, source: source, target: nil, timing: timing, confidence: confidence, includeTarget: false, srcLangOverride: srcLangOverride, dstLangOverride: nil)
             : nil
 
-        if let jsonl { logSink?.append(jsonl) }
-        feedSummarizer(channel: channel, timestamp: timing.timestamp, source: source, target: nil)
+        commitToSinks(CommittedChunk(seq: seq, channel: channel, timestamp: timing.timestamp, source: source, target: nil, record: jsonl))
 
         if isSummaryView {
             return
@@ -273,12 +250,11 @@ actor StreamRenderer: Renderer {
     }
 
     private func emitCommittedPair(pair: Pair, target: String?) {
-        let jsonl: String? = (mode == .jsonl || logSink != nil)
+        let jsonl: String? = needsRecord
             ? buildJSONL(seq: pair.seq, channel: pair.channel, source: pair.source, target: target, timing: pair.timing, confidence: pair.confidence, includeTarget: translationEnabled, srcLangOverride: pair.srcLangOverride, dstLangOverride: pair.dstLangOverride)
             : nil
 
-        if let jsonl { logSink?.append(jsonl) }
-        feedSummarizer(channel: pair.channel, timestamp: pair.timing.timestamp, source: pair.source, target: target)
+        commitToSinks(CommittedChunk(seq: pair.seq, channel: pair.channel, timestamp: pair.timing.timestamp, source: pair.source, target: target, record: jsonl))
 
         if isSummaryView {
             return
@@ -427,8 +403,9 @@ actor StreamRenderer: Renderer {
         return f
     }()
 
-    // 24-hour HH:mm:ss formatter for TTY timestamps, in local timezone.
-    private static let ttyTime: DateFormatter = {
+    // 24-hour HH:mm:ss formatter for TTY timestamps, in local timezone. The summary
+    // sink labels its lines with it too.
+    static let ttyTime: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
         f.locale = Locale(identifier: "en_US_POSIX")

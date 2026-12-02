@@ -4,14 +4,15 @@ import Foundation
 @preconcurrency import WhisperKit
 
 /// Transcription engine over a Whisper model through Argmax's WhisperKit (Core ML on the
-/// Neural Engine), cut into utterances by Silero VAD.
+/// Neural Engine), cut into utterances by Silero VAD. A preset of the Silero segmenter
+/// and the WhisperKit recognizer.
 ///
 /// Whisper is an offline model, so each channel cuts its input into utterances the way
 /// `ParakeetEngine` does and transcribes each one whole. There are no volatile
 /// results. With `--src` Whisper transcribes in that language and the segments carry
 /// no `lang`, so the pipeline labels them with `--src`. Without it Whisper identifies
 /// the language of each utterance, and the segment carries it.
-struct WhisperKitEngine: TranscriptionEngine {
+struct WhisperKitEngine: UtteranceEngine {
     enum OptionKey {
         static let model = "model"
     }
@@ -29,16 +30,12 @@ struct WhisperKitEngine: TranscriptionEngine {
             summary: "Whisper model of argmaxinc/whisperkit-coreml. Larger is more accurate and slower. A .en model is English only."
         ),
     ]
-        // Whisper encodes 30 s windows, so 29 s keeps every utterance inside one. A
-        // longer utterance also takes longer to decode, so the default stays at 14 s.
-        + endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: 29)
+        // A longer utterance takes longer to decode, so the default stays at 14 s.
+        + endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: WhisperKitRecognizer.maxUtteranceSeconds)
 
     let name = EngineKind.whisperkit.rawValue
-    let model: WhisperKitModel
-    /// Whisper's code for the `--src` language, nil to identify it per utterance.
-    let language: String?
-    let segmenterSettings: UtteranceSegmenter.Settings
-    private let models: WhisperKitModels
+    let segmenter: SileroSegmenter
+    let recognizer: WhisperKitRecognizer
 
     /// Throws a `ValidationError` when Whisper does not know the language of `source`,
     /// or when the model is English only and `source` is not English.
@@ -47,6 +44,7 @@ struct WhisperKitEngine: TranscriptionEngine {
         guard let model = WhisperKitModel.named(options.string(OptionKey.model)) else {
             preconditionFailure("the model option only takes catalog models")
         }
+        let language: String?
         if let source {
             let tag = source.identifier(.bcp47)
             guard let code = whisperLanguageCode(for: source) else {
@@ -59,65 +57,53 @@ struct WhisperKitEngine: TranscriptionEngine {
         } else {
             language = nil
         }
+        segmenter = SileroSegmenter(settings: UtteranceSegmenter.Settings(endpointing: options))
+        recognizer = WhisperKitRecognizer(model: model, language: language)
+    }
+}
+
+/// A Whisper model through WhisperKit as an utterance recognizer. One WhisperKit
+/// instance is loaded once and shared by the channels.
+struct WhisperKitRecognizer: UtteranceRecognizer {
+    /// Whisper encodes 30 s windows, so 29 s keeps every utterance inside one.
+    static let maxUtteranceSeconds = 29.0
+
+    let model: WhisperKitModel
+    /// Whisper's code for the `--src` language, nil to identify it per utterance.
+    let language: String?
+    private let whisper: LoadOnce<WhisperRecognizer>
+
+    init(model: WhisperKitModel, language: String?) {
         self.model = model
-        segmenterSettings = UtteranceSegmenter.Settings(endpointing: options)
-        models = WhisperKitModels(model: model, language: language)
+        self.language = language
+        whisper = LoadOnce { try await loadWhisperKit(model, language: language) }
     }
 
-    /// Download (first run only), load and warm Whisper and Silero, so the first
-    /// utterance of every channel decodes at full speed.
+    var sampleRate: Int { WhisperKit.sampleRate }
+
+    /// The Core ML folder of the model, then its tokenizer.
+    var dependencies: [any Dependency] {
+        [WhisperModelFolder.model(model), WhisperModelFolder.tokenizer(model)]
+    }
+
+    /// Load and warm Whisper, so the first utterance of every channel decodes at full
+    /// speed.
     func prepare() async throws {
-        _ = try await models.loaded()
+        _ = try await whisper.value()
     }
 
-    /// The tests `vo --doctor` uses. Complete pinned folders and a warm pinned Silero
-    /// cache load without any request.
-    func preparesWithoutDownload() async -> Bool {
-        whisperKitModelReports(model: model, hub: HubDownloader().hub).allSatisfy { $0.status == .installed }
-            && inspectCachedModel(sileroCachedModel, engine: .whisperkit).status == .installed
+    func channelRecognizer() async throws -> any ChannelRecognizer {
+        WhisperChannelRecognizer(whisper: try await whisper.value(), language: language)
     }
+}
 
-    func inputFormat() async throws -> AVAudioFormat {
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: Double(WhisperKit.sampleRate),
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw VoError.noCompatibleAudioFormat
-        }
-        return format
-    }
+/// One channel's view of the shared Whisper instance.
+private struct WhisperChannelRecognizer: ChannelRecognizer {
+    let whisper: WhisperRecognizer
+    let language: String?
 
-    func transcribe(channel: AudioChannel, input: PCMInput) -> AsyncThrowingStream<EngineEvent, Error> {
-        let segmenterSettings = segmenterSettings
-        let models = models
-        let language = language
-        let name = name
-        return AsyncThrowingStream { events in
-            let session = Task {
-                do {
-                    let loaded = try await models.loaded()
-                    let detector = SileroSpeechDetector(
-                        model: loaded.vad,
-                        silenceThreshold: segmenterSettings.silenceThreshold,
-                        trace: vadTraceEnabled ? { emitProgress("vo trace vad: engine=\(name) channel=\(channel.rawValue) \($0)") } : nil
-                    )
-                    try await runUtteranceSession(
-                        input: input,
-                        events: events,
-                        settings: segmenterSettings,
-                        detect: { try await detector.probability($0) },
-                        recognize: { try await loaded.whisper.recognize($0.samples, language: language) },
-                        trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil
-                    )
-                    events.finish()
-                } catch {
-                    events.finish(throwing: error)
-                }
-            }
-            events.onTermination = { _ in session.cancel() }
-        }
+    func recognize(_ utterance: Utterance) async throws -> RecognizedUtterance {
+        try await whisper.recognize(utterance.samples, language: language)
     }
 }
 
@@ -275,83 +261,86 @@ func doctorWhisperKitModel(_ reports: [EngineOptionsReport]) -> WhisperKitModel 
     return WhisperKitModel.named(WhisperKitEngine.defaultModel)!
 }
 
-/// The loaded Whisper and Silero models, shared by every channel of a run. Loading
-/// happens once even when callers race.
-private actor WhisperKitModels {
-    struct Loaded: Sendable {
-        let whisper: WhisperRecognizer
-        let vad: SileroWindowModel
+/// One pinned folder of the Hub cache that Whisper loads from: the Core ML model or
+/// its tokenizer.
+struct WhisperModelFolder: Dependency {
+    let name: String
+    let snapshot: HubRepoSnapshot
+    let folder: String
+    let include: @Sendable (HubFile) -> Bool
+    let isComplete: @Sendable (URL) -> Bool
+
+    static func model(_ model: WhisperKitModel) -> WhisperModelFolder {
+        WhisperModelFolder(
+            name: "Whisper \(model.id)",
+            snapshot: whisperKitModelRepository,
+            folder: model.folder,
+            // Some folders also hold the uncompiled .mlpackage, which WhisperKit does
+            // not read.
+            include: { !$0.path.contains(".mlpackage/") },
+            isComplete: whisperModelFolderIsComplete
+        )
     }
 
-    let model: WhisperKitModel
-    let language: String?
-    private var loading: Task<Loaded, Error>?
-
-    init(model: WhisperKitModel, language: String?) {
-        self.model = model
-        self.language = language
+    static func tokenizer(_ model: WhisperKitModel) -> WhisperModelFolder {
+        WhisperModelFolder(
+            name: "Whisper tokenizer \(model.tokenizer.repo)",
+            snapshot: model.tokenizer,
+            folder: "",
+            include: { whisperTokenizerFiles.contains($0.path) },
+            isComplete: { root in
+                whisperTokenizerFiles.allSatisfy {
+                    FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+                }
+            }
+        )
     }
 
-    func loaded() async throws -> Loaded {
-        if let loading { return try await loading.value }
-        let task = Task { [model, language] in try await Self.load(model, language: language) }
-        loading = task
-        return try await task.value
+    /// Where the folder is in the Hub cache `hub`.
+    func directory(hub: URL) -> URL {
+        let root = snapshot.directory(hub: hub)
+        return folder.isEmpty ? root : root.appendingPathComponent(folder, isDirectory: true)
     }
 
-    private static func load(_ model: WhisperKitModel, language: String?) async throws -> Loaded {
-        let vad: SileroWindowModel
-        let folder: URL
-        let tokenizer: URL
+    /// The check `HubDownloader` makes before it lists anything, so a complete folder
+    /// is used without any request.
+    func check() async throws -> Bool {
+        isComplete(directory(hub: HubDownloader().hub))
+    }
+
+    func fetch() async throws {
         do {
-            vad = try await SileroWindowModel.loadPinned(
-                downloadNotice: "Downloading the Silero VAD model… (first run only)")
-            let hub = HubDownloader()
-            folder = try await hub.folder(
-                whisperKitModelRepository,
-                folder: model.folder,
-                // Some folders also hold the uncompiled .mlpackage, which WhisperKit
-                // does not read.
-                include: { !$0.path.contains(".mlpackage/") },
-                isComplete: whisperModelFolderIsComplete,
-                notice: { emitProgress("Downloading Whisper model \(model.id) to \(hub.hub.path)… (first run only)") }
-            )
-            tokenizer = try await hub.folder(
-                model.tokenizer,
-                folder: "",
-                include: { whisperTokenizerFiles.contains($0.path) },
-                isComplete: { root in
-                    whisperTokenizerFiles.allSatisfy {
-                        FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
-                    }
-                },
-                notice: { emitProgress("Downloading the \(model.tokenizer.repo) tokenizer… (first run only)") }
-            )
-        } catch let error as URLError {
-            throw VoError.whisperKitModelsUnreachable(model: model.id, underlying: error)
+            _ = try await HubDownloader().folder(snapshot, folder: folder, include: include, isComplete: isComplete, notice: {})
         } catch HubDownloadError.unreachable(let error) {
-            throw VoError.whisperKitModelsUnreachable(model: model.id, underlying: error)
+            throw error
         } catch let error as HubDownloadError {
-            throw VoError.whisperKitModelsUnavailable(model: model.id, reason: error.description)
+            throw VoError.dependencyUnavailable(name: name, reason: error.description)
         }
-
-        // verbose false turns WhisperKit's logging off, which would otherwise print
-        // transcript text.
-        let kit = try await WhisperKit(WhisperKitConfig(
-            modelFolder: folder.path,
-            tokenizerFolder: tokenizer,
-            verbose: false,
-            logLevel: .none,
-            load: true,
-            download: false
-        ))
-        let whisper = WhisperRecognizer(kit: kit)
-        // Core ML pays a one-time cost on each model's first prediction, and language
-        // identification runs one more decoder pass. Paying both here keeps them off the
-        // first utterance.
-        _ = try await whisper.recognize([Float](repeating: 0, count: WhisperKit.sampleRate), language: language)
-        return Loaded(whisper: whisper, vad: vad)
     }
+}
+
+/// Load and warm Whisper and its tokenizer from the folders `WhisperModelFolder` filled.
+private func loadWhisperKit(_ model: WhisperKitModel, language: String?) async throws -> WhisperRecognizer {
+    let hub = HubDownloader().hub
+    let folder = WhisperModelFolder.model(model).directory(hub: hub)
+    let tokenizer = WhisperModelFolder.tokenizer(model).directory(hub: hub)
+
+    // verbose false turns WhisperKit's logging off, which would otherwise print
+    // transcript text.
+    let kit = try await WhisperKit(WhisperKitConfig(
+        modelFolder: folder.path,
+        tokenizerFolder: tokenizer,
+        verbose: false,
+        logLevel: .none,
+        load: true,
+        download: false
+    ))
+    let whisper = WhisperRecognizer(kit: kit)
+    // Core ML pays a one-time cost on each model's first prediction, and language
+    // identification runs one more decoder pass. Paying both here keeps them off the
+    // first utterance.
+    _ = try await whisper.recognize([Float](repeating: 0, count: WhisperKit.sampleRate), language: language)
+    return whisper
 }
 
 /// Whisper transcription of one utterance at a time.

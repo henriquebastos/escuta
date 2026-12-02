@@ -131,7 +131,7 @@ private struct ScriptedUtteranceEngine: TranscriptionEngine {
                     try await runUtteranceSession(
                         input: input,
                         events: events,
-                        detect: { _ in
+                        segmenter: DetectorSegmenter { _ in
                             defer { frame += 1 }
                             return frame < probabilities.count ? probabilities[frame] : 0
                         },

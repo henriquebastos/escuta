@@ -1,0 +1,371 @@
+# Componentization of the vo pipeline
+
+Status: revision 5. Henrique approved option C on 2026-12-01, and phase 1 is implemented (section 7.1), with the dependencies resolved before anything else (section 7.1.1). Phases 2 to 4 are not started. Branch `componentization`, from `main` at `f3ce6b1`.
+
+## 1 Summary
+
+Henrique's question: vo is a chain of stages (capture, treatment, analysis, processing, transcription, and more), and today only one of them can change. ffmpeg seems to get its flexibility from an organization of components. Is that true, and does it apply to vo?
+
+Short answers:
+
+1. The intuition is correct about ffmpeg, with one correction. ffmpeg is flexible because of four things: a small set of component kinds, one data type at each boundary that carries its own time, format negotiation between neighbours, and a registry by name with a text syntax for the graph. All of it runs **in one process**. ffmpeg does not get its flexibility from pipes between processes. It uses pipes only at the edges (`-i -`, `-f s16le -`).
+2. ffmpeg stops where vo starts to be hard. Its `whisper` filter keeps the VAD inside the filter as an option, and it can send text out only as frame metadata or to a file (section 3.6). The graph carries media, not text events.
+3. vo already has most of the internal seams, but only for its tests. There are protocols for the engine, the translation backend and the renderer, and a replaceable capture for tests. The wiring between them is fixed in `Pipeline.runChannel`, and the user can select only the engine.
+4. The most important fixed point is that VAD and segmentation are inside the `parakeet` and `whisperkit` engines. So `apple` and `external:` cannot use them, the level meter exists only for those two engines, and `examples/engine-rs` has its own energy VAD.
+
+5. ffmpeg cannot replace vo, and it can replace only some parts at the edges. It has no capture of the system audio, no device follow, no echo cancellation and no calibrated endpointing, and its graph has no text side. Its real value for vo is file decoding and audio treatment (denoise, filters). Those are where vo would reinvent something if it wrote them itself (section 8).
+
+Recommendation: follow the ffmpeg model. Make an in-process graph of typed components, with a fixed default chain, and open process boundaries only at the edges where a grant or a guarantee does not need to cross. Do it in phases. Phase 1 changes no behaviour (section 7).
+
+## 2 Scope
+
+In scope: what the stages of vo are, which of them can change, how ffmpeg (and GStreamer) organize the same problem, and a direction with phases.
+
+Out of scope: any change in vo-dictate. Henrique decided to keep one `transcribe` stage there and to do nothing about this separation now (vo-dictate `docs/architecture.md`, 5.7 H6). This document does not reopen that decision.
+
+## 3 What ffmpeg does
+
+Evidence: the headers of FFmpeg 9.0.2 in `/opt/homebrew/opt/ffmpeg/include` and `man ffmpeg-filters` on this machine.
+
+### 3.1 Component kinds
+
+ffmpeg has a small number of kinds. Each kind has one fixed interface, and each component is one value of that interface:
+
+| Kind | Library | Interface | Examples |
+|---|---|---|---|
+| Protocol | libavformat | `URLProtocol` | file, pipe, http |
+| Input device | libavdevice | an input format | `avfoundation` (macOS mic and camera) |
+| Demuxer, muxer | libavformat | input or output format | wav, mp4, `s16le` raw PCM |
+| Decoder, encoder | libavcodec | `AVCodec` (`avcodec_send_packet`, `avcodec_receive_frame`) | pcm, aac, opus |
+| Filter | libavfilter | `AVFilter` with input and output pads (`avfilter.h:215`, `inputs` at 235, `nb_inputs` at 282) | `aresample`, `afftdn`, `arnndn`, `silencedetect`, `astats`, `asplit`, `amix`, `whisper` |
+
+A new codec or filter does not change the program that uses it. It adds one more value of a known interface.
+
+### 3.2 One data type at each boundary, and the time travels with it
+
+Compressed data moves as `AVPacket`, and raw data moves as `AVFrame`. An `AVFrame` carries `pts` and `time_base` (`libavutil/frame.h:568, 583`). So any filter can drop, delay, cut or merge frames, and the time stays correct downstream. No stage needs a shared clock from outside.
+
+### 3.3 Negotiation
+
+Each filter declares the formats it accepts. When the graph is configured (`avfilter_graph_config`, `avfilter.h:701`), ffmpeg inserts conversions where neighbours do not agree. The user does not wire the resampler by hand.
+
+### 3.4 Registry and text syntax
+
+Each component has a name (`avfilter_get_by_name`, `avfilter.h:468`; `avcodec_find_decoder_by_name`, `codec.h:232`). A graph is text (`avfilter_graph_parse_ptr`, `avfilter.h:784`), for example `-af "highpass=f=200,afftdn,aresample=16000"`. The CLI is a thin layer over the libraries.
+
+### 3.5 One process
+
+All the components run in one process and share memory. Pipes are an edge: `-i -` reads from stdin, `-f s16le -` writes raw PCM to stdout. Inside the graph, nothing is a process. This is the important correction to the intuition. The flexibility comes from the contracts, not from a process per stage.
+
+### 3.6 Where ffmpeg stops
+
+FFmpeg 8 added a `whisper` filter (whisper.cpp). Its manual shows two things:
+
+1. The VAD is an option of the `whisper` filter (`vad_model`, `vad_threshold`, `vad_min_silence_duration`), not a separate filter. The cut depends on the recognizer (`queue`), so ffmpeg keeps them together.
+2. The text leaves the graph as frame metadata (`lavfi.whisper.text`) or through `destination` to a file or URL. The graph has no data type for a text event.
+
+The manual's example for live microphone transcription is one line: `ffmpeg -f pulse -i default -af 'highpass=f=200,lowpass=f=3000,whisper=...:vad_model=...' -f null -`. The audio side is flexible. The text side is not.
+
+### 3.7 GStreamer and the stop order
+
+GStreamer is the other well-known media framework, and it is closer to vo for live work. It has the same ideas: elements with pads, capabilities ("caps") on each pad that describe the media and are negotiated between peers, and a text syntax in `gst-launch-1.0` (`filesrc location=music.mp3 ! mpegaudioparse ! mpg123audiodec ! audioconvert ! audioresample ! pulsesink`).
+
+It also has a typed event that flows downstream with the data: EOS. The design documentation says:
+
+- A source typically emits EOS when it has finished sending data. The application can also send it.
+- Each element forwards EOS downstream. An element can flush its queued data before it forwards EOS, and an element with several inputs can wait for EOS on all of them.
+- Each sink posts an EOS message. A bin collects the EOS messages of all its sinks before it posts its own, so the application gets one EOS message when every sink is done.
+
+`gst-launch-1.0 -e` (`--eos-on-shutdown`) sends EOS into the sources on Ctrl-C. Without it, Ctrl-C stops the pipeline at once, and the manual warns that an mp4 file is then unreadable.
+
+This is vo's Ctrl-C drain, one to one: close the capture, let each engine finalize the speech it holds ("flush its queued data"), and wait until every channel has forwarded its last segment. In GStreamer, that guarantee belongs to the event protocol and to the bin, not to each element. In vo it belongs to `Pipeline.drain`. A component model for vo must keep it in the runner (section 5.4) and give each stage only one duty: finish what it holds when its input ends.
+
+### 3.8 Verdict on the intuition
+
+Correct: ffmpeg is organized as components, and that is the source of its flexibility.
+
+To correct: the components are in-process libraries with typed boundaries. Processes and pipes are only at the edges. For transcription, ffmpeg itself keeps VAD and recognizer together and has no good place for text.
+
+## 4 vo today
+
+This section describes vo at `f3ce6b1`, before phase 1.
+
+### 4.1 The stages
+
+| # | Stage | What it does | Code | Data out | Can the user change it? |
+|---|---|---|---|---|---|
+| 1 | Capture | Opens the mic, the speaker process tap, or a file. Follows the default device and reopens it with a backoff. | `MicCapture`, `SpeakerCapture`, `FileSource` (`AudioSource.swift`); `RebindBox`, `reopenCapture` (`Pipeline.swift`) | `TimedBuffer`: PCM in the device format plus host time | Only which channels (`--no-mic`, `--no-speaker`, `--input`, `--select-device`) |
+| 2 | Treatment | Echo cancellation, noise reduction, gain | `MicCapture` with `voiceProcessing` (AVAudioEngine) | same | On or off, mic only (`--voice-processing`) |
+| 3 | Timeline and resampling | Pads silence from `sessionStart`, bridges rebind gaps, converts to the engine format | `makeResampler`, `feedSilence`, `convertBuffer` (`Pipeline.swift`) | `PCMChunk` in `engine.inputFormat()` | No. The engine selects the format |
+| 4 | Buffer | Backpressure for files, no bound for live | `AudioInputBuffer` (`TranscriptionEngine.swift`) | same | No |
+| 5 | Analysis | Silero probability per 32 ms window, state reset, RMS level (trace only) | `SileroVAD.swift` | probability per window | No. Only inside `parakeet` and `whisperkit` |
+| 6 | Segmentation | Cuts utterances: hysteresis, decaying pause, forced cut | `UtteranceSegmenter.swift`, `Endpointing.swift` | `Utterance` | Options only (`--engine-option`), inside the two engines |
+| 7 | Recognition | Text, time span, confidence | `AppleEngine`, `ParakeetRecognizer`, `WhisperRecognizer`, `ExternalEngine` | `EngineEvent` | **Yes**: `--engine` |
+| 8 | Reconciliation | Selects one locale per utterance | `ChunkReconciler` (`AppleEngine.swift:315`) | `EngineEvent` | No. `apple` only |
+| 9 | Sequencing | `seq`, `timestamp`, default `lang` | `forwardEngineEvents` (`Pipeline.swift`) | `RenderEvent` | No |
+| 10 | Translation | One worker per language pair | `TranslationWorker`, `SessionTranslationBackend` | `.translated` | Only on or off (`--dst`). Apple Translation only |
+| 11 | Ordered commit | Strict source order | `StreamRenderer` commit queue | committed pair | No |
+| 12 | Sinks | TTY, JSONL on stdout, transcript file, summary | `StreamRenderer`, `SessionLog`, `Summarizer` | output | Flags only. The sinks are fields of `StreamRenderer` (`Renderer.swift:90-91`) |
+
+Cross-cutting, owned by the run: the TCC re-exec (`Responsibility.swift`), the shared clock (`sessionStart`), the stop order and the drain (`StopRegistry`, `ChannelDrain`, `FinalizeGate`), and the `VO_TRACE` lines.
+
+### 4.2 Seams that exist already
+
+vo already has internal contracts that look like ffmpeg kinds:
+
+- `TranscriptionEngine` (`TranscriptionEngine.swift`) is the recognizer kind. `inputFormat()` is a simple form of format negotiation.
+- `TranslationBackend` (`TranslationWorker.swift:13`) is a text filter kind. Tests use a fake.
+- `Renderer` (`Renderer.swift:47`) is a sink kind.
+- `Pipeline.openCapture` (`LiveCapture`) is a source kind. Tests use a fake.
+- `UtteranceSegmenter` takes its detector as a closure, so it is already independent of Silero.
+- `runUtteranceSession` (`ParakeetEngine.swift:278`) is the shared VAD loop of two engines.
+
+So the components exist. What is missing is the composition. The tests can replace four stages. The user can replace one.
+
+### 4.3 What is fixed, with the effect
+
+1. **The wiring.** `Pipeline.runChannel` always runs capture, resampler, engine, sequencing, translation, renderer. There is no place for a stage between them.
+2. **VAD and segmentation are inside two engines.** `ParakeetEngine.transcribe` and `WhisperKitEngine.transcribe` each build a `SileroSpeechDetector` and call `runUtteranceSession` (`ParakeetEngine.swift:55-85`, `WhisperKitEngine.swift:92-121`). Effects:
+   - `examples/engine-rs` has its own energy VAD with a fixed threshold, which its README lists as a limit (`examples/engine-rs/README.md:31, 125`).
+   - The level line exists only with `parakeet` and `whisperkit` (`ParakeetEngine.swift:67`, `WhisperKitEngine.swift:104`). This is the request "the level with every engine" in vo-dictate `architecture.md` section 12.
+3. **Treatment is one switch.** Voice processing is on or off for the mic. There is no gain, high-pass or denoise for the speaker channel, and no way to add one.
+4. **The text side is fixed.** Translation is Apple Translation or nothing. There is no text filter (word fixes, a local LLM pass) between recognition and the sinks.
+5. **The sinks are fields of the renderer.** `StreamRenderer` holds `SessionLog` and `Summarizer`. A new sink means a change in the renderer.
+6. **No audio edges.** vo cannot read PCM from stdin (no `--input -`), and it cannot give its captured audio to another program (no capture-only output).
+
+## 5 A model for vo
+
+### 5.1 Component kinds
+
+| Kind | In → out | Members today | Possible members |
+|---|---|---|---|
+| Source | → audio | mic, speaker, file | stdin PCM |
+| Audio filter | audio → audio | voice processing (mic), resampler (implicit) | gain, high-pass, denoise, channel mix |
+| Analyzer | audio → audio, plus side events | Silero probability, RMS (trace) | level for every engine |
+| Segmenter | audio → utterances | Silero + `UtteranceSegmenter` | energy VAD, fixed windows, push-to-talk cut |
+| Recognizer | see 5.3 | apple, parakeet, whisperkit, external | external per utterance |
+| Text filter | segments → segments | `ChunkReconciler`, translation | word fixes, external JSONL filter |
+| Sink | segments → output | TTY, JSONL, transcript, summary | external command |
+
+### 5.2 Boundary types
+
+These are vo's `AVFrame`. Each type carries its own time, as `pts` does in ffmpeg:
+
+- **AudioFrame**: PCM, format, and the position on the session timeline. `PCMChunk` is close, but today the position is implicit (the count of samples fed). An audio filter can delay the audio (Apple's Sound Isolation reports 58 ms and 94 ms, section 8.5). So a filter must declare its latency, and the runner must subtract it, or `audio.start` moves later on one channel and the mic and speaker times no longer compare.
+- **Utterance**: samples, absolute start and end, cut reason. It exists (`UtteranceSegmenter.swift:4`).
+- **Segment event**: `EngineEvent` and `TranscriptSegment`. They exist.
+- **Side event**: level, VAD probability, trace. Today these are stderr lines.
+
+### 5.3 Two kinds of recognizer
+
+This is the main design point, and ffmpeg's `whisper` filter shows it (section 3.6):
+
+- An **utterance recognizer** takes one utterance and returns text. Parakeet and Whisper are this kind. They need a segmenter in front of them.
+- A **stream recognizer** takes the continuous stream and does its own segmentation. `apple` is this kind (SpeechAnalyzer cuts and gives volatile results). `external:` is this kind today.
+
+If the segmenter is a separate stage, then `parakeet` and `whisperkit` become utterance recognizers behind the shared segmenter, and an external command can choose a mode: stream (the current contract) or utterance (vo cuts, and the command only recognizes). A stream recognizer can still have an analyzer in front of it, so the level meter works with every engine.
+
+### 5.4 What the runner keeps
+
+The vo-dictate criterion (`architecture.md` 10.1) applies here as well. The runner keeps a responsibility for a grant, for live state, or for a guarantee across stages:
+
+| Stays in the runner | Reason |
+|---|---|
+| The TCC re-exec and the capture devices | Grant |
+| `sessionStart` and the alignment of the timelines | Guarantee: mic and speaker times can be compared |
+| Device follow and reopen | Live state (Core Audio listeners) |
+| The stop order and the drain (close capture, end inputs, wait, then `shutdown`) | Guarantee |
+| `seq` and the ordered commit | Guarantee: JSONL never out of order |
+
+Everything else can become a component.
+
+## 6 Where processes fit
+
+| Option | Description | For | Against |
+|---|---|---|---|
+| A: in-process graph | Stage protocols in Swift, a registry by name, a default chain. Flags select a component per kind. | One grant, one clock, the drain stays a guarantee, no copies, the tests stay as they are | A new component needs Swift and a build, except at the edges |
+| B: process per stage | `vo capture \| vo segment \| engine \| vo render` | Any language for any stage | Raw PCM loses the host time. Mic and speaker are two streams, so the graph is not a line. Side events need another channel. `SIGTERM` to the process group kills the transcriber before it drains. A capture command needs its own grant unless it is the vo binary. |
+| C: A plus edges (recommended) | The graph of A. Process boundaries only where a stage is a natural edge: the external recognizer (exists), stdin source, raw audio out, an external text filter, an external sink. | The flexibility of B where it is useful. The guarantees of A stay in one place. This is the ffmpeg model (section 3.5). | More design for the edge contracts |
+
+## 7 Recommendation and phases
+
+Recommended: option C, in phases. Each phase can stop the work, and each phase has a check that can fail.
+
+| Phase | Content | Behaviour change | Check |
+|---|---|---|---|
+| 0 | This document and Henrique's decision | None | Review |
+| 1 | Internal seams: a `Segmenter` stage and an `UtteranceRecognizer` protocol; `parakeet` and `whisperkit` become recognizers behind the shared segmenter; an `Analyzer` stage for the VAD probability and the level; sinks out of `StreamRenderer` behind a sink protocol | None | The full test suite, and `scripts/bench-corpus.sh` with the same WER and endpointing numbers as `main` |
+| 2 | First user results from phase 1: the level line with every engine, a selectable segmenter, and an utterance mode for external engines | New options only. Defaults stay the same | New tests for each option. engine-rs runs in utterance mode on the corpus |
+| 3 | Edges: `--input -` for raw PCM on stdin (so that ffmpeg decodes any format into vo, section 8.3), raw audio out, an external text filter (JSONL in, JSONL out) | New flags only | Process tests with `/bin/sh` fakes, as in `ExternalEngineTests` |
+| 4 | Graph text syntax, as in `-af` | New flag | Only if two real uses need a wiring that flags cannot express |
+
+Phase 4 is probably never necessary. The flexibility comes from phases 1 to 3.
+
+### 7.1 Phase 1 result
+
+What changed:
+
+| Kind | Protocol | Members |
+|---|---|---|
+| Segmenter | `Segmenter`, one `ChannelSegmenter` per channel (`UtteranceEngine.swift`) | `SileroSegmenter` (`SileroVAD.swift`). `DetectorSegmenter` runs `UtteranceSegmenter` with any window detector, Silero in a run and a scripted one in tests |
+| Utterance recognizer | `UtteranceRecognizer`, one `ChannelRecognizer` per channel | `ParakeetRecognizer`, `WhisperKitRecognizer` |
+| Utterance engine | `UtteranceEngine`, a `TranscriptionEngine` made of one segmenter and one recognizer | `ParakeetEngine` and `WhisperKitEngine`, now presets that only pick their components |
+| Analyzer | `WindowAnalyzer` (`Analysis.swift`) | `VADTraceAnalyzer`, the `VO_TRACE_VAD` line, which was inside `SileroSpeechDetector` |
+| Sink | `TranscriptSink` (`Sinks.swift`) | `SessionLog`, `SummarizerSink`. `StreamRenderer` keeps the ordered commit and the terminal view, and passes each committed chunk to its sinks |
+| Dependency | `Dependency` (`Dependencies.swift`), with `check()` and `fetch()` | `SileroModel`, `ParakeetModel`, `WhisperModelFolder` (the model and its tokenizer), `SpeechAsset` (`apple`), `ExternalCommand`, `TranslationModel`. A component and an engine list theirs in `dependencies` |
+
+`apple` and `external:` stay stream engines behind `TranscriptionEngine`. The flags, the options, the config file, the stdout output and the `--doctor` output did not change. The download notice and the download errors changed (section 7.1.1).
+
+#### 7.1.1 Dependencies first
+
+Henrique asked that a run make sure every dependency exists before anything else. Before, each component downloaded and loaded its model in one call (`AsrModels.downloadAndLoad`, `ModelHub.loadModels`). Only the component knew when a download started, so the engine had to give the Silero segmenter its download notice and its network error.
+
+Now the runner resolves the dependencies first (`resolveDependencies`):
+
+1. It checks every dependency of the run: the engine's and one translation model per `--src → --dst` pair. A check only reads. A dependency the run cannot have (an unsupported locale, a translation model that only System Settings installs, a command that cannot run) fails its check, so the run stops before any download.
+2. If some are missing, it prints one notice that names them, such as `Downloading Silero VAD and Parakeet TDT v3… (first run only)`, and fetches them in order. A network failure is `VoError.dependencyUnreachable`, which names the dependency.
+3. Then capture opens and the components load from disk, at the same time.
+
+What changed for the user:
+
+- The notice text. It names the missing dependencies, and there is one notice for all of them. `whisperkit` no longer prints the cache path in it.
+- The download errors. `parakeetModelsUnreachable`, `whisperKitModelsUnreachable` and `whisperKitModelsUnavailable` became `dependencyUnreachable` and `dependencyUnavailable`, with the dependency's name.
+- After a download, capture now opens while the models load, as on a run with cached models. Before, it opened only after the load. The download itself is still never recorded.
+- With `--dst`, the translation model is checked before capture opens and before any download. Before, it was checked during capture, after the speech models.
+
+Limits:
+
+- FluidAudio downloads again a cache that it finds corrupt when it loads it. That rare download happens during the load, with capture open and without the notice.
+- The notice comes before the fetch. If the Hub cache already holds the blobs of a missing Whisper folder, or a FluidAudio cache only needs its revision check, the notice says "Downloading" for a fetch that downloads little or nothing.
+- `--doctor` reports from the same cache inspections as the checks (`inspectCachedModel`, the Hub folder checks), but it still builds its own list of models. It does not read the engines' `dependencies`.
+
+Decisions made while building it:
+
+- **Components know nothing of downloads.** A component names its dependencies and loads from disk (section 7.1.1). The first version passed the download notice and the error mapping from the preset to the Silero segmenter, and the dependency kind replaced that.
+- **The segmenter prepares first.** This was already the order of `whisperkit`. For `parakeet`, Silero now loads before Parakeet. The dependencies follow the same order.
+- **One sample rate, checked.** An utterance engine whose segmenter and recognizer take different rates fails with `VoError.noCompatibleAudioFormat`. It does not resample in between. This is the smallest form of format negotiation (section 3.3).
+- **The analyzer sees the segmenter's windows.** A stream engine has no segmenter, so the level line with every engine (phase 2) needs its own framing in front of the engine.
+
+Checks:
+
+- The test suite: 306 tests pass. They are the tests of `main`, with call sites changed where a type moved, and new tests for the components, the sinks, the dependency resolver and the pipeline order. The old tests of the download errors and of capture after a download were rewritten for the new behaviour. Deliberate faults in the new code each made a new test fail: the prepare order, the probability an analyzer sees, a record built for a sink that does not read it, a fetch before every check, a shared dependency fetched twice, and the dependencies resolved after capture opens.
+- `scripts/bench-corpus.sh --no-paced` on the 11 corpus files with `parakeet` and `whisperkit`, `main` against phase 1. The JSONL records are equal (compared as JSON objects, because `JSONSerialization` does not keep the key order between processes). The trace lines are equal except the measured times (`asr`, `est_live`, `prepare`, `ready`). Both give WER 1.4 % (`parakeet`) and 2.8 % (`whisperkit`), 88 segments, 1 forced cut.
+- `VO_TRACE_VAD=1` on `en-dialogue` with both engines: the 727 lines are byte for byte the same.
+- `--transcript` on `en-dialogue`: stdout and the transcript file are equal to `main` and to each other.
+- Recognition time from the trace (`asr`), median over the 88 utterances: `parakeet` 0.059 s on `main` and 0.049 s after, `whisperkit` 0.287 s and 0.244 s. Phase 1 adds no measurable cost.
+- The bench comparison was run again after the dependency change, with a new `main` build: the records and the traces are still equal.
+- Real downloads. With the Parakeet and Silero folders moved aside, a `parakeet` run printed `Downloading Silero VAD and Parakeet TDT v3… (first run only)`, downloaded both, and wrote the same records as `main`. The downloaded folders were equal to the moved ones, the revision markers included, and the original folders were put back. With an empty `HF_HUB_CACHE`, `whisperkit` with `model=tiny` downloaded the model and the tokenizer after one notice, and the next run printed nothing. With `HF_ENDPOINT` at a closed port the run failed with `Could not download Whisper tiny: Could not connect to the server.`, and with `HF_HUB_OFFLINE=1` with `dependencyUnavailable`.
+
+Not checked:
+
+- The paced runs (`VO_TRACE_REALTIME=1`). The silence wait is the same, and the recognition time did not grow, so `est_live` cannot grow by more than the noise. The paced runs were not repeated.
+- Live capture with mic and speaker. Phase 1 changed nothing in capture, the resampler or the drain, but no live session was run.
+- `--summary` end to end. Apple Intelligence is off on this machine. `SummarizerSink` has a unit test against a real `Summarizer` without the model.
+- `apple` end to end. Its download moved into `SpeechAsset`, but this machine reports no supported speech locale, so the asset check and fetch did not run. `external:` was checked by its tests only.
+- A FluidAudio cache without its revision marker, the online check described in `CLAUDE.md`. It goes through the same `ModelHub.download` path as the real download above.
+
+## 8 What ffmpeg can replace
+
+The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
+
+Evidence: FFmpeg 9.0.2 from Homebrew on this machine (`ffmpeg -devices`, `ffmpeg -h demuxer=avfoundation`, `ffmpeg -buildconf`, `man ffmpeg-filters`).
+
+### 8.1 Stage by stage
+
+| Stage of vo | In ffmpeg | Verdict |
+|---|---|---|
+| Mic capture | `-f avfoundation`. It has no echo cancellation. Its options select a device by index at the start and do not follow the default device. The TCC grant goes to the process that runs ffmpeg. | Does not replace |
+| System audio | None. `avfoundation` has no capture of the output, and ffmpeg has no Core Audio process tap. A loopback driver such as BlackHole would be necessary. | Does not replace |
+| File input | Yes. It reads more formats than `AVAudioFile` (opus, webm, video containers, network streams). | **Complements** (8.3) |
+| Resampling | `aresample`. `AVAudioConverter` does the same in-process. | Nothing to gain |
+| Treatment | `afftdn`, `arnndn`, `highpass`, `lowpass`, normalization. vo has only voice processing on or off. | **Risk of reinvention** (8.3) |
+| Analysis and level | `astats`, `ebur128`, `silencedetect` (energy). No Silero as a separate filter. | Partial |
+| Segmentation | Only inside the `whisper` filter, with whisper.cpp's parameters. vo's endpointing has the decaying pause, the forced cut with lookback and the Silero state reset, calibrated in `docs/bench/`. | Does not replace |
+| Recognition | The `whisper` filter (whisper.cpp). No Parakeet, no Apple. The Homebrew build does not have it (`-buildconf` has no `--enable-whisper`). | One more engine, not a replacement |
+| Translation, ordered commit, JSONL, transcript, summary | None. The graph carries media only. Text leaves it as frame metadata or through a file. | Does not replace |
+
+### 8.2 Where ffmpeg does not fit
+
+- **Live capture through ffmpeg.** Raw PCM through a pipe loses the host time that aligns mic and speaker. The capture stops following the default device. The TCC grant goes to ffmpeg or to the terminal, not to vo.
+- **Linking the ffmpeg libraries into vo.** The Homebrew build has `--enable-gpl`, and vo is MIT (`LICENSE`). vo would need its own LGPL build, and the Swift package would become much more complex. ffmpeg as a separate process has no licence problem.
+
+### 8.3 Where ffmpeg fits
+
+vo already uses ffmpeg at the edges: the bench corpus was converted with it (`docs/bench/corpus.json:2`), and `examples/engine-rs/README.md:70` pipes PCM from it.
+
+- **Input.** With `--input -` (phase 3), any format that ffmpeg reads reaches vo with no new code: `ffmpeg -i meeting.mkv -f s16le -ar 16000 -ac 1 - | vo --input -`. vo does not need to extend `FileSource`.
+- **Treatment of files and bench.** To test whether `afftdn` or `highpass` improves the WER, an ffmpeg pipe in front of vo is sufficient.
+- **Design reference.** The model of section 3, not the code.
+
+### 8.4 Effect on this proposal
+
+The real risk of reinvention is audio treatment. If phase 2 or 3 needs filters, use this order:
+
+1. ffmpeg as an edge, for files and for the bench.
+2. Apple Audio Units in-process for live audio (`AVAudioUnitEQ`, `AUSoundIsolation`). Section 8.5 shows that they are as good as the ffmpeg filters on the corpus.
+3. A filter written in vo, only when 1 and 2 are not sufficient.
+
+But section 8.5 also shows that no treatment improved the WER of Parakeet on the corpus. So treatment is not a reason to start phase 2. It becomes a reason only when a real recording shows a problem that a filter fixes.
+
+Capture, segmentation and the text side do not exist in ffmpeg. To make components of them is not reinvention.
+
+### 8.5 Measurement: audio treatment on the bench corpus
+
+Question: are the Apple Audio Units good enough for speech, compared with the ffmpeg filters, and does any treatment help Parakeet?
+
+Method:
+
+- The 11 files of `docs/bench/corpus.json` in `/tmp/vo-corpus` (7 clips, plus the `noisy` and `hfp` variants of two clips).
+- Each file was treated offline, then transcribed by `scripts/bench-corpus.sh --no-paced` with vo 0.14.0, `--engine parakeet` and the default options.
+- Apple: a small Swift program that runs the file through `AVAudioEngine` in offline manual rendering mode with one unit. `apple-hpf` is `AVAudioUnitEQ` with one high-pass band at 100 Hz. `apple-iso` and `apple-iso-hq` are `AUSoundIsolation` (`kAudioUnitSubType_AUSoundIsolation`, macOS 13+) at 100 % wet, with the sound type `Voice` and `HighQualityVoice` (macOS 15+).
+- ffmpeg 9.0.2: `ff-afftdn` is `-af afftdn` with its defaults, `ff-hpf` is `-af highpass=f=100`.
+
+Result over the whole corpus (about 90 words per clip, so one word is about 1.1 % in a clip):
+
+| Config | WER | Segments | Empty | Forced cuts |
+|---|---|---|---|---|
+| base (no treatment) | 1.4 % | 88 | 0 | 1 |
+| apple-hpf | 1.4 % | 92 | 0 | 0 |
+| apple-iso | 2.1 % | 90 | 0 | 2 |
+| apple-iso-hq | 1.8 % | 94 | 0 | 0 |
+| ff-afftdn | 1.9 % | 88 | 0 | 0 |
+| ff-hpf | 1.5 % | 92 | 0 | 0 |
+
+The corpus `noisy` variant has quiet pink noise (amplitude 0.03), and Parakeet already transcribes it at 1.1 % without treatment. So two harder variants were made with the same recipe (ffmpeg `anoisesrc=color=pink`, `amix` with `normalize=0`) at amplitude 0.1 and 0.2. `ff-afftdn` used `nr=20:nf=-30` for this test.
+
+| Clip | Pink noise | base | apple-hpf | apple-iso-hq | ff-afftdn |
+|---|---|---|---|---|---|
+| en-henrique-standup | 0.1 | 2.3 % | 1.1 % | 3.4 % | 1.1 % |
+| en-henrique-standup | 0.2 | 0.0 % | 1.1 % | 4.5 % | 1.1 % |
+| pt-richard-reuniao | 0.1 | 1.1 % | 1.1 % | 1.1 % | 1.1 % |
+| pt-richard-reuniao | 0.2 | 1.1 % | 1.1 % | 1.1 % | 1.1 % |
+
+Findings:
+
+1. **Apple against ffmpeg.** The Apple high-pass and the ffmpeg high-pass give the same result, within one word. The Apple units are a usable in-process equivalent of the simple ffmpeg filters.
+2. **Sound Isolation does not help Parakeet.** `apple-iso` has the worst WER in the first table, and `apple-iso-hq` the worst in the second, by one to four words in the English clip. A voice-isolation model changes the voice itself, and Parakeet seems to prefer the original voice with noise.
+3. **No treatment helps on this corpus.** All differences are within one word, except Sound Isolation. Parakeet is robust to stationary pink noise even at amplitude 0.2.
+4. **Cost.** `AUSoundIsolation` with `HighQualityVoice` ran 40 s of audio in 0.65 s (about 60 times real time). It reports a latency of 58 ms (`Voice`) and 94 ms (`HighQualityVoice`). The EQ reports none.
+
+Limits: the speech is synthetic (ElevenLabs), and the noise is stationary and mixed digitally. Babble, music, keyboard noise, room echo and real Bluetooth audio were not tested. Only Parakeet was tested. Whisper and Apple's `SpeechTranscriber` can react differently. Voice processing (`AUVoiceProcessingIO`) was not tested, because it works only on a live device, not offline. The program and the treated files are in `/tmp/vo-comp-verify` and are not kept.
+
+## 9 Risks
+
+- **Upstream.** `main` is 109 commits ahead of `upstream/main` (`k1LoW/vo`). Phase 1 moves code between files, so it makes pull requests to upstream harder. Henrique accepted this on 2026-12-01: the componentization comes first, and upstream is not a constraint for it. This overrides the preference in `docs/brief.md` (Conventions) for this work.
+- **Latency.** Each boundary adds a hop. Phase 1 must show no change in `est_live` in `docs/bench/`.
+- **Apple.** `AppleEngine` does its own segmentation and fans out to several locales. It stays a stream recognizer. A segmenter in front of it is not a goal.
+- **Cost against value.** By the criterion in 5.4, do not make a component that nobody will change. Phase 2 must have a user for each new option before it starts.
+
+## 10 Open questions
+
+1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow.
+2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run.
+3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor.
+
+## 11 Sources
+
+- vo code at `f3ce6b1`: `Sources/vo/*.swift`, `docs/brief.md`, `examples/engine-rs/README.md`.
+- FFmpeg 9.0.2 headers in `/opt/homebrew/opt/ffmpeg/include` (`libavfilter/avfilter.h`, `libavfilter/buffersrc.h`, `libavfilter/buffersink.h`, `libavcodec/avcodec.h`, `libavcodec/codec.h`, `libavutil/frame.h`), `ffmpeg -filters`, `ffmpeg -devices`, `ffmpeg -h demuxer=avfoundation`, `ffmpeg -buildconf`, and `man ffmpeg-filters` (section `whisper`).
+- vo-dictate `docs/architecture.md` (branch `vo-dictate-architecture`), sections 5.7, 10.1 and 12.
+- GStreamer documentation (not installed on this machine): "Events" design page (`gstreamer.freedesktop.org/documentation/additional/design/events.html`, section EOS), "Messages" design page (`.../additional/design/messages.html`, `GST_MESSAGE_EOS`), "Pads and capabilities" (`.../application-development/basics/pads.html`), and the `gst-launch-1.0` manual (`.../tools/gst-launch.html`, `-e`). Read on 2026-12-01.
+- macOS SDK headers: `AudioToolbox.framework/Headers/AUComponent.h` (`kAudioUnitSubType_AUSoundIsolation`, `'vois'`) and `AudioUnitParameters.h` (`kAUSoundIsolationParam_*`, `kAUSoundIsolationSoundType_*`).

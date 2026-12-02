@@ -166,6 +166,11 @@ func runListen(
         )
     }
 
+    // The transcript file and the rolling summary read the committed chunks.
+    var transcriptSinks: [any TranscriptSink] = []
+    if let sessionLog { transcriptSinks.append(sessionLog) }
+    if let summarizer { transcriptSinks.append(SummarizerSink(summarizer: summarizer)) }
+
     let renderer = StreamRenderer(
         mode: mode,
         engineName: engine.name,
@@ -173,8 +178,7 @@ func runListen(
         targetLang: primaryTarget?.identifier(.bcp47) ?? "",
         translationEnabled: targetLocales != nil,
         showChannelLabel: showChannelLabel,
-        logSink: sessionLog,
-        summarizer: summarizer,
+        sinks: transcriptSinks,
         isSummaryView: isSummaryView
     )
 

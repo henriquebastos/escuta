@@ -13,22 +13,14 @@ struct AppleEngine: TranscriptionEngine {
     let sourceLocales: [Locale]
     let name = EngineKind.apple.rawValue
 
-    /// Resolve the speech model for every source locale before any channel starts. The
-    /// asset can be fetched headlessly, so a first run downloads it with one progress
-    /// line per locale rather than failing.
-    func prepare() async throws {
-        for locale in sourceLocales {
-            try await ensureSpeechAsset(locale: locale)
-        }
-    }
+    /// The speech asset of every source locale. It can be fetched headlessly, so a first
+    /// run downloads it rather than failing.
+    var dependencies: [any Dependency] { sourceLocales.map(SpeechAsset.init(locale:)) }
 
-    /// The check `ensureSpeechAsset` makes before it downloads. The input format is
-    /// asked for only after `prepare()`, so the pipeline queues capture in the device
-    /// format until then.
-    func preparesWithoutDownload() async -> Bool {
-        let installed = Set(await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) })
-        return sourceLocales.allSatisfy { installed.contains($0.identifier(.bcp47)) }
-    }
+    /// The framework loads the assets in each session, so there is nothing to load
+    /// once. The input format is asked for only after `prepare()`, so the pipeline
+    /// queues capture in the device format until then.
+    func prepare() async throws {}
 
     func inputFormat() async throws -> AVAudioFormat {
         try await bestAvailableAudioFormat(for: sourceLocales.map { makeTranscriber(for: $0) })
@@ -260,30 +252,34 @@ struct AppleEngine: TranscriptionEngine {
         }
         return format
     }
+}
 
-    private func ensureSpeechAsset(locale: Locale) async throws {
+/// The on-device speech asset of one locale.
+struct SpeechAsset: Dependency {
+    let locale: Locale
+
+    var name: String { "speech model \(locale.identifier(.bcp47))" }
+
+    /// An unsupported locale fails the run here, before any download.
+    func check() async throws -> Bool {
         let supportedIDs = (await SpeechTranscriber.supportedLocales).map { $0.identifier(.bcp47) }
-        let isSupported = supportedIDs.contains(locale.identifier(.bcp47))
-        guard isSupported else {
+        guard supportedIDs.contains(locale.identifier(.bcp47)) else {
             throw VoError.unsupportedSpeechLocale(locale, supported: supportedIDs)
         }
-
         let installed = await SpeechTranscriber.installedLocales
-        let isInstalled = installed.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) }
-        guard !isInstalled else { return }
+        return installed.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) }
+    }
 
+    /// Unlike the Translation framework, the speech asset downloads headlessly.
+    func fetch() async throws {
         let transcriber = SpeechTranscriber(
             locale: locale,
             transcriptionOptions: [],
             reportingOptions: [.volatileResults, .fastResults],
             attributeOptions: [.audioTimeRange]
         )
-        guard let req = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
-        // Unlike the Translation framework, the speech asset downloads headlessly.
-        // Announce it only once a real request exists, so the first run's blocking
-        // wait doesn't look like a hang without claiming a download that isn't happening.
-        emitProgress("Downloading speech model for \(locale.identifier(.bcp47))… (first run only)")
-        try await req.downloadAndInstall()
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
+        try await request.downloadAndInstall()
     }
 }
 
