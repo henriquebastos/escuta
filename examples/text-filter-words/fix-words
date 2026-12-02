@@ -30,7 +30,8 @@ def load_rules(path):
 
 def apply(rules, text):
     for pattern, replacement in rules:
-        text = pattern.sub(replacement, text)
+        # A function, so a backslash in the replacement is not read as a group.
+        text = pattern.sub(lambda _, value=replacement: value, text)
     # A removed word leaves its spaces and its comma behind.
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r" ([,.;:!?])", r"\1", text)
