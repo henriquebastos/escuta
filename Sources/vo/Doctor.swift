@@ -20,6 +20,61 @@ struct DoctorReport: Sendable {
     let engineOptions: [EngineOptionsReport]
     /// Every built-in engine's models, then a note for external engines.
     let models: [ModelReport]
+    let audioProcesses: AudioProcessReport
+}
+
+/// The processes that have Core Audio objects, and what each `--speaker-app` takes.
+struct AudioProcessReport: Sendable {
+    let processes: [AudioProcess]
+    /// False when the private responsible-process lookup is missing, so helpers match
+    /// only by their own bundle ID.
+    let responsibleLookup: Bool
+    let speakerApps: [SpeakerAppReport]
+
+    struct SpeakerAppReport: Sendable, Equatable {
+        let bundleID: String
+        let installed: Bool
+        /// The pids a run started now would tap, vo itself left out.
+        let pids: [pid_t]
+    }
+
+    init(
+        processes: [AudioProcess],
+        responsibleLookup: Bool,
+        speakerApps: [String],
+        excluded: Set<pid_t>,
+        isInstalled: (String) -> Bool
+    ) {
+        // Playing processes first, as they are the likely `--speaker-app` targets.
+        self.processes = processes.sorted { ($0.isRunningOutput ? 0 : 1, $0.pid) < ($1.isRunningOutput ? 0 : 1, $1.pid) }
+        self.responsibleLookup = responsibleLookup
+        self.speakerApps = speakerApps.map { id in
+            SpeakerAppReport(bundleID: id, installed: isInstalled(id), pids: speakerAppPIDs(processes, apps: [id], excluding: excluded))
+        }
+    }
+
+    /// The `audioProcesses` object of `--doctor --json`.
+    var payload: [String: Any] {
+        var payload: [String: Any] = [
+            "responsibleLookup": responsibleLookup,
+            "processes": processes.map { p -> [String: Any] in
+                [
+                    "pid": Int(p.pid),
+                    "bundleID": p.bundleID.isEmpty ? NSNull() : p.bundleID,
+                    "responsiblePID": p.responsiblePID.map { Int($0) as Any } ?? NSNull(),
+                    "responsibleBundleID": p.responsibleBundleID.isEmpty ? NSNull() : p.responsibleBundleID,
+                    "runningOutput": p.isRunningOutput,
+                    "runningInput": p.isRunningInput,
+                ]
+            },
+        ]
+        if !speakerApps.isEmpty {
+            payload["speakerApps"] = speakerApps.map { app -> [String: Any] in
+                ["bundleID": app.bundleID, "installed": app.installed, "pids": app.pids.map { Int($0) }]
+            }
+        }
+        return payload
+    }
 }
 
 /// One engine's effective options as a run with that engine would see them, or why
@@ -36,9 +91,9 @@ struct EngineOptionsReport: Sendable {
 /// devices, the effective engine, engine options, models. `engine` is nil when `--engine`
 /// was not given. `engineOptionAssignments` apply to the effective engine only, as in a
 /// run. `src` picks the locales whose Apple speech asset is reported, and without it the
-/// default `--src`.
-func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String], src: String?) async throws {
-    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments, src: src)
+/// default `--src`. `speakerApps` adds what each `--speaker-app` would take now.
+func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [String], src: String?, speakerApps: [String] = []) async throws {
+    let report = await gatherDoctorReport(engine: engine, engineOptionAssignments: engineOptionAssignments, src: src, speakerApps: speakerApps)
     if json {
         try printDoctorJSON(report)
     } else {
@@ -51,7 +106,7 @@ func runDoctor(json: Bool, engine: EngineSelection?, engineOptionAssignments: [S
 
 // MARK: - Gather
 
-private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String], src: String?) async -> DoctorReport {
+private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOptionAssignments: [String], src: String?, speakerApps: [String]) async -> DoctorReport {
     let osv = ProcessInfo.processInfo.operatingSystemVersion
     let osStr = "\(osv.majorVersion).\(osv.minorVersion).\(osv.patchVersion)"
     let osCompatible = osv.majorVersion >= 26
@@ -77,6 +132,14 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         + whisperKitModelReports(model: doctorWhisperKitModel(engineOptions), hub: HubDownloader().hub)
         + [inspectCachedModel(sileroCachedModel, engine: .whisperkit)]
         + [externalModelReport()]
+    // Reading the process list changes nothing, so doctor stays read-only.
+    let audioProcesses = AudioProcessReport(
+        processes: listAudioProcesses(),
+        responsibleLookup: responsibleProcessLookupAvailable,
+        speakerApps: speakerApps,
+        excluded: Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        isInstalled: { isInstalledApp(bundleID: $0) }
+    )
 
     return DoctorReport(
         osVersion: osStr,
@@ -93,7 +156,8 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         engine: engine,
         engineSource: engineSource,
         engineOptions: engineOptions,
-        models: models
+        models: models,
+        audioProcesses: audioProcesses
     )
 }
 
@@ -219,6 +283,9 @@ private func printDoctorText(_ r: DoctorReport) {
         }
     }
 
+    section("Audio processes")
+    printAudioProcesses(r.audioProcesses)
+
     section("TCC permissions (best effort)")
     info("vo cannot directly query TCC. On first run it will prompt for:")
     info("  - Microphone")
@@ -237,6 +304,33 @@ private func printDoctorText(_ r: DoctorReport) {
     }
     if r.models.contains(where: { $0.engine == r.engine.kind && modelNeedsNetwork($0.status) }) {
         warn("The next --engine \(r.engine.kind.rawValue) run needs network access for its models (see Models).")
+    }
+}
+
+private func printAudioProcesses(_ report: AudioProcessReport) {
+    if report.responsibleLookup {
+        ok("\(report.processes.count) processes have Core Audio objects. --speaker-app takes a bundle ID from the bundle or app column.")
+    } else {
+        warn("vo cannot tell which app a helper belongs to on this macOS, so --speaker-app matches only the bundle column.")
+    }
+    let bundleWidth = max(report.processes.map { $0.bundleID.count }.max() ?? 0, 6)
+    let pidWidth = max(report.processes.map { String($0.pid).count }.max() ?? 0, 3)
+    info("\("pid".padding(toLength: pidWidth, withPad: " ", startingAt: 0))  out  in   \("bundle".padding(toLength: bundleWidth, withPad: " ", startingAt: 0))  app")
+    for p in report.processes {
+        let pid = String(p.pid).padding(toLength: pidWidth, withPad: " ", startingAt: 0)
+        let output = p.isRunningOutput ? "\u{001B}[32m●\u{001B}[0m  " : "·  "
+        let input = p.isRunningInput ? "\u{001B}[32m●\u{001B}[0m  " : "·  "
+        let bundle = (p.bundleID.isEmpty ? "-" : p.bundleID).padding(toLength: bundleWidth, withPad: " ", startingAt: 0)
+        let app = p.responsibleBundleID.isEmpty || p.responsibleBundleID == p.bundleID ? "" : p.responsibleBundleID
+        info("\(pid)  \(output)  \(input) \(bundle)  \(app)")
+    }
+    for app in report.speakerApps {
+        let pids = app.pids.isEmpty ? "no process now, a run waits for one" : "pids \(app.pids.map(String.init).joined(separator: ", "))"
+        if app.installed {
+            ok("--speaker-app \(app.bundleID): \(pids)")
+        } else {
+            warn("--speaker-app \(app.bundleID): no installed app has this bundle ID, \(pids)")
+        }
     }
 }
 
@@ -293,6 +387,7 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
         "engine": ["value": r.engine.flagValue, "source": r.engineSource.rawValue],
         "engines": Dictionary(uniqueKeysWithValues: r.engineOptions.map { ($0.engine.rawValue, enginePayload($0)) }),
         "models": r.models.map(modelPayload),
+        "audioProcesses": r.audioProcesses.payload,
         "devices": r.inputDevices.map { d -> [String: Any] in
             [
                 "id": Int(d.id),
