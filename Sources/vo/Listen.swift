@@ -18,6 +18,7 @@ func runListen(
     selectDevice: Bool,
     input: String?,
     textFilter textFilterCommand: String? = nil,
+    recordAudio: String? = nil,
     transcript: String?,
     summary: Bool = false,
     summaryOut: String? = nil,
@@ -42,6 +43,10 @@ func runListen(
             throw ValidationError("Cannot disable both mic and speaker. Drop one of --no-mic / --no-speaker.")
         }
     }
+    let recording = try AudioRecording.validate(
+        recordAudio,
+        channels: inputURL != nil ? [.file] : [mic ? .mic : nil, speaker ? .speaker : nil].compactMap { $0 }
+    )
 
     if let textFilterCommand, textFilterCommand.trimmingCharacters(in: .whitespaces).isEmpty {
         throw ValidationError("--text-filter needs a command.")
@@ -221,6 +226,7 @@ func runListen(
     )
     configuredPipeline.speakerApps = speakerApps
     configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
+    configuredPipeline.recordAudio = recording
     let pipeline = configuredPipeline
 
     let startedAt = Date()
@@ -229,7 +235,8 @@ func runListen(
             printFileBanner(
                 inputURL: inputURL,
                 sourceLocales: sourceLocales,
-                targetLocales: targetLocales
+                targetLocales: targetLocales,
+                recording: recording
             )
         } else {
             let deviceLabels = resolvedCaptureDeviceLabels(mic: mic, speaker: speaker, selected: selectedDevices)
@@ -240,12 +247,16 @@ func runListen(
                 speaker: speaker,
                 speakerApps: speakerAppTargets.map(\.label),
                 micDevice: deviceLabels.mic,
-                speakerDevice: deviceLabels.speaker
+                speakerDevice: deviceLabels.speaker,
+                recording: recording
             )
         }
         if isSummaryView {
             await renderer.renderInitialSummaryView()
         }
+    } else if let recording {
+        // stdout carries only JSONL, so the recording is named on stderr.
+        emitProgress("vo: \(recording.bannerLine)")
     }
 
     // The Ctrl-C drain ends the engine inputs, which lets pipeline.run() below return,
@@ -429,7 +440,8 @@ private func printBanner(
     speaker: Bool,
     speakerApps: [String],
     micDevice: CaptureDeviceLabel?,
-    speakerDevice: CaptureDeviceLabel?
+    speakerDevice: CaptureDeviceLabel?,
+    recording: AudioRecording?
 ) {
     let channels = [mic ? "mic" : nil, speaker ? "speaker" : nil]
         .compactMap { $0 }
@@ -455,6 +467,7 @@ private func printBanner(
     }
     if mic, let micDevice { deviceLine(.mic, micDevice) }
     if speaker, let speakerDevice { deviceLine(.speaker, speakerDevice) }
+    if let recording { print("  \(ansi256(244, recording.bannerLine))") }
 
     print("")
 }
@@ -462,12 +475,14 @@ private func printBanner(
 private func printFileBanner(
     inputURL: URL,
     sourceLocales: [Locale],
-    targetLocales: [Locale]?
+    targetLocales: [Locale]?,
+    recording: AudioRecording?
 ) {
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
     let version = Vo.configuration.version
     let display = inputURL.isFileURL ? inputURL.path : inputURL.absoluteString
     print("vo \(version) — transcribing \(display) (\(langs))")
+    if let recording { print("  \(ansi256(244, recording.bannerLine))") }
     print("")
 }
 

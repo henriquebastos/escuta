@@ -44,6 +44,9 @@ struct Vo: AsyncParsableCommand {
     @Option(name: .long, help: ArgumentHelp("Pass every finalized segment through this command before translation and output. A path (~ expanded) or a name looked up in PATH. vo runs it once and writes one JSON line per segment to its stdin, {\"id\":N,\"channel\":...,\"lang\":...,\"text\":...,\"audio\":{...}}. It answers each line with one line, {\"id\":N,\"text\":...}, in order. An empty text drops the segment.", valueName: "cmd"))
     var textFilter: String?
 
+    @Option(name: .long, help: ArgumentHelp("Record the audio each channel feeds the engine into DIR, one WAV per channel (mic.wav, speaker.wav, or file.wav with --input). 16-bit PCM mono WAV at the engine input rate, sample 0 at the session start, so `vo --input DIR/mic.wav` gives the same audio offsets. DIR is created if missing, and an existing file is never overwritten.", valueName: "dir"))
+    var recordAudio: String?
+
     // MARK: - Diagnostic
 
     @Flag(name: .long, help: "Print full environment diagnostics (system, models, devices) and exit.")
@@ -98,6 +101,7 @@ struct Vo: AsyncParsableCommand {
             selectDevice: selectDevice,
             input: input,
             textFilter: textFilter,
+            recordAudio: recordAudio,
             transcript: transcript,
             summary: summaryEnabled,
             summaryOut: resolvedSummaryOut,

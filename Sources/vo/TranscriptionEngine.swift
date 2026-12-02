@@ -135,7 +135,7 @@ actor AudioInputBuffer<Element: Sendable> {
     nonisolated let capacity: Int?
     private var items: [Element] = []
     private var takeWaiters: [CheckedContinuation<Element?, Never>] = []
-    private var sendWaiters: [(Element, CheckedContinuation<Void, Never>)] = []
+    private var sendWaiters: [(Element, CheckedContinuation<Bool, Never>)] = []
     private var finished = false
 
     init(capacity: Int?) {
@@ -143,19 +143,22 @@ actor AudioInputBuffer<Element: Sendable> {
         self.capacity = capacity
     }
 
-    /// Append an item; suspends until there is room (or finish() is called).
-    func send(_ item: Element) async {
-        if finished { return }
+    /// Append an item; suspends until there is room (or finish() is called). False when
+    /// the buffer was finished first, so the item never reaches the consumer. The
+    /// `--record-audio` writer records only what the consumer can still read.
+    @discardableResult
+    func send(_ item: Element) async -> Bool {
+        if finished { return false }
         if let waiter = takeWaiters.first {
             takeWaiters.removeFirst()
             waiter.resume(returning: item)
-            return
+            return true
         }
         guard let capacity, items.count >= capacity else {
             items.append(item)
-            return
+            return true
         }
-        await withCheckedContinuation { cont in
+        return await withCheckedContinuation { cont in
             sendWaiters.append((item, cont))
         }
     }
@@ -168,7 +171,7 @@ actor AudioInputBuffer<Element: Sendable> {
             if !sendWaiters.isEmpty {
                 let (queued, cont) = sendWaiters.removeFirst()
                 items.append(queued)
-                cont.resume()
+                cont.resume(returning: true)
             }
             return item
         }
@@ -186,7 +189,7 @@ actor AudioInputBuffer<Element: Sendable> {
         finished = true
         for waiter in takeWaiters { waiter.resume(returning: nil) }
         takeWaiters.removeAll()
-        for (_, cont) in sendWaiters { cont.resume() }
+        for (_, cont) in sendWaiters { cont.resume(returning: false) }
         sendWaiters.removeAll()
     }
 }

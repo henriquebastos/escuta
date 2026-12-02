@@ -269,6 +269,10 @@ struct Pipeline {
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
     let inputURL: URL?
+    /// `--record-audio`, one WAV per channel of the samples fed to the engine.
+    var recordAudio: AudioRecording? = nil
+    /// The open recordings, closed when `run()` ends and by `cancel()`.
+    let recorders: AudioRecorders = AudioRecorders()
     /// Lets callers (notably the SIGINT handler in Listen.swift) stop every active
     /// audio source without having to wait for `run()` to unwind on its own.
     let stops: StopRegistry = StopRegistry()
@@ -287,6 +291,8 @@ struct Pipeline {
     /// `--text-filter`. Every finalized segment passes through it before `seq`,
     /// translation and output.
     var textFilter: TextFilter? = nil
+    /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
+    var levelTrace: (@Sendable (String) -> Void)? = levelTraceEnabled ? emitProgress : nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -324,22 +330,36 @@ struct Pipeline {
             engine.dependencies + translationDependencies + (textFilter.map { [$0.dependency] } ?? []),
             notify: progress)
 
-        if let textFilter {
-            try await runFiltered(through: textFilter, counter: counter)
-        } else {
-            try await runChannels(counter: counter)
+        // Opened after the dependencies, so a run that stops on one leaves no file, and
+        // before any capture, so the first sample is recorded. A WAV is valid after
+        // every write, so closing it here and in cancel() releases it, and removes a
+        // file that never got a format because the engine got no audio.
+        let recordings = try await recordAudio?.open(notice: progress) ?? [:]
+        await recorders.register(recordings.values)
+        do {
+            if let textFilter {
+                try await runFiltered(through: textFilter, counter: counter, recordings: recordings)
+            } else {
+                try await runChannels(counter: counter, recordings: recordings)
+            }
+        } catch {
+            await recorders.closeAll()
+            throw error
         }
+        await recorders.closeAll()
     }
 
     /// Run the channels with the filter started first and ended after them. A filter
     /// that fails while no segment waits still fails the run at once.
-    private func runFiltered(through textFilter: TextFilter, counter: SeqCounter) async throws {
+    private func runFiltered(
+        through textFilter: TextFilter, counter: SeqCounter, recordings: [AudioChannel: WAVRecorder]
+    ) async throws {
         try textFilter.start()
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     do {
-                        try await self.runChannels(counter: counter)
+                        try await self.runChannels(counter: counter, recordings: recordings)
                     } catch {
                         // The other task waits for the filter to end, and a filter
                         // waits on its stdin, so a channel error has to stop it.
@@ -357,10 +377,10 @@ struct Pipeline {
         }
     }
 
-    private func runChannels(counter: SeqCounter) async throws {
+    private func runChannels(counter: SeqCounter, recordings: [AudioChannel: WAVRecorder]) async throws {
         if let inputURL {
             try await prepareRun()
-            try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0)
+            try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0, recorder: recordings[.file])
             await renderer.handle(.eof)
             await renderer.flush()
             return
@@ -382,12 +402,12 @@ struct Pipeline {
         try await withThrowingTaskGroup(of: Void.self) { group in
             if enableMic {
                 group.addTask {
-                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, preparation: preparation)
+                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.mic])
                 }
             }
             if enableSpeaker {
                 group.addTask {
-                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, preparation: preparation)
+                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.speaker])
                 }
             }
             for try await _ in group {}
@@ -444,6 +464,7 @@ struct Pipeline {
         async let filterStopped: Void? = textFilter?.shutdown()
         await engine.shutdown()
         _ = await filterStopped
+        await recorders.closeAll()
     }
 
     // MARK: - Per-channel
@@ -452,7 +473,8 @@ struct Pipeline {
         channel: AudioChannel,
         counter: SeqCounter,
         sessionStart: Double,
-        preparation: Task<Void, Error>
+        preparation: Task<Void, Error>,
+        recorder: WAVRecorder?
     ) async throws {
         let channelStarted = ContinuousClock.now
 
@@ -525,6 +547,7 @@ struct Pipeline {
             firstStream: firstStream,
             rebind: rebind,
             input: input,
+            recorder: recorder,
             makeCapture: makeCapture
         )
 
@@ -746,11 +769,15 @@ struct Pipeline {
         firstStream: AsyncStream<TimedBuffer>,
         rebind: RebindBox,
         input: PCMInput,
+        recorder: WAVRecorder?,
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
         let progress = progress
+        let makeAnalysis = inputAnalysisFactory(channel: channel)
         return Task.detached {
             guard let inputFormat = try? await inputFormat.value else { return }
+            let analysis = makeAnalysis(inputFormat)
+            await recorder?.begin(format: inputFormat)
             var stream = firstStream
             // Host time up to which audio (real plus bridging silence) has been fed to the
             // engine. nil until the first buffer, when sessionStart is the baseline so
@@ -773,7 +800,8 @@ struct Pipeline {
                     // collapse to "fill [fedEnd, h) with silence". A near-zero span rounds
                     // to no samples and is skipped, so a contiguous stream injects nothing.
                     await feedSilence(seconds: h - reference, format: inputFormat) { silence in
-                        await input.send(PCMChunk(buffer: silence))
+                        analysis?.record(silence)
+                        await sendToEngine(silence, input: input, recorder: recorder)
                     }
                     // Advance the fed position past h only by audio actually fed. If the
                     // convert fails, the hole stays open and the next buffer bridges it with
@@ -781,7 +809,8 @@ struct Pipeline {
                     // pre-conversion duration in seconds is resampling-invariant, so it is
                     // the right amount to advance this host-time marker by.
                     if let converted = convertBuffer(timed.buffer, to: inputFormat) {
-                        await input.send(PCMChunk(buffer: converted))
+                        analysis?.record(converted)
+                        await sendToEngine(converted, input: input, recorder: recorder)
                         fedEndHostTime = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
                     } else {
                         fedEndHostTime = h
@@ -797,6 +826,7 @@ struct Pipeline {
                 guard let reopened = await reopenCapture(channel: channel, change: change, progress: progress, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
+            analysis?.finish()
             // Leave `input` open when capture stops. Ending it lets pipeline.run() return
             // once every channel has, so a spent reopen budget would end the session on
             // its own while vo still looks live. Only the Ctrl-C drain ends it, after the
@@ -854,7 +884,8 @@ struct Pipeline {
     private func runFileChannel(
         inputURL: URL,
         counter: SeqCounter,
-        sessionStart: Double
+        sessionStart: Double,
+        recorder: WAVRecorder?
     ) async throws {
         let inputFormat = try await engine.inputFormat()
 
@@ -864,6 +895,8 @@ struct Pipeline {
         } catch {
             throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
         }
+        // After the file opens, so a wrong path leaves no file to block the next run.
+        await recorder?.begin(format: inputFormat)
 
         // Register the stopper before any read so a SIGINT that races startup still
         // halts the feeder (StopRegistry invokes stoppers inline once stopAll has run).
@@ -883,13 +916,16 @@ struct Pipeline {
         // VoError.inputFileReadFailed; either way the input is finished, so the engine
         // has consumed everything before it finalizes.
         let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
+        let makeAnalysis = inputAnalysisFactory(channel: .file)
         let resampler: Task<Void, Error> = Task.detached { [inputURL] in
+            let analysis = makeAnalysis(inputFormat)
             var fedEndHostTime: Double? = nil
             while !Task.isCancelled {
                 let timed: TimedBuffer?
                 do {
                     timed = try source.nextBuffer()
                 } catch {
+                    analysis?.finish()
                     await input.finish()
                     throw VoError.inputFileReadFailed(url: inputURL, underlying: error)
                 }
@@ -897,18 +933,21 @@ struct Pipeline {
                 let reference = fedEndHostTime ?? sessionStart
                 let h = max(timed.hostTime, reference)
                 await feedSilence(seconds: h - reference, format: inputFormat) { silence in
-                    await input.send(PCMChunk(buffer: silence))
+                    analysis?.record(silence)
+                    await sendToEngine(silence, input: input, recorder: recorder)
                 }
                 if let converted = convertBuffer(timed.buffer, to: inputFormat) {
                     let bufferEnd = h + Double(timed.buffer.frameLength) / timed.buffer.format.sampleRate
                     await pacer?.waitToFeed(audioEnd: bufferEnd)
-                    await input.send(PCMChunk(buffer: converted))
+                    analysis?.record(converted)
+                    await sendToEngine(converted, input: input, recorder: recorder)
                     fedEndHostTime = bufferEnd
                 } else {
                     fedEndHostTime = h
                 }
             }
             pacer?.markInputEnded()
+            analysis?.finish()
             await input.finish()
         }
 
@@ -1308,6 +1347,7 @@ enum VoError: Error, CustomStringConvertible {
     case textFilterNotFound(command: String, searchedPATH: Bool)
     case textFilterNotExecutable(path: String)
     case textFilterFailed(filter: String, reason: String, stderrTail: [String])
+    case audioRecordingFailed(path: String, reason: String)
 
     var description: String {
         switch self {
@@ -1349,6 +1389,9 @@ enum VoError: Error, CustomStringConvertible {
 
         case .dependencyUnavailable(let name, let reason):
             return "Could not download \(name): \(reason)"
+
+        case .audioRecordingFailed(let path, let reason):
+            return "Could not record the engine input to \(path): \(reason)"
 
         case .noCompatibleAudioFormat:
             return "No audio format compatible with the transcription engine is available on this device."

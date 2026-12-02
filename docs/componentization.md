@@ -266,9 +266,106 @@ Not checked:
 
 ### 7.2 Phase 2 and 3 results
 
+#### 7.2.1 Level with every engine
+
+Before, the level was only in `VO_TRACE_VAD`, which only the VAD engines (`parakeet` and `whisperkit`) write. vo-dictate draws its level meter from that line, so it had no meter with `apple` or `external:`.
+
+What changed:
+
+- `VO_TRACE_LEVEL=1` writes one stderr line per 32 ms window of each channel's engine input, with every engine. The line is `vo trace level: engine=<name> channel=<channel> start=%.3f rms=%.5f`. `start` is on the engine input timeline, the axis of `audio.start`. `rms` is the linear RMS from 0 to 1.
+- A new analyzer kind, the input analyzer (`InputAnalyzer`, `InputAnalysis`, `LevelTraceAnalyzer` in `Analysis.swift`), sits in front of the engine. The window analyzer of phase 1 stays as it was. It sees only the windows that a segmenter scores.
+- The pipeline computes the level, not the engine. Each channel's resampler task passes every buffer that it sends to the engine to its `InputAnalysis`, the silence padding included. The hooks in `Pipeline.swift` are the `levelTrace` property and one `InputAnalysis` per resampler, fed where the resampler sends.
+- `windowRMS` is the level of both lines. `vadTraceFields` calls it, and `VO_TRACE_VAD` stays byte for byte the same.
+
+Decisions:
+
+- **The window is 32 ms at the engine input rate, rounded to whole samples.** It is 512 samples at 16 kHz (the Silero window), 1536 at 48 kHz, and 1411 at 44.1 kHz. `start` counts samples, so a rounded window does not make it drift.
+- **The partial last window gets a line.** At end of input the segmenter scores its partial last frame, and `VO_TRACE_VAD` writes a line for it. The level does the same, so at 16 kHz both kinds of line end on the same window.
+- **An integer input is scaled to -1 to 1.** `external:` takes s16le, so its level divides by 32768. Then the level of every engine has one scale. A format other than Float32, Int16 or Int32 counts as silence, so the windows keep their place on the timeline. No engine uses such a format today.
+- **Channel 0 only.** Every engine takes mono, and the utterance engines also read channel 0.
+- **The resampler task writes the line before it sends the buffer.** The resampler task is not the audio thread. The capture callbacks only add buffers to their stream, so a slow stderr reader cannot block the audio thread. A slow stderr reader can slow the resampler, as a slow reader of `VO_TRACE_VAD` slows the engine session. Live, the capture `AsyncStream` then grows, as it does with `VO_TRACE_VAD`. In file mode the input keeps its bound of 8, and with `VO_TRACE_REALTIME` the line comes after the pacer wait, so it keeps real time.
+- **The lines follow what the resampler sends.** In file mode, an engine that stops reading early never gets the buffers that the bounded input still holds, but those buffers already have their lines. So the last lines can cover audio that the engine did not get.
+- **Off means no work.** With `VO_TRACE_LEVEL` unset, no channel builds an `InputAnalysis`, so nothing is framed or computed.
+- **The level line has no probability.** A HUD that wants `p` still sets `VO_TRACE_VAD`, which works only with the VAD engines.
+
+Checks:
+
+- The test suite. 380 tests pass. `LevelTraceTests` adds 13 tests (15 cases). They cover the framing at 16, 24, 44.1 and 48 kHz with odd buffer sizes, the partial last window, the integer scale, a Float64 input that counts as silence, a 2-channel interleaved input, and file mode with a fake engine. In file mode, the lines are exactly the windows of the samples that the engine received, and the input keeps its bound of 8. The tests also cover live mode with a fake capture, where the first lines are the silence padding, a device-follow rebind, where the lines cover the silence that bridges the reopen gap, and an `/bin/sh` external engine, whose s16le level is within 0.0005 of the Float tone. One more test uses the real `DetectorSegmenter` with a scripted detector. On 3.02 s of a rising tone, the 95 level lines have the `start` and the `rms` of the 95 `VO_TRACE_VAD` windows.
+- Deliberate faults. `InputAnalysis.finish()` dropped the partial last window, and six of the new tests failed. The live resampler analyzed only the first padding, not the silence of a reopen gap, and only the rebind test failed. Channel 0 read without the stride made the interleaved test fail, and an unreadable format with no samples made the Float64 test fail.
+- `parakeet` on two corpus files, with `VO_TRACE_VAD=1 VO_TRACE_LEVEL=1`. `en-henrique-standup` gave 1220 lines of each kind, and `en-dialogue` gave 727. Every pair has the same `channel`, `start` and `rms`. The `VO_TRACE_VAD` lines are byte for byte the lines of a `main` build. The JSONL records are equal to `main` (compared as JSON objects).
+- `external:` with a `/bin/sh` fake on `en-dialogue` gave 727 level lines with the `start` and `rms` of the `parakeet` VAD lines. The file is 16-bit, so the s16le input loses nothing.
+- Cost: after one run that compiled the Core ML models, three file runs of `en-henrique-standup` with the level and three without it each took 1.0 to 1.1 s.
+
+Not checked:
+
+- Live capture with a real mic or speaker. The live resampler hook has a test with a fake capture only.
+- `apple` end to end. This machine reports no supported speech locale. Its input format comes from `bestAvailableAudioFormat`, and the level frames any rate.
+
+What vo-dictate has to change to use the line:
+
+1. Set `VO_TRACE_LEVEL=1` in `VoRunner` when `onLevel` is set. Today it sets `VO_TRACE_VAD=1`, which gives no line with `apple` or `external:`.
+2. Parse `vo trace level:` in `VoLevel.parse`. The line has `rms=` and no `p=`, so `VoLevel.probability` and the `p` of the `level` event must become optional. `LevelMeter.target(for:)` already uses `rms` first.
+3. Do not set both variables, or each window gives two `level` events. If the HUD also wants `p`, keep `VO_TRACE_VAD` for `p` and read the `rms` from one of the two lines only.
+4. Expect a burst at the start of a live run. The lines start after `prepare()`, and the audio captured during `prepare()` then comes at once, with earlier `start` values. A cold Core ML compile can make the burst 20 s long. The meter can skip the lines whose `start` is far behind the newest one.
+5. Update the comment on `VoRunner.onLevel` that says only `parakeet` reports a level.
+
+Section 10, question 3 stays open. The level is a stderr trace line, as the contract asks, and a JSONL stream of side events is still possible later.
+
+#### 7.2.5 Recording the engine input
+
+This answers open question 10.2. Raw audio out is a flag of the normal run, `--record-audio DIR`, and not a `vo capture` subcommand. vo stays a flat command, and the recording uses the grant, the capture and the drain of the run.
+
+What it does:
+
+- Each channel writes one WAV. A live run writes `DIR/mic.wav` and `DIR/speaker.wav`, and a run with `--input` writes `DIR/file.wav`. vo creates `DIR` when it is missing.
+- The file holds the samples that the resampler sends to the engine input, so it includes the silence padding from `sessionStart` and the silence that bridges a device rebind. Sample 0 is `sessionStart`, and `vo --input DIR/mic.wav` gives the same `audio.start` and `audio.end`.
+- The format is 16-bit PCM WAV at the engine input rate, with the channel count of the engine input. Every engine takes mono.
+- A file that exists is never overwritten. The check runs before the TCC re-exec and is a `ValidationError` that names the file.
+- Nothing goes to stdout. The TTY banner names the files. Without a TTY, one stderr line names them.
+
+Where it sits:
+
+- `AudioRecording.swift` holds the new code. The hooks in the other files are small:
+  - `Pipeline` has two new fields, `recordAudio` (the folder and the channels) and `recorders` (the open files).
+  - `Pipeline.run()` opens the files after the dependencies. The rest of the old `run()` moved into `runChannels`, which `run()` wraps in a `do`/`catch` that closes every file on success and on error. `cancel()` also closes every file.
+  - `runChannel` and `runFileChannel` take the channel's `WAVRecorder` and pass it to their resampler. Each resampler calls `begin` when it knows the engine input format and sends every chunk through `sendToEngine`. `runFileChannel` calls `begin` after the input file opens.
+  - `AudioInputBuffer.send` returns whether the chunk can still reach the engine.
+  - `Vo.swift` has the flag. `Listen.swift` has the check, the banner line and the stderr line, and passes the recording to the pipeline.
+- The recorder is a side output of the resampler, the last audio stage before the engine. In the terms of section 5.1 it is an audio sink. It is not a component behind a protocol, because it has one member and no option (section 9, cost against value).
+
+Decisions:
+
+- **`--input` is allowed.** The cost is one more channel name. It lets a test check the resampler and the replay without a microphone.
+- **An existing file stops the run, with a `ValidationError` that names it.** A recording is the raw input of a session that cannot be repeated. A numbered name or a time stamp folder would hide the mistake, and a prompt does not work in JSONL mode. The files are also opened with `O_EXCL`, so a file that appears after the check is not overwritten either (`VoError.audioRecordingFailed`).
+- **The files open after the dependencies and before any capture.** A run that stops on a dependency leaves no file, and the first captured sample is recorded.
+- **The header is complete after every write.** `WAVRecorder` writes the data with `pwrite` and then the two sizes in the header. So the file is valid after the drain, EOF, an error and a kill, and closing it only releases the descriptor. The cost is two 4-byte writes per buffer.
+- **Writes run on the recorder's own serial queue.** `WAVRecorder` is an actor with a `DispatchSerialQueue` executor, so a blocking write never runs on an audio thread or on the cooperative pool. The resampler sends a chunk to the engine first and then awaits the write. So a write never delays the chunk it records, and at most one buffer per channel waits for the disk. A slow disk slows the next send, and live audio waits in the capture stream, as it does while the engine prepares.
+- **What "fed" means.** `AudioInputBuffer.send` now returns false when `finish()` dropped the chunk, and such a chunk is not recorded. A chunk that is in the queue when an engine stops reading early is recorded, so the file can be up to eight chunks longer than what such an engine read.
+- **A file without a whole header is removed.** The header needs the sample rate, and the rate is known only after `prepare()`. If `prepare()` fails, or Ctrl-C ends a file run during `prepare()`, vo removes the empty file instead of leaving an invalid one. A file run writes the header only after the input file opens, so a wrong `--input` path leaves no file that would block the corrected run. A failed header write also removes the file.
+- **A write failure does not stop the transcription.** vo prints one line on stderr and stops that recording. The 4 GB limit of a WAV file (about 37 hours at 16 kHz) does the same.
+- **Float samples scale by 32768.** AVAudioFile reads 16-bit samples back with the same scale, so a float input that came from a 16-bit file is written back exactly. Values beyond full scale clip, and a value that is not finite becomes 0.
+
+Checks:
+
+- The new tests are in `AudioRecordingTests`. In file mode with a fake engine, the WAV holds the samples that the engine got (and those of the 16-bit input file). A live run with a fake capture that starts 0.3 s after `sessionStart` and has a 0.3 s gap records the silence, and the same engine on the WAV with `--input` gives the same offsets. A failed engine leaves a valid WAV, and a failed `prepare()` or a missing input file leaves no file. The size limit (lowered for the test) stops the recording with one notice while the engine still gets every sample. A live run with fake mic and speaker captures writes each channel's samples to its own file. `cancel()` closes the files. The header is complete after every write, and neither an existing file nor a dangling link is overwritten. `AudioInputBufferTests` checks the result of `send`.
+- Deliberate faults, each of which failed its test:
+  - The live resampler sent its silence padding without recording it. `replayingTheRecordingGivesTheSameOffsets` failed on the samples, the padding length and the replay offsets.
+  - `begin` before the input file opens (`missingInputLeavesNoFile`).
+  - The size check against the fixed limit instead of the recorder's (`sizeLimitStopsTheRecordingButNotTheRun`).
+  - `cancel()` without closing the files (`cancelClosesTheRecordings`).
+  - The existence check with `fileExists`, which follows a link (`danglingLinkIsRejected`).
+  - The speaker channel given the mic recorder (`liveRunRecordsEachChannel`).
+- With the debug build, `parakeet` ran on `en-dialogue.wav` and on `en-george-pauses.mp3` (resampled from 44.1 kHz), then again with `--input` on the recorded `file.wav`. The records have the same `audio` and the same text. With an `external:` command that copies its stdin, the data of `file.wav` is byte for byte the bytes the command got. Ctrl-C during a paced file run left a valid WAV of 8.448 s, and the last segment ended at 8.436 s. A second run into the same folder failed with the `ValidationError`.
+
+Not checked:
+
+- A live run. The microphone and Audio Recording grants were not used. The live path is covered by the fake capture test only.
+- `apple`. Its input format comes from `SpeechAnalyzer` and was not seen on this machine.
+- A full disk, a failed header write, and the real 4 GB limit.
+
 #### 7.2.6 External text filter
 
-`--text-filter CMD` adds the external text filter of phase 3, a process edge of option C (section 6). The command runs once for the whole run and sees every finalized segment after the engine, before `seq`, translation and output. So a fix reaches the translation, the JSONL, the transcript and the summary. `TextFilter.swift` holds it. `Vo.swift` and `Listen.swift` have small hooks. `Pipeline.swift` changes more. `run()` became `runFiltered` and `runChannels`, and `seq` moved from the arrival of a segment into the `commit` closure.
+`--text-filter CMD` adds the external text filter of phase 3, a process edge of option C (section 6). The command runs once for the whole run and sees every finalized segment after the engine, before `seq`, translation and output. So a fix reaches the translation, the JSONL, the transcript and the summary. `TextFilter.swift` holds it. `Vo.swift` and `Listen.swift` have small hooks. `Pipeline.swift` changes more. With a filter, `run()` calls `runFiltered`, which runs `runChannels` (the split of 7.2.5) beside the filter, and `seq` moved from the arrival of a segment into the `commit` closure.
 
 The contract:
 
@@ -409,7 +506,7 @@ Limits: the speech is synthetic (ElevenLabs), and the noise is stationary and mi
 ## 10 Open questions
 
 1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow.
-2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run.
+2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run. Answered in 7.2.5: an output flag, `--record-audio DIR`.
 3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor.
 
 ## 11 Sources
