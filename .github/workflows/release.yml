@@ -20,7 +20,7 @@ concurrency:
 jobs:
   release:
     if: github.repository == 'henriquebastos/vo'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: write
