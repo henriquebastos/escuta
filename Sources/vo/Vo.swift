@@ -6,7 +6,7 @@ struct Vo: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vo",
         abstract: "On-device live transcription and translation for macOS 26+",
-        version: "0.14.1"
+        version: "0.15.0"
     )
 
     // MARK: - Capture options
