@@ -14,6 +14,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome, Safari and Zoom; Teams is not verified yet)
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Raw 16 kHz mono PCM on stdin via `--input -`, so any format ffmpeg decodes can go into vo through a pipe
+- Recording of the audio each channel feeds the engine as WAV via `--record-audio`, to transcribe it again with `--input`
 - Strict source-order output, even when translations arrive out of order
 - `Ctrl-C` finalizes the utterance in progress before exiting
 - TTY and JSONL output modes (auto-detected)
@@ -197,6 +198,32 @@ The run is the same as `--input` with a file. The channel is `file`, `audio.star
 
 The save prompt and the overwrite prompt read your answer from the terminal (`/dev/tty`), because stdin carries the audio. When there is no terminal to ask, vo keeps the transcript in its temporary file and writes the path on stderr. Ctrl-C ends the input at once and transcribes the audio that vo has already read. Audio still in the pipe is not read.
 
+### Level for a meter
+
+Set `VO_TRACE_LEVEL=1` to get the audio level of each channel on stderr, with every engine. A program such as a dictation HUD can read it to draw a level meter. vo writes one line for every 32 ms window of the audio that it feeds the engine:
+
+```text
+vo trace level: engine=parakeet channel=mic start=12.320 rms=0.02134
+```
+
+`start` is the start of the window in seconds, on the same timeline as `audio.start` in the JSONL. `rms` is the linear RMS level, from 0 to 1. The lines go to stderr only, so the JSONL on stdout does not change. Live, the lines start after the engine has loaded its models. The audio captured while it loads then comes as a burst of lines with earlier `start` values.
+
+### Recording the engine input
+
+`--record-audio DIR` saves the audio that each channel feeds the engine, one WAV per channel. A live run writes `DIR/mic.wav` and `DIR/speaker.wav`, and a run with `--input` writes `DIR/file.wav`. `vo` creates `DIR` when it is missing.
+
+```console
+$ vo --record-audio ~/rec/standup --transcript ~/rec/standup.jsonl
+$ vo --input ~/rec/standup/mic.wav --engine whisperkit > again.jsonl
+```
+
+- Each file is 16-bit PCM WAV at the engine input rate, mono for every engine (16 kHz for `parakeet`, `whisperkit` and `external:`).
+- The file holds the samples after the resampler. It includes the silence that aligns the channel to the session start and the silence that fills the gap of a device switch. Sample 0 is the session start, so `vo --input DIR/mic.wav` gives the same `audio.start` and `audio.end` as the live run. Use it to try another engine or other engine options on the same audio.
+- `vo` writes the WAV header after each buffer, so the file is valid after Ctrl-C, after the end of the input, after an error, and after a crash.
+- `vo` never overwrites a file. If `DIR/mic.wav` (or another file of the run) exists, the run stops at once with an error that names the file.
+- If the engine never gets any audio (it failed to load, or the `--input` file did not open), `vo` removes the empty file. If a write fails (for example, the disk is full), `vo` prints one line on stderr, stops the recording, and continues the transcription.
+- `vo` writes nothing about the recording to stdout. The TTY banner names the files. Without a TTY, one line on stderr names them.
+
 ### Bidirectional translation
 
 With `--engine apple`, `--src` and `--dst` accept comma-separated locale lists, position-paired. Each `--src` entry runs its own `SpeechTranscriber` in parallel, and the matching `--dst` entry is the translation target for that source.
@@ -356,11 +383,14 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--select-device` | off | Interactively pick (and pin) the mic / speaker device at startup. Needs a terminal |
 | `--voice-processing` | off | Apply echo cancellation on mic input |
 | `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. `-` reads raw 16 kHz mono s16le PCM from stdin (see Transcribing from a pipe). Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
+| `--record-audio <dir>` | (none) | Save the audio each channel feeds the engine as `<dir>/mic.wav`, `<dir>/speaker.wav`, or `<dir>/file.wav` with `--input`. 16-bit PCM mono WAV at the engine input rate. Never overwrites a file (see Recording the engine input) |
 | `--json` | | Force JSONL output |
 | `--transcript <path>` | (none; prompts at exit in TTY) | Stream finalized chunks as JSONL to `<path>` incrementally. Skips the interactive save prompt |
 | `--summary [path]` | (none) | Generate on-device AI summary at exit using Apple Intelligence Foundation Models. Optionally save to `<path>` (Markdown) |
 | `--summary-prompt <prompt>` | (none) | Custom prompt or instructions for the AI summary |
 | `--doctor` | | Print full environment diagnostics and exit |
+
+`VO_TRACE_LEVEL=1` in the environment writes the level of each channel to stderr (see Level for a meter).
 
 `vo --doctor` lists supported locales, installed speech models, each engine's models with their status, location and size, available translation languages, audio input devices, and the processes that have opened audio with their bundle IDs. Run it first if something behaves unexpectedly.
 
