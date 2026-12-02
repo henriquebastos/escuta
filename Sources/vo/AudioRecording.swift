@@ -125,6 +125,9 @@ actor WAVRecorder {
         do {
             try writeAll(wavHeader(format: format, dataBytes: 0), at: 0)
         } catch {
+            // Without a whole header the file is not a WAV, so it is removed as if the
+            // format had never come.
+            self.format = nil
             stop(after: error)
         }
     }

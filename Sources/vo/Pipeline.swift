@@ -824,7 +824,6 @@ struct Pipeline {
         recorder: WAVRecorder?
     ) async throws {
         let inputFormat = try await engine.inputFormat()
-        await recorder?.begin(format: inputFormat)
 
         let source: FileSource
         do {
@@ -832,6 +831,8 @@ struct Pipeline {
         } catch {
             throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
         }
+        // After the file opens, so a wrong path leaves no file to block the next run.
+        await recorder?.begin(format: inputFormat)
 
         // Register the stopper before any read so a SIGINT that races startup still
         // halts the feeder (StopRegistry invokes stoppers inline once stopAll has run).
