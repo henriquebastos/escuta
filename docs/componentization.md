@@ -264,6 +264,53 @@ Not checked:
 - `apple` end to end. Its download moved into `SpeechAsset`, but this machine reports no supported speech locale, so the asset check and fetch did not run. `external:` was checked by its tests only.
 - A FluidAudio cache without its revision marker, the online check described in `CLAUDE.md`. It goes through the same `ModelHub.download` path as the real download above.
 
+### 7.2 Phase 2 and 3 results
+
+#### 7.2.1 Level with every engine
+
+Before, the level was only in `VO_TRACE_VAD`, which only the VAD engines (`parakeet` and `whisperkit`) write. vo-dictate draws its level meter from that line, so it had no meter with `apple` or `external:`.
+
+What changed:
+
+- `VO_TRACE_LEVEL=1` writes one stderr line per 32 ms window of each channel's engine input, with every engine: `vo trace level: engine=<name> channel=<channel> start=%.3f rms=%.5f`. `start` is on the engine input timeline, the axis of `audio.start`. `rms` is the linear RMS from 0 to 1.
+- A new analyzer kind, the input analyzer (`InputAnalyzer`, `InputAnalysis`, `LevelTraceAnalyzer` in `Analysis.swift`), sits in front of the engine. The window analyzer of phase 1 stays as it was. It sees only the windows that a segmenter scores.
+- The pipeline computes the level, not the engine. Each channel's resampler task passes every buffer that it sends to the engine to its `InputAnalysis`, the silence padding included. `Pipeline.swift` has three hooks: the `levelTrace` property, and one `analysis` in each resampler.
+- `windowRMS` is the level of both lines. `vadTraceFields` calls it, and `VO_TRACE_VAD` stays byte for byte the same.
+
+Decisions:
+
+- **The window is 32 ms at the engine input rate, rounded to whole samples.** It is 512 samples at 16 kHz (the Silero window), 1536 at 48 kHz, and 1411 at 44.1 kHz. `start` counts samples, so a rounded window does not make it drift.
+- **The partial last window gets a line.** At end of input the segmenter scores its partial last frame, and `VO_TRACE_VAD` writes a line for it. The level does the same, so at 16 kHz both kinds of line end on the same window.
+- **An integer input is scaled to -1 to 1.** `external:` takes s16le, so its level divides by 32768. Then the level of every engine has one scale. A format other than Float32, Int16 or Int32 counts as silence, so the windows keep their place on the timeline. No engine uses such a format today.
+- **Channel 0 only.** Every engine takes mono, and the utterance engines also read channel 0.
+- **The resampler task writes the line before it sends the buffer.** The resampler task is not the audio thread. The capture callbacks only add buffers to their stream, so a slow stderr reader cannot block the audio thread. A slow stderr reader can slow the resampler, as a slow reader of `VO_TRACE_VAD` slows the engine session. In file mode the input keeps its bound of 8, and with `VO_TRACE_REALTIME` the line comes after the pacer wait, so it keeps real time.
+- **Off means no work.** With `VO_TRACE_LEVEL` unset, no channel builds an `InputAnalysis`, so nothing is framed or computed.
+- **The level line has no probability.** A HUD that wants `p` still sets `VO_TRACE_VAD`, which works only with the VAD engines.
+
+Checks:
+
+- The test suite: 377 tests pass. `LevelTraceTests` adds 10 tests (12 cases). They cover the framing at 16, 24, 44.1 and 48 kHz with odd buffer sizes, the partial last window, the integer scale, and file mode with a fake engine. In file mode, the lines are exactly the windows of the samples that the engine received, and the input keeps its bound of 8. The tests also cover live mode with a fake capture, where the first lines are the silence padding, and an `/bin/sh` external engine, whose s16le level is within 0.0005 of the Float tone. One more test uses the real `DetectorSegmenter` with a scripted detector. On 3.02 s of a rising tone, the 95 level lines have the `start` and the `rms` of the 95 `VO_TRACE_VAD` windows.
+- The deliberate fault: `InputAnalysis.finish()` dropped the partial last window. Six of the new tests failed.
+- `parakeet` on two corpus files, with `VO_TRACE_VAD=1 VO_TRACE_LEVEL=1`. `en-henrique-standup` gave 1220 lines of each kind, and `en-dialogue` gave 727. Every pair has the same `channel`, `start` and `rms`. The `VO_TRACE_VAD` lines are byte for byte the lines of a `main` build. The JSONL records are equal to `main` (compared as JSON objects).
+- `external:` with a `/bin/sh` fake on `en-dialogue` gave 727 level lines with the `start` and `rms` of the `parakeet` VAD lines. The file is 16-bit, so the s16le input loses nothing.
+- Cost: after one run that compiled the Core ML models, three file runs of `en-henrique-standup` with the level and three without it each took 1.0 to 1.1 s.
+
+Not checked:
+
+- Live capture with a real mic or speaker. The live resampler hook has a test with a fake capture only.
+- `apple` end to end. This machine reports no supported speech locale. Its input format comes from `bestAvailableAudioFormat`, and the level frames any rate.
+- A device-follow rebind. The reopen gap is bridged with silence through the same `feedSilence` call, which the analysis sees. No test rebuilds a capture with the level on.
+
+What vo-dictate has to change to use the line:
+
+1. Set `VO_TRACE_LEVEL=1` in `VoRunner` when `onLevel` is set. Today it sets `VO_TRACE_VAD=1`, which gives no line with `apple` or `external:`.
+2. Parse `vo trace level:` in `VoLevel.parse`. The line has `rms=` and no `p=`, so `VoLevel.probability` and the `p` of the `level` event must become optional. `LevelMeter.target(for:)` already uses `rms` first.
+3. Do not set both variables, or each window gives two `level` events. If the HUD also wants `p`, keep `VO_TRACE_VAD` for `p` and read the `rms` from one of the two lines only.
+4. Expect a burst at the start of a live run. The lines start after `prepare()`, and the audio captured during `prepare()` then comes at once, with earlier `start` values. A cold Core ML compile can make the burst 20 s long. The meter can skip the lines whose `start` is far behind the newest one.
+5. Update the comment on `VoRunner.onLevel` that says only `parakeet` reports a level.
+
+Section 10, question 3 stays open. The level is a stderr trace line, as the contract asks, and a JSONL stream of side events is still possible later.
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
