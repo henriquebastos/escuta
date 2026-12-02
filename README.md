@@ -368,6 +368,23 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --src en-US
 $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-option asr=whisper --src pt-BR
 ```
 
+### Text filter
+
+`--text-filter <cmd>` passes every finalized segment through a command you provide, before translation and output. The command can fix words, or drop a segment. The fix reaches the translation, the JSONL, the transcript file and the summary. `<cmd>` is a path (`~` is expanded) or a name looked up in `PATH`, with no arguments. `vo` checks it before capture starts, then starts it once for the whole run.
+
+- stdin carries one JSON object per line, one per segment, for example `{"id":0,"channel":"mic","lang":"en-US","text":"Hello.","audio":{"start":0,"end":2.28}}`. `id` counts from 0 across the channels. `audio` is absent when the segment has no span.
+- stdout must carry exactly one line per stdin line, in the same order, for example `{"id":0,"text":"Hello!"}`. An empty `text` drops the segment, and `seq` stays contiguous. Flush stdout after each line, because `vo` waits for the answer before it sends the next segment of the same channel. While a channel waits for an answer, its live preview does not change, so a slow filter also freezes the live line.
+- stderr is for logs. `vo` forwards each line to its own stderr as `[text-filter] <line>`.
+- When the input ends (the end of an `--input` file, or Ctrl-C), `vo` closes stdin after the last segment. The command should answer the remaining lines and exit 0. A non-zero exit, an exit before `vo` closed stdin, a line that is not an answer, or a wrong `id` ends the run with an error showing the last stderr lines. A command still running when `vo` stops gets SIGTERM, then SIGKILL 2 s later. At Ctrl-C the engine and the filter share one 3 s limit to finish the last segments.
+- `src.confidence` stays the engine's confidence for the words it heard.
+
+[examples/text-filter-words](examples/text-filter-words) applies a word replacement list.
+
+```console
+$ vo --text-filter examples/text-filter-words/fix-words
+$ vo --text-filter /bin/cat   # answers every segment unchanged
+```
+
 ### Flags
 
 | Flag | Default | Description |
@@ -382,6 +399,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--select-device` | off | Interactively pick (and pin) the mic / speaker device at startup. Needs a terminal |
 | `--voice-processing` | off | Apply echo cancellation on mic input |
 | `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
+| `--text-filter <cmd>` | (none) | Pass every finalized segment through `<cmd>` before translation and output. It can change or drop the text (see Text filter) |
 | `--record-audio <dir>` | (none) | Save the audio each channel feeds the engine as `<dir>/mic.wav`, `<dir>/speaker.wav`, or `<dir>/file.wav` with `--input`. 16-bit PCM mono WAV at the engine input rate. Never overwrites a file (see Recording the engine input) |
 | `--json` | | Force JSONL output |
 | `--transcript <path>` | (none; prompts at exit in TTY) | Stream finalized chunks as JSONL to `<path>` incrementally. Skips the interactive save prompt |
