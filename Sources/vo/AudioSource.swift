@@ -225,11 +225,13 @@ final class SpeakerCapture: @unchecked Sendable {
 
     private func startUnchecked() async throws {
         let startedAt = hostTimeNowSeconds()
-        let tappedPIDs = speakerApps?.pidsToTap() ?? []
+        // A pid whose object did not resolve is not in the tap, so it stays out of the
+        // tapped list too, and a later object for it still rebuilds the tap.
+        let tapped = tappableProcesses(speakerApps?.pidsToTap() ?? [], object: audioProcessObject(pid:))
+        let tappedPIDs = tapped.map(\.pid)
         let tapDescription: CATapDescription
         if speakerApps != nil {
-            // A pid that exited since the list was read has no object and is dropped.
-            tapDescription = CATapDescription(stereoMixdownOfProcesses: tappedPIDs.compactMap { audioProcessObject(pid: $0) })
+            tapDescription = CATapDescription(stereoMixdownOfProcesses: tapped.map(\.object))
             // Restore adds any new process with a tapped bundle ID, from any app, so a
             // tap of Safari's WebKit GPU process would also take Mail's. vo follows the
             // processes itself instead.

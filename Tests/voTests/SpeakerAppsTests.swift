@@ -1,3 +1,4 @@
+import CoreAudio
 import ArgumentParser
 import Foundation
 import Testing
@@ -75,6 +76,13 @@ struct SpeakerAppRebuildTests {
 
     @Test func aReplacedPidNeedsARebuildForTheNewOne() {
         #expect(speakerAppPIDsToAdd(tapped: [1, 2], matched: [2, 5]) == [5])
+    }
+
+    @Test func aPidWithoutAnObjectIsNotTappedSoItsLaterObjectRebuilds() {
+        let tapped = tappableProcesses([1, 2, 3]) { $0 == 2 ? nil : AudioObjectID(100 + $0) }
+        #expect(tapped.map(\.pid) == [1, 3])
+        #expect(tapped.map(\.object) == [101, 103])
+        #expect(speakerAppPIDsToAdd(tapped: tapped.map(\.pid), matched: [1, 2, 3]) == [2])
     }
 
     @Test func theWaitingNoticeIsPrintedOncePerRun() {

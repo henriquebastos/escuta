@@ -58,6 +58,13 @@ func speakerAppPIDsToAdd(tapped: [pid_t], matched: [pid_t]) -> [pid_t] {
     return matched.filter { !tappedSet.contains($0) }
 }
 
+/// The matched pids with their Core Audio objects. A pid whose object does not resolve
+/// (it exited after the list was read) is left out, so the tap's pid list holds only
+/// what the tap mixes.
+func tappableProcesses(_ pids: [pid_t], object: (pid_t) -> AudioObjectID?) -> [(pid: pid_t, object: AudioObjectID)] {
+    pids.compactMap { pid in object(pid).map { (pid: pid, object: $0) } }
+}
+
 /// Checks the `--speaker-app` values against the other capture flags, and drops
 /// repeats while keeping the given order.
 func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throws -> [String] {
