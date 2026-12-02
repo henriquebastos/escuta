@@ -60,6 +60,7 @@ private func validationMessage(_ body: () throws -> Any) -> String? {
 private let parakeetKeys = [
     "min-silence", "min-silence-floor", "silence-decay-start", "silence-decay-end",
     "max-utterance", "cut-lookback", "pre-roll", "post-roll", "vad-threshold",
+    "segmenter", "energy-threshold",
 ]
 
 private func listsEveryParakeetOption(_ message: String?) -> Bool {
@@ -140,6 +141,8 @@ struct EngineOptionsTests {
             "pre-roll": "0.5 default",
             "post-roll": "0.1 default",
             "vad-threshold": "0.6 default",
+            "segmenter": "silero default",
+            "energy-threshold": "-40 default",
         ])
         #expect(options.resolved.map(\.spec.key) == parakeetKeys)
     }
@@ -161,6 +164,8 @@ struct EngineOptionsTests {
             "post-roll": "0.1 default",
             // The last of a repeated flag wins.
             "vad-threshold": "0.7 cli",
+            "segmenter": "silero default",
+            "energy-threshold": "-40 default",
         ])
         #expect(options.double("min-silence") == 0.7)
     }

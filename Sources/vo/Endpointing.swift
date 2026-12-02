@@ -72,7 +72,7 @@ func endpointingOptionSchema(maxUtterance: Double, maxUtteranceLimit: Double) ->
         EngineOptionSpec(
             key: Key.vadThreshold,
             kind: .double(default: 0.6, range: 0.1...0.99),
-            summary: "Silero speech probability that starts speech. A pause starts 0.15 below it. Lower hears quieter speech."
+            summary: "Silero speech probability that starts speech with segmenter=silero. A pause starts 0.15 below it. Lower hears quieter speech."
         ),
     ]
 }

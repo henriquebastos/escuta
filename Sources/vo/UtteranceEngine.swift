@@ -110,7 +110,8 @@ struct RecognizedToken: Sendable {
 /// the same for every utterance engine.
 protocol UtteranceEngine: TranscriptionEngine {
     associatedtype RecognizerComponent: UtteranceRecognizer
-    /// An existential, so that a preset can pick its segmenter at run time.
+    /// An existential, because the `segmenter` option picks it at run time
+    /// (`makeSegmenter`).
     var segmenter: any Segmenter { get }
     var recognizer: RecognizerComponent { get }
 }

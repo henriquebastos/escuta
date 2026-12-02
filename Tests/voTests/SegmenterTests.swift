@@ -1,0 +1,163 @@
+import ArgumentParser
+import Foundation
+import Testing
+@testable import vo
+
+private let configPath = "/tmp/vo-test/config.json"
+
+private func resolve(
+    _ engine: EngineKind = .parakeet,
+    config json: String = "{}",
+    cli assignments: [String] = []
+) throws -> EngineOptions {
+    try resolveEngineOptions(
+        engine: engine, configFile: EngineConfigFile.parse(Data(json.utf8), path: configPath), assignments: assignments)
+}
+
+private func energySettings(_ segmenter: any Segmenter) throws -> UtteranceSegmenter.Settings {
+    try #require(segmenter as? EnergySegmenter).settings
+}
+
+/// Keeps every window an analyzer saw.
+private final class WindowRecorder: WindowAnalyzer {
+    var windows: [AnalyzedWindow] = []
+    func analyze(_ window: AnalyzedWindow) { windows.append(window) }
+}
+
+/// `seconds` of samples at a constant `amplitude`, whose level is 20·log10(amplitude) dBFS.
+private func level(_ amplitude: Float, seconds: Double) -> [Float] {
+    [Float](repeating: amplitude, count: Int(seconds * 16000))
+}
+
+@Suite("Segmenters")
+struct SegmenterTests {
+    // MARK: Options
+
+    /// Both VAD engines take the segmenter choice and the energy threshold after the
+    /// endpointing options, and the defaults keep Silero.
+    @Test func bothEnginesDeclareTheSegmenterOptions() throws {
+        for engine in [EngineKind.parakeet, .whisperkit] {
+            let keys = engine.optionSchema.map(\.key)
+            #expect(Array(keys.suffix(3)) == ["vad-threshold", "segmenter", "energy-threshold"])
+            let options = try resolve(engine)
+            #expect(options.value("segmenter") == .string("silero"))
+            #expect(options.value("energy-threshold") == .double(-40))
+            #expect(SegmenterKind(options: options) == .silero)
+        }
+        let spec = try #require(EngineKind.parakeet.optionSchema.first { $0.key == "energy-threshold" })
+        #expect(spec.constraint == "a number from -80 to -10")
+        #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=fixed"]) }
+        #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=energy", "energy-threshold=-5"]) }
+    }
+
+    /// `--doctor` lists the new options with their values and sources.
+    @Test func doctorListsTheSegmenterOptions() throws {
+        let file = try EngineConfigFile.parse(Data("{}".utf8), path: configPath)
+        let reports = engineOptionsReports(
+            configFile: file, selected: .parakeet, assignments: ["segmenter=energy", "energy-threshold=-45"])
+        let parakeet = try #require(reports.first { $0.engine == .parakeet })
+        let shown = parakeet.options.map { "\($0.spec.key)=\($0.value) \($0.source.rawValue)" }
+        #expect(shown.contains("segmenter=energy cli"))
+        #expect(shown.contains("energy-threshold=-45 cli"))
+        let whisper = try #require(reports.first { $0.engine == .whisperkit })
+        #expect(whisper.options.map(\.spec.key).contains("energy-threshold"))
+
+    }
+
+    // MARK: Registry
+
+    /// The registry builds the segmenter the option names, each with the endpointing
+    /// options, and the presets take it.
+    @Test func makeSegmenterBuildsTheSelectedKind() throws {
+        let options = try resolve(cli: ["min-silence=0.3", "max-utterance=10"])
+        let silero = try sileroSettings(makeSegmenter(.silero, options: options))
+        #expect(silero.minSilenceSeconds == 0.3)
+        #expect(silero.maxUtteranceSeconds == 10)
+        #expect(silero.speechThreshold == 0.6)
+
+        let energyOptions = try resolve(cli: ["segmenter=energy", "min-silence=0.3", "max-utterance=10"])
+        let energy = try energySettings(makeSegmenter(.energy, options: energyOptions))
+        #expect(energy.minSilenceSeconds == 0.3)
+        #expect(energy.maxUtteranceSeconds == 10)
+        #expect(energy.frameSize == 512)
+
+        #expect(ParakeetEngine(hint: nil, options: energyOptions).segmenter is EnergySegmenter)
+        #expect(ParakeetEngine(hint: nil, options: options).segmenter is SileroSegmenter)
+        let whisperOptions = try resolve(.whisperkit, cli: ["segmenter=energy"])
+        #expect(try WhisperKitEngine(source: nil, options: whisperOptions).segmenter is EnergySegmenter)
+    }
+
+    /// With the energy segmenter a run needs no Silero model, so it neither checks nor
+    /// downloads one.
+    @Test func dependenciesFollowTheSegmenter() throws {
+        let energy = try resolve(cli: ["segmenter=energy"])
+        #expect(makeSegmenter(.energy, options: energy).dependencies.isEmpty)
+        #expect(ParakeetEngine(hint: nil, options: energy).dependencies.map(\.name) == ["Parakeet TDT v3"])
+        let whisper = try WhisperKitEngine(source: nil, options: resolve(.whisperkit, cli: ["segmenter=energy"]))
+        #expect(whisper.dependencies.map(\.name) == ["Whisper small", "Whisper tokenizer openai/whisper-small"])
+        let silero = try resolve()
+        #expect(ParakeetEngine(hint: nil, options: silero).dependencies.map(\.name) == ["Silero VAD", "Parakeet TDT v3"])
+    }
+
+    // MARK: Energy
+
+    /// The score is the level on a 0 to 1 scale from -100 to 0 dBFS.
+    @Test func energyScoreMapsTheLevel() {
+        #expect(energyScore(decibels: -100) == 0)
+        #expect(energyScore(decibels: -40) == 0.6)
+        #expect(energyScore(decibels: 0) == 1)
+        #expect(energyScore(decibels: -130) == 0)
+        #expect(energyScore(decibels: 6) == 1)
+        #expect(energyScore(of: [Float](repeating: 0, count: 512)) == 0)
+        #expect(abs(windowDecibels(level(0.1, seconds: 0.032)) - -20) < 1e-6)
+        #expect(abs(energyScore(of: level(0.01, seconds: 0.032)) - 0.6) < 1e-6)
+        // The RMS, so the sign of a sample does not matter.
+        #expect(abs(windowDecibels([0.1, -0.1, 0.1, -0.1]) - -20) < 1e-6)
+    }
+
+    /// Speech starts at the threshold, and a pause starts 3 dB below it.
+    @Test func energyThresholdsComeFromTheOption() throws {
+        let settings = try energySettings(makeSegmenter(.energy, options: resolve(cli: ["segmenter=energy", "energy-threshold=-30"])))
+        #expect(abs(settings.speechThreshold - 0.7) < 1e-12)
+        #expect(abs(settings.silenceThreshold - 0.67) < 1e-12)
+        #expect(EnergySegmenter.hysteresisDecibels == 3)
+    }
+
+    /// The energy segmenter cuts at a pause in the level and keeps the endpointing:
+    /// pre-roll before the first loud window, post-roll after the pause starts, and
+    /// the last utterance at end of input. Its analyzers see the energy score.
+    @Test func energySegmenterCutsOnTheLevel() async throws {
+        let options = try resolve(cli: ["segmenter=energy", "energy-threshold=-40"])
+        let segmenter = makeSegmenter(.energy, options: options)
+        try await segmenter.prepare()
+        let recorder = WindowRecorder()
+        var channel = try await segmenter.channelSegmenter(analyzers: [recorder])
+
+        // -60 dBFS is quiet, -20 dBFS is speech, -42 dBFS is between the thresholds.
+        var input = level(0.001, seconds: 1.024)
+        input += level(0.1, seconds: 1.024)
+        input += level(0.008, seconds: 0.512)
+        input += level(0.1, seconds: 0.512)
+        input += level(0.001, seconds: 1.024)
+        input += level(0.1, seconds: 0.512)
+        var utterances = try await channel.append(input)
+        utterances += try await channel.finish()
+
+        #expect(utterances.count == 2)
+        let first = try #require(utterances.first)
+        // Pre-roll 0.5 s before the first loud window at 1.024 s.
+        #expect(abs(first.start - 0.524) < 1e-9)
+        // The -42 dBFS stretch did not start a pause, so the pause starts at 3.072 s, and
+        // the utterance keeps 0.1 s of it.
+        #expect(abs(first.end - 3.172) < 1e-9)
+        #expect(first.cut == .silence)
+        let last = try #require(utterances.last)
+        #expect(last.cut == .endOfInput)
+        #expect(abs(last.end - 4.608) < 1e-9)
+
+        #expect(recorder.windows.count == 144)
+        #expect(abs(recorder.windows[0].speechProbability - 0.4) < 1e-6)
+        #expect(abs(recorder.windows[32].speechProbability - 0.8) < 1e-6)
+        #expect(recorder.windows[32].start == 1.024)
+    }
+}
