@@ -117,6 +117,30 @@ struct SegmenterTests {
         #expect(refused.first { $0.engine == .parakeet }?.error?.contains("applies only to segmenter=energy") == true)
     }
 
+    /// With energy a run neither checks nor downloads Silero, so doctor does not say that
+    /// the next run downloads it. The other engine and the other models keep their notes.
+    @Test func doctorSileroNoteFollowsTheSegmenter() throws {
+        let file = try EngineConfigFile.parse(Data("{}".utf8), path: configPath)
+        let reports = engineOptionsReports(configFile: file, selected: .parakeet, assignments: ["segmenter=energy"])
+        func missing(_ engine: EngineKind, _ name: String) -> ModelReport {
+            var report = ModelReport(engine: engine, name: name, format: "Core ML", status: .notInstalled)
+            report.note = "The next run downloads it."
+            return report
+        }
+        let parakeetSilero = doctorSegmenterModelReport(missing(.parakeet, sileroCachedModel.name), reports: reports)
+        #expect(parakeetSilero.note == "Not used with segmenter=energy.")
+        #expect(parakeetSilero.status == .notInstalled)
+        let whisperSilero = doctorSegmenterModelReport(missing(.whisperkit, sileroCachedModel.name), reports: reports)
+        #expect(whisperSilero.note == "The next run downloads it.")
+        let asr = doctorSegmenterModelReport(missing(.parakeet, parakeetCachedModel.name), reports: reports)
+        #expect(asr.note == "The next run downloads it.")
+        #expect(doctorSegmenter(reports, engine: .parakeet) == .energy)
+        #expect(doctorSegmenter(reports, engine: .whisperkit) == .silero)
+
+        let refused = engineOptionsReports(configFile: file, selected: .parakeet, assignments: ["energy-threshold=-45"])
+        #expect(doctorSegmenter(refused, engine: .parakeet) == .silero)
+    }
+
     // MARK: Registry
 
     /// The registry builds the segmenter the option names, each with the endpointing

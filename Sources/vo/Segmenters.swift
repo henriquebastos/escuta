@@ -96,6 +96,26 @@ func checkSegmenterOptions(_ options: EngineOptions, configPath: String) throws 
     }
 }
 
+/// The `segmenter` option of `engine` as a run would resolve it, for doctor. Silero
+/// stands in when the options do not resolve, as with an unknown key.
+func doctorSegmenter(_ reports: [EngineOptionsReport], engine: EngineKind) -> SegmenterKind {
+    let option = reports.first { $0.engine == engine }?.options.first { $0.spec.key == SegmenterOptionKey.segmenter }
+    if case .string(let name)? = option?.value, let kind = SegmenterKind(rawValue: name) { return kind }
+    return .silero
+}
+
+/// A model report as the effective segmenter of its engine makes it true. With energy a
+/// run neither checks, downloads nor loads Silero, so its note must not promise a
+/// download.
+func doctorSegmenterModelReport(_ report: ModelReport, reports: [EngineOptionsReport]) -> ModelReport {
+    guard report.name == sileroCachedModel.name, doctorSegmenter(reports, engine: report.engine) == .energy else {
+        return report
+    }
+    var report = report
+    report.note = "Not used with segmenter=energy."
+    return report
+}
+
 extension EngineOptionSource {
     /// Later layers override earlier ones.
     fileprivate var rank: Int {
