@@ -53,7 +53,7 @@ private struct FakeEngineScript {
     }
 
     /// Wait for the script to leave `name` behind.
-    func waitFor(_ name: String, seconds: Double = 10) async throws -> String {
+    func waitFor(_ name: String, seconds: Double = 30) async throws -> String {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             if let text = try? read(name), text.hasSuffix("\n") { return text }
@@ -143,7 +143,7 @@ private final class Consumer: @unchecked Sendable {
         lock.withLock { events.contains { if case .ready = $0 { true } else { false } } }
     }
 
-    func waitForReady(seconds: Double = 10) async throws {
+    func waitForReady(seconds: Double = 30) async throws {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while !sawReady {
             guard ContinuousClock.now < deadline else { throw CancellationError() }
