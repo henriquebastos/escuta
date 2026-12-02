@@ -248,6 +248,9 @@ func runListen(
         if isSummaryView {
             await renderer.renderInitialSummaryView()
         }
+    } else if let recording {
+        // stdout carries only JSONL, so the recording is named on stderr.
+        emitProgress("vo: \(recording.bannerLine)")
     }
 
     // The Ctrl-C drain ends the engine inputs, which lets pipeline.run() below return,
