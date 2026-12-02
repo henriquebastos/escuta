@@ -69,15 +69,15 @@ struct WhisperKitEngineTests {
     @Test func endpointingMatchesParakeetUpToTheLongerWindow() throws {
         let keys = WhisperKitEngine.optionSchema.map(\.key)
         #expect(keys == ["model"] + ParakeetEngine.optionSchema.map(\.key))
-        let whisper = try engine().segmenter.settings
-        let parakeet = ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter.settings
+        let whisper = try sileroSettings(engine().segmenter)
+        let parakeet = try sileroSettings(ParakeetEngine(hint: nil, options: defaultEngineOptions(.parakeet)).segmenter)
         #expect(whisper.minSilenceSeconds == parakeet.minSilenceSeconds)
         #expect(whisper.maxUtteranceSeconds == 14)
         #expect(whisper.speechThreshold == parakeet.speechThreshold)
         #expect(whisper.silenceThreshold == parakeet.silenceThreshold)
         #expect(whisper.frameSize == SileroWindowModel.windowSize)
 
-        #expect(try engine(cli: ["max-utterance=25"]).segmenter.settings.maxUtteranceSeconds == 25)
+        #expect(try sileroSettings(engine(cli: ["max-utterance=25"]).segmenter).maxUtteranceSeconds == 25)
         #expect(validationMessage { try resolve(cli: ["max-utterance=30"]) }?
             .hasPrefix("--engine-option max-utterance=30: max-utterance takes a number from 1 to 29") == true)
         #expect(validationMessage {
