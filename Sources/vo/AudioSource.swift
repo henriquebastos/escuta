@@ -297,8 +297,8 @@ final class SpeakerCapture: @unchecked Sendable {
             let ts = inInputTime.pointee
             let hostTime = ts.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: ts.mHostTime) : hostTimeNowSeconds()
             firstBuffer?.seen()
-            silence.delivered(hostTime: hostTime, frames: owned.frameLength)
-            builder.yield(TimedBuffer(buffer: owned, hostTime: hostTime))
+            guard let admitted = silence.admit(owned, hostTime: hostTime) else { return }
+            builder.yield(admitted)
         }
         guard status == noErr, let procID else {
             throw CoreAudioError(code: status, op: "CreateIOProc")
@@ -433,11 +433,19 @@ private final class SilenceFeeder: @unchecked Sendable {
         self.builder = builder
     }
 
-    func delivered(hostTime: Double, frames: AVAudioFrameCount) {
-        let overlap = clock.delivered(hostTime: hostTime, seconds: Double(frames) / format.sampleRate, now: hostTimeNowSeconds())
-        // The resampler shifts a buffer that starts inside audio already fed, so a
-        // margin too small for this device shows here.
-        if overlap > 0.001 { emitTrace(String(format: "vo trace: speaker silence overlap=%.3f", overlap)) }
+    /// The real buffer to yield, without the frames that silence already covered, or nil
+    /// when the silence covered all of it.
+    func admit(_ buffer: AVAudioPCMBuffer, hostTime: Double) -> TimedBuffer? {
+        let admission = clock.admit(hostTime: hostTime, frames: Int(buffer.frameLength), sampleRate: format.sampleRate, now: hostTimeNowSeconds())
+        guard let admission else {
+            emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", Int(buffer.frameLength)))
+            return nil
+        }
+        guard admission.dropFrames > 0 else { return TimedBuffer(buffer: buffer, hostTime: admission.hostTime) }
+        // A margin too small for this device shows here.
+        emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", admission.dropFrames))
+        guard let rest = buffer.droppingLeadingFrames(AVAudioFrameCount(admission.dropFrames)) else { return nil }
+        return TimedBuffer(buffer: rest, hostTime: admission.hostTime)
     }
 
     func tick() {
@@ -512,6 +520,25 @@ extension AVAudioPCMBuffer {
             let bytes = Int(min(src[i].mDataByteSize, dst[i].mDataByteSize))
             if let s = src[i].mData, let d = dst[i].mData {
                 memcpy(d, s, bytes)
+            }
+        }
+        return out
+    }
+
+    /// A copy without the first `count` frames, or nil when no frame is left.
+    func droppingLeadingFrames(_ count: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+        guard count < frameLength else { return nil }
+        let kept = frameLength - count
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: kept) else { return nil }
+        out.frameLength = kept
+        // Each buffer of the list holds every channel it carries, interleaved or one
+        // channel, so a frame is the same number of bytes in all of them.
+        let bytesPerFrame = Int(format.streamDescription.pointee.mBytesPerFrame)
+        let src = UnsafeMutableAudioBufferListPointer(mutableAudioBufferList)
+        let dst = UnsafeMutableAudioBufferListPointer(out.mutableAudioBufferList)
+        for i in 0..<min(src.count, dst.count) {
+            if let s = src[i].mData, let d = dst[i].mData {
+                memcpy(d, s + Int(count) * bytesPerFrame, Int(kept) * bytesPerFrame)
             }
         }
         return out
