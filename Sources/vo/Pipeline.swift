@@ -291,6 +291,9 @@ struct Pipeline {
     var trace: @Sendable (String) -> Void = emitTrace
     /// Where the download notice goes.
     var progress: @Sendable (String) -> Void = emitProgress
+    /// `--text-filter`. Every finalized segment passes through it before `seq`,
+    /// translation and output.
+    var textFilter: TextFilter? = nil
     /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
     var levelTrace: (@Sendable (String) -> Void)? = levelTraceEnabled ? emitProgress : nil
 
@@ -326,7 +329,9 @@ struct Pipeline {
         // Every dependency is on disk before any capture opens or any component loads.
         // A download is never recorded, and a dependency the run cannot have (a
         // translation model only System Settings installs) fails it before any download.
-        try await resolveDependencies(engine.dependencies + translationDependencies, notify: progress)
+        try await resolveDependencies(
+            engine.dependencies + translationDependencies + (textFilter.map { [$0.dependency] } ?? []),
+            notify: progress)
 
         // Opened after the dependencies, so a run that stops on one leaves no file, and
         // before any capture, so the first sample is recorded. A WAV is valid after
@@ -335,12 +340,44 @@ struct Pipeline {
         let recordings = try await recordAudio?.open(notice: progress) ?? [:]
         await recorders.register(recordings.values)
         do {
-            try await runChannels(counter: counter, recordings: recordings)
+            if let textFilter {
+                try await runFiltered(through: textFilter, counter: counter, recordings: recordings)
+            } else {
+                try await runChannels(counter: counter, recordings: recordings)
+            }
         } catch {
             await recorders.closeAll()
             throw error
         }
         await recorders.closeAll()
+    }
+
+    /// Run the channels with the filter started first and ended after them. A filter
+    /// that fails while no segment waits still fails the run at once.
+    private func runFiltered(
+        through textFilter: TextFilter, counter: SeqCounter, recordings: [AudioChannel: WAVRecorder]
+    ) async throws {
+        try textFilter.start()
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    do {
+                        try await self.runChannels(counter: counter, recordings: recordings)
+                    } catch {
+                        // The other task waits for the filter to end, and a filter
+                        // waits on its stdin, so a channel error has to stop it.
+                        await textFilter.shutdown()
+                        throw error
+                    }
+                    try await textFilter.finish()
+                }
+                group.addTask { try await textFilter.waitUntilEnded() }
+                for try await _ in group {}
+            }
+        } catch {
+            await textFilter.shutdown()
+            throw error
+        }
     }
 
     private func runChannels(counter: SeqCounter, recordings: [AudioChannel: WAVRecorder]) async throws {
@@ -412,8 +449,14 @@ struct Pipeline {
     /// Ending the input lets `run()` return, so the caller has to own finalization
     /// before calling this (Listen.swift claims its FinalizeGate first).
     func drain(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
         await stops.stopAll()
-        return await drains.drain(timeout: timeout)
+        let drained = await drains.drain(timeout: timeout)
+        // The filter's input closes only after the last segment, so a channel that is
+        // still running leaves it to `cancel()`.
+        guard let textFilter, drained else { return drained }
+        textFilter.closeInput()
+        return await textFilter.waitForEnd(timeout: deadline - .now)
     }
 
     /// Stop every registered audio source, then let the engine release what would
@@ -421,7 +464,9 @@ struct Pipeline {
     /// `drain(timeout:)`, or alone on a repeat Ctrl-C that exits at once.
     func cancel() async {
         await stops.stopAll()
+        async let filterStopped: Void? = textFilter?.shutdown()
         await engine.shutdown()
+        _ = await filterStopped
         await recorders.closeAll()
     }
 
@@ -613,7 +658,6 @@ struct Pipeline {
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))
             case .finalized(let segment):
-                let seq = await counter.next()
                 let srcLang = segment.lang ?? configuredSourceLang
                 // The renderer formats offsets through Int(_:), which traps on a
                 // non-finite value, so no engine's offset reaches it unguarded.
@@ -627,21 +671,33 @@ struct Pipeline {
                 // Waiting for one would hold the ordered commit, and every later chunk,
                 // until EOF, so the renderer commits it untranslated instead.
                 let lane = lanes.lane(forSource: srcLang)
-                await renderer.handle(.finalized(
-                    channel: channel,
-                    seq: seq,
-                    source: segment.text,
-                    timing: ChunkTiming(
-                        timestamp: timestampFor(start),
-                        audioStart: start,
-                        audioEnd: end
-                    ),
-                    confidence: segment.confidence,
-                    srcLangOverride: srcLang,
-                    dstLangOverride: dstLangByLocale[srcLang],
-                    awaitsTranslation: lane != nil
-                ))
-                lane?.builder.yield(TranslationItem(seq: seq, text: segment.text))
+                let renderer = renderer
+                let timing = ChunkTiming(timestamp: timestampFor(start), audioStart: start, audioEnd: end)
+                let dstLang = dstLangByLocale[srcLang]
+                let confidence = segment.confidence
+                // seq is assigned at commit, so a segment the text filter drops leaves no
+                // gap, and the filter's one answer order sets the order across channels.
+                let commit: @Sendable (String) async -> Void = { text in
+                    let seq = await counter.next()
+                    await renderer.handle(.finalized(
+                        channel: channel,
+                        seq: seq,
+                        source: text,
+                        timing: timing,
+                        confidence: confidence,
+                        srcLangOverride: srcLang,
+                        dstLangOverride: dstLang,
+                        awaitsTranslation: lane != nil
+                    ))
+                    lane?.builder.yield(TranslationItem(seq: seq, text: text))
+                }
+                if let textFilter {
+                    try await textFilter.filter(
+                        TextFilterSegment(channel: channel, lang: srcLang, text: segment.text, start: start, end: end),
+                        commit: commit)
+                } else {
+                    await commit(segment.text)
+                }
             }
         }
     }
@@ -1305,10 +1361,26 @@ enum VoError: Error, CustomStringConvertible {
     case externalEngineFailed(engine: String, channel: AudioChannel, reason: String, stderrTail: [String])
     case dependencyUnreachable(name: String, underlying: Error)
     case dependencyUnavailable(name: String, reason: String)
+    case textFilterNotFound(command: String, searchedPATH: Bool)
+    case textFilterNotExecutable(path: String)
+    case textFilterFailed(filter: String, reason: String, stderrTail: [String])
     case audioRecordingFailed(path: String, reason: String)
 
     var description: String {
         switch self {
+        case .textFilterNotFound(let command, let searchedPATH):
+            return searchedPATH
+                ? "Text filter \(command) was not found in PATH. Give its path, as --text-filter /path/to/\(command)."
+                : "Text filter \(command) does not exist."
+
+        case .textFilterNotExecutable(let path):
+            return "Text filter \(path) is not an executable file (try chmod +x)."
+
+        case .textFilterFailed(let filter, let reason, let stderrTail):
+            let head = "Text filter \(filter) \(reason)."
+            guard !stderrTail.isEmpty else { return head + " It wrote nothing to stderr." }
+            return ([head, "Its last stderr lines:"] + stderrTail.map { "  \($0)" }).joined(separator: "\n")
+
         case .externalEngineNotFound(let command, let searchedPATH):
             return searchedPATH
                 ? "External engine \(command) was not found in PATH. Give its path, as external:/path/to/\(command)."

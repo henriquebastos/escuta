@@ -17,6 +17,7 @@ func runListen(
     voiceProcessing: Bool,
     selectDevice: Bool,
     input: String?,
+    textFilter textFilterCommand: String? = nil,
     recordAudio: String? = nil,
     transcript: String?,
     summary: Bool = false,
@@ -53,6 +54,10 @@ func runListen(
         recordAudio,
         channels: input != nil ? [.file] : [mic ? .mic : nil, speaker ? .speaker : nil].compactMap { $0 }
     )
+
+    if let textFilterCommand, textFilterCommand.trimmingCharacters(in: .whitespaces).isEmpty {
+        throw ValidationError("--text-filter needs a command.")
+    }
 
     if summary {
         // Fail-fast if Apple Intelligence / Foundation Models is unavailable before capturing starts
@@ -231,6 +236,7 @@ func runListen(
     )
     configuredPipeline.speakerApps = speakerApps
     if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
+    configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
     configuredPipeline.recordAudio = recording
     let pipeline = configuredPipeline
 
@@ -333,7 +339,7 @@ func runListen(
         // The SIGINT handler claimed finalization and will exit the process.
         // Returning or throwing here would tear it down mid-drain or mid-prompt, so
         // report a failure the drain surfaced and park until that exit.
-        if let runError { emitProgress(describeError(runError)) }
+        if let error = errorToReportWhileParked(runError) { emitProgress(describeError(error)) }
         // The handler calls Foundation.exit long before one interval elapses, so
         // a long interval (rather than once per second) just avoids needless
         // wakeups while we wait. The loop reparks if the sleep is ever cancelled.
@@ -621,4 +627,12 @@ private func printSummary(count: Int, duration: TimeInterval) {
     let secs = Int(duration) % 60
     print("")
     print("\(count) utterances in \(mins)m \(secs)s")
+}
+
+/// The run error that the park path after a Ctrl-C reports. vo stopping the run is not
+/// a failure, and it reaches the run as `CancellationError` (a text filter stopped after
+/// the drain timed out resumes the segment that waited with it).
+func errorToReportWhileParked(_ error: Error?) -> Error? {
+    guard let error, !(error is CancellationError) else { return nil }
+    return error
 }

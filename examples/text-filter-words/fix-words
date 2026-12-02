@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""A vo text filter that applies a word replacement list.
+
+vo writes one JSON line per segment to stdin and reads one answer line per segment
+from stdout. The rules come from $VO_WORDS, or else from words.txt next to this file.
+"""
+
+import json
+import os
+import re
+import sys
+
+
+def load_rules(path):
+    rules = []
+    with open(path, encoding="utf-8") as file:
+        for number, line in enumerate(file, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            words, separator, replacement = line.partition("=")
+            words = words.strip()
+            if not separator or not words:
+                sys.exit(f"{path}:{number}: expected 'words = replacement'")
+            # Whole words only, so "um" does not change "umbrella".
+            pattern = re.compile(r"(?<!\w)" + re.escape(words) + r"(?!\w)", re.IGNORECASE)
+            rules.append((pattern, replacement.strip()))
+    return rules
+
+
+def apply(rules, text):
+    for pattern, replacement in rules:
+        # A function, so a backslash in the replacement is not read as a group.
+        text = pattern.sub(lambda _, value=replacement: value, text)
+    # A removed word leaves its spaces and its comma behind.
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r" ([,.;:!?])", r"\1", text)
+    text = re.sub(r"([,.;:!?])[,;:]+", r"\1", text)
+    text = re.sub(r"^[,.;:!?]\s*", "", text.strip())
+    # Punctuation alone is an empty segment, which vo drops.
+    return text.strip() if re.search(r"\w", text) else ""
+
+
+def main():
+    default = os.path.join(os.path.dirname(os.path.realpath(__file__)), "words.txt")
+    path = os.environ.get("VO_WORDS", default)
+    rules = load_rules(path)
+    print(f"{len(rules)} rules from {path}", file=sys.stderr, flush=True)
+    for line in sys.stdin:
+        segment = json.loads(line)
+        answer = {"id": segment["id"], "text": apply(rules, segment["text"])}
+        # vo waits for each answer before it sends the next segment of a channel, so
+        # every answer is flushed at once.
+        print(json.dumps(answer, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()
