@@ -136,6 +136,16 @@ private func withDeadline<T: Sendable>(
     return try first.get()
 }
 
+/// Wait until `condition` holds, or `seconds` pass. Returns whether it held.
+private func waitUntil(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !condition() {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return true
+}
+
 /// Counts the calls of an injected read.
 private final class CallCounter: @unchecked Sendable {
     private let lock = NSLock()
@@ -183,17 +193,20 @@ struct RawPCMSourceTests {
     @Test func fillsAChunkAcrossReadsAndEndsAtEOF() async throws {
         let (r, w) = makePipe()
         defer { close(r) }
-        let bytes = littleEndianBytes(testSamples(count: 150))
+        let samples = testSamples(count: 150)
+        let bytes = littleEndianBytes(samples)
         let source = try RawPCMSource(fileDescriptor: r, chunkFrames: 100)
+        // Byte 51 splits sample 25 across the two reads.
         let writer = Task.detached {
-            writeAll(w, Array(bytes[0..<50]))
+            writeAll(w, Array(bytes[0..<51]))
             try? await Task.sleep(for: .milliseconds(50))
-            writeAll(w, Array(bytes[50...]))
+            writeAll(w, Array(bytes[51...]))
             close(w)
         }
-        let frames = try await readAll(source).map(\.samples.count)
+        let buffers = try await readAll(source)
         await writer.value
-        #expect(frames == [100, 50])
+        #expect(buffers.map(\.samples.count) == [100, 50])
+        #expect(buffers.flatMap(\.samples) == samples.map { Float($0) / 32768 })
     }
 
     /// A non-blocking stdin gives EAGAIN when it has no bytes. The read waits in poll
@@ -265,6 +278,31 @@ struct RawPCMSourceTests {
         #expect(calls.value < 100)
     }
 
+    /// A `stop()` before the first read ends the input, and nothing is read.
+    @Test func stopBeforeTheFirstReadReadsNothing() async throws {
+        let (r, w) = makePipe()
+        defer { close(r); close(w) }
+        writeAll(w, littleEndianBytes(testSamples(count: 300)))
+        let source = try RawPCMSource(fileDescriptor: r, chunkFrames: 100)
+        source.stop()
+        #expect(try await withDeadline(seconds: 5) { try await source.nextBuffer() == nil } == true)
+        #expect(pendingBytes(r) == 600)
+    }
+
+    /// A second `stop()` changes nothing, so the input stays ended.
+    @Test func stopTwiceStaysStopped() async throws {
+        let (r, w) = makePipe()
+        defer { close(r); close(w) }
+        writeAll(w, littleEndianBytes(testSamples(count: 300)))
+        let source = try RawPCMSource(fileDescriptor: r, chunkFrames: 100)
+        #expect(try await source.nextBuffer()?.buffer.frameLength == 100)
+        source.stop()
+        source.stop()
+        #expect(try await withDeadline(seconds: 5) { try await source.nextBuffer() == nil } == true)
+        #expect(try await withDeadline(seconds: 5) { try await source.nextBuffer() == nil } == true)
+        #expect(pendingBytes(r) == 400)
+    }
+
     /// `stop()` (the Ctrl-C drain) wakes a read that waits for a writer that stays
     /// open. The bytes read before it still come out, then the input ends.
     @Test func stopWakesAWaitingRead() async throws {
@@ -274,7 +312,8 @@ struct RawPCMSourceTests {
         let source = try RawPCMSource(fileDescriptor: r, chunkFrames: 100)
 
         let reading = Task { try await source.nextBuffer()?.buffer.frameLength }
-        try await Task.sleep(for: .milliseconds(100))
+        // The read has taken the bytes and waits for the rest of its chunk.
+        #expect(await waitUntil { pendingBytes(r) == 0 })
         source.stop()
         // A read still waiting would hold the source's queue, so stop at the deadline.
         let frames = try #require(try await withDeadline(seconds: 5) { try await reading.value })
@@ -477,11 +516,14 @@ struct StdinPipelineTests {
     @Test func drainEndsAnOpenStdin() async throws {
         let (r, w) = makePipe()
         defer { close(r); close(w) }
-        writeAll(w, littleEndianBytes(testSamples(count: 16000)))
+        // Detached, since 32000 bytes can fill the pipe before the run reads it.
+        let writer = Task.detached { writeAll(w, littleEndianBytes(testSamples(count: 16000))) }
 
         let outcome = try await withDeadline(seconds: 10) {
             let result = try await runPipeline(rawPCMDescriptor: r) { pipeline in
-                try? await Task.sleep(for: .milliseconds(300))
+                // The source has read every byte and waits for the rest of its chunk.
+                await writer.value
+                _ = await waitUntil { pendingBytes(r) == 0 }
                 _ = await pipeline.drain(timeout: .seconds(3))
             }
             return (result.lines.compactMap { ($0["src"] as? [String: Any])?["text"] as? String }, result.samples.count, result.error == nil)
