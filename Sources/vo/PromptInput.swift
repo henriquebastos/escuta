@@ -54,7 +54,9 @@ func readPromptLine(fileDescriptor fd: Int32) -> String? {
 
 /// What a run without `--transcript` does with its temp transcript at exit.
 enum TranscriptSavePolicy: Equatable {
-    /// No temp transcript (stdout is not a terminal, or the summary view holds it).
+    /// No temp transcript. Stdout is not a terminal, the summary view holds it, or no
+    /// terminal can answer the save prompt while stdin carries no audio (as before
+    /// `--input -`, when stdin is not a terminal).
     case none
     /// Ask where to save it.
     case ask

@@ -15,8 +15,9 @@ protocol PullAudioSource: AnyObject, Sendable {
 
 extension FileSource: PullAudioSource {}
 
-/// `--input -`: raw 16 kHz mono s16le PCM on a descriptor (stdin in a run), the format
-/// an external engine gets on its stdin. ffmpeg converts anything else to it.
+/// The source of `--input -`. It reads raw 16 kHz mono s16le PCM from a descriptor
+/// (stdin in a run), the format an external engine gets on its stdin. ffmpeg converts
+/// anything else to it.
 ///
 /// Reads wait on a private dispatch queue, never on the cooperative pool, because a
 /// pipe can stay empty for as long as its writer likes. `stop()` wakes a waiting read

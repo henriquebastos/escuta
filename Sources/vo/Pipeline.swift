@@ -269,7 +269,7 @@ struct Pipeline {
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
     let inputURL: URL?
-    /// `--input -`: read raw 16 kHz mono s16le PCM from this descriptor in file mode,
+    /// With `--input -`, file mode reads raw 16 kHz mono s16le PCM from this descriptor
     /// instead of `inputURL`.
     var rawPCMDescriptor: Int32? = nil
     /// `--record-audio`, one WAV per channel of the samples fed to the engine.
@@ -876,9 +876,9 @@ struct Pipeline {
     ///     position (the first buffer's hostTime is also 0; the resampler injects no
     ///     leading silence)
     ///   - end-to-end backpressure via a pull-based source (`FileSource`, or
-    ///     `RawPCMSource` for `--input -`) plus a
-    ///     bounded `PCMInput`. A push stream would let memory grow with file duration
-    ///     when the disk feeds audio faster than the engine drains it.
+    ///     `RawPCMSource` for `--input -`) plus a bounded `PCMInput`. A push stream
+    ///     would let memory grow with file duration when the disk feeds audio faster
+    ///     than the engine drains it.
     ///   - the engine input ends when the file hits EOF, which makes the engine finalize
     ///     its trailing speech and finish its event stream, so this function returns
     ///     without external cancel.

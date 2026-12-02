@@ -26,7 +26,7 @@ func runListen(
 ) async throws {
     let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
-    // `--input -` is raw PCM on stdin, in file mode like a file.
+    // `-` names stdin, as in ffmpeg, so any decoder can pipe its audio into vo.
     let stdinCarriesAudio = input == "-"
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
