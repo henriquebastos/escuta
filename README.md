@@ -142,23 +142,26 @@ A pinned device that is unplugged mid-session goes quiet rather than rebuilding,
 
 ### Capturing one app
 
-`--speaker-app BUNDLE_ID` makes the speaker channel capture only that app's audio instead of the whole system output, so a notification sound or a video in another app does not reach the transcript. Repeat it for more apps. Their audio is mixed into the one speaker channel, and the JSONL `channel` stays `speaker`.
+`--speaker-app APP` makes the speaker channel capture only that app's audio instead of the whole system output, so a notification sound or a video in another app does not reach the transcript. Repeat it for more apps. Their audio is mixed into the one speaker channel, and the JSONL `channel` stays `speaker`.
 
 ```console
-$ vo --no-mic --speaker-app com.google.Chrome
-$ vo --speaker-app com.google.Chrome --speaker-app com.apple.Safari
+$ vo --no-mic --speaker-app "Google Chrome"
+$ vo --speaker-app zoom.us --speaker-app Safari
+$ vo --speaker-app com.google.Chrome
 ```
 
-Chrome, Safari and Zoom (`vo --speaker-app us.zoom.xos`) were checked live. Zoom plays call audio from its main process. Teams is not verified yet, and another meeting app can play its call audio from a process that these rules do not find. Run `vo --doctor --speaker-app <bundle-id>` during the app's test sound first (see `LIVE.md`).
+`APP` is an app name or a bundle ID. `vo` finds a name among the apps in `/Applications`, `/System/Applications` and `~/Applications` (and one level of folders in them, such as `Utilities`), without regard to case. A name is the app's display name or its `.app` file name without the extension. The bundle ID of an installed app has priority over a name. A name that more than one app has is an error that lists those apps, so give the bundle ID of the one you want. The banner and `vo --doctor` show the bundle ID of a name, for example `zoom.us (us.zoom.xos)`. A value that is neither gives a warning, and the channel waits for a process with that bundle ID.
 
-An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app ID` shows which processes a run would take now.
+Chrome, Safari and Zoom (`vo --speaker-app zoom.us`) were checked live. Zoom plays call audio from its main process. Teams is not verified yet, and another meeting app can play its call audio from a process that these rules do not find. Run `vo --doctor --speaker-app <app>` during the app's test sound first (see `LIVE.md`).
 
-If the app plays nothing yet, the speaker channel waits for it, with one notice on stderr. When the app starts a new audio process, `vo` rebuilds its tap and says so on stderr.
+An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app APP` shows which processes a run would take now.
+
+If the app plays nothing yet, the speaker channel waits for it, with one notice on stderr. When the app starts a new audio process, `vo` adds it to the live tap with no gap in the audio, and says so on stderr. macOS lets only a `vo` with its own permissions change a live tap, so a build that runs under the terminal's permissions (a plain `swift build`) rebuilds the tap instead.
 
 It has these limits.
 
 - Matching a helper to its app uses a private macOS call. If a macOS release removes it, `vo` says so at startup and takes only processes whose own bundle ID matches, which misses Safari's WebKit processes.
-- A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long.
+- A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long. The released `vo` rebuilds only when macOS refuses the live change.
 - A process started from a terminal (`say`, `afplay`) has no bundle ID and belongs to the terminal app, so `--speaker-app` with the terminal's bundle ID takes every sound from that terminal.
 - `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. The app's audio is also taken when the app plays on another output device (checked with Zoom on the built-in speakers while AirPods clocked the capture).
 - `--speaker-app` needs the speaker channel, so it cannot go with `--no-speaker` or `--input`.
@@ -334,7 +337,7 @@ $ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-opti
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
 | `--no-speaker` | (off, speaker on) | Disable system audio capture |
-| `--speaker-app <bundle-id>` | (none, whole system output) | Capture only this app's audio, with its helper processes, on the speaker channel. Repeatable (see Capturing one app) |
+| `--speaker-app <app>` | (none, whole system output) | Capture only this app's audio, with its helper processes, on the speaker channel. Takes an app name or a bundle ID. Repeatable (see Capturing one app) |
 | `--select-device` | off | Interactively pick (and pin) the mic / speaker device at startup. Needs a terminal |
 | `--voice-processing` | off | Apply echo cancellation on mic input |
 | `--input <path>` | (none) | Transcribe an on-disk audio file instead of live mic / speaker. Mutually exclusive with `--no-mic` / `--no-speaker` / `--voice-processing` / `--select-device` |
@@ -386,7 +389,7 @@ Run `vo --doctor` first. It reports the macOS version, which speech models are i
 
 **The speaker side transcribes nothing while the mic works.** Look at the startup banner. The `speaker` line names the output device `vo` is capturing from, and `vo` only hears audio that actually plays through that device. If an app (a meeting client, for instance) is set to output to a different device than the one shown, its audio never reaches `vo`. Point the app's output at the same device, or pin the right one with `--select-device`. Restarting `vo` alone does not help when the system default never changed, because `vo` re-reads that same default on each launch.
 
-**`--speaker-app` transcribes nothing.** Run `vo --doctor --speaker-app <bundle-id>` while the app plays. If it lists no pid, the app plays through a process that neither carries the app's bundle ID nor is charged to the app. Look for the process with `●` in the `out` column and pass its bundle ID instead.
+**`--speaker-app` transcribes nothing.** Run `vo --doctor --speaker-app <app>` while the app plays. If it says that no installed app has the name, use the bundle ID. If it lists no pid, the app plays through a process that neither carries the app's bundle ID nor is charged to the app. Look for the process with `●` in the `out` column and pass its bundle ID instead.
 
 **A device disappears mid-session and that channel goes quiet.** An unpinned channel follows the system default and rebuilds on the new one automatically. A channel pinned with `--select-device` does not follow, so an unplugged pinned device stays silent. Re-run `vo` to pick another.
 

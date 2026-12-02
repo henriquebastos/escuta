@@ -165,7 +165,7 @@ actor ChannelDrain {
 enum CaptureChange: Sendable, Equatable {
     /// The system default device changed.
     case device
-    /// A `--speaker-app` app started an audio process that the speaker tap does not mix.
+    /// A `--speaker-app` app started an audio process that the live speaker tap refused.
     case speakerApps
 }
 

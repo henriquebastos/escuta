@@ -49,13 +49,45 @@ func speakerAppPIDs(_ processes: [AudioProcess], apps: [String], excluding exclu
         .sorted()
 }
 
-/// The matched pids that the current tap does not mix yet. A tap must be rebuilt for
-/// them, because vo cannot change the process list of a live tap. A pid that left needs
-/// no rebuild, since a tapped process that exits only goes silent, and a rebuild would
-/// cut the audio of the others for a few hundred milliseconds.
+/// The matched pids that the current tap does not mix yet. A pid that left needs
+/// nothing, since a tapped process that exits only goes silent.
 func speakerAppPIDsToAdd(tapped: [pid_t], matched: [pid_t]) -> [pid_t] {
     let tappedSet = Set(tapped)
     return matched.filter { !tappedSet.contains($0) }
+}
+
+/// What a live speaker-app tap did with the new pids of its apps.
+enum SpeakerAppTapUpdate: Equatable {
+    /// The live tap now mixes these pids, sorted, with no gap in its audio.
+    case updated([pid_t])
+    /// No new pid has a process object any more, so the tap stays as it is.
+    case unchanged
+    /// Core Audio refused the new process list, so the capture must be rebuilt.
+    case rebuild(OSStatus)
+}
+
+/// Gives a live tap its processes plus `added`, through `setProcesses`. Core Audio takes
+/// a new process list only from a process that is its own TCC responsible process, as
+/// the release vo is after its re-exec. Under a terminal's identity the set returns
+/// kAudioDevicePermissionsError, and the capture is rebuilt instead, with a gap of 0.2
+/// to 0.5 s. docs/app-tap.md 7.1 has the measurements.
+func updateSpeakerAppTap(
+    tapped: [pid_t],
+    adding added: [pid_t],
+    object: (pid_t) -> AudioObjectID?,
+    setProcesses: ([AudioObjectID]) -> OSStatus
+) -> SpeakerAppTapUpdate {
+    guard !tappableProcesses(added, object: object).isEmpty else { return .unchanged }
+    // A tapped pid that exited has no object, and the new list leaves it out.
+    let processes = tappableProcesses(Set(tapped).union(added).sorted(), object: object)
+    let status = setProcesses(processes.map(\.object))
+    return status == noErr ? .updated(processes.map(\.pid)) : .rebuild(status)
+}
+
+/// New pids of the speaker apps, with the apps that started them.
+struct SpeakerAppsAddition: Equatable, Sendable {
+    let pids: [pid_t]
+    let apps: [String]
 }
 
 /// The matched pids with their Core Audio objects. A pid whose object does not resolve
@@ -65,9 +97,70 @@ func tappableProcesses(_ pids: [pid_t], object: (pid_t) -> AudioObjectID?) -> [(
     pids.compactMap { pid in object(pid).map { (pid: pid, object: $0) } }
 }
 
-/// Checks the `--speaker-app` values against the other capture flags, and drops
-/// repeats while keeping the given order.
-func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throws -> [String] {
+/// An installed app, as `--speaker-app` sees it when it resolves an app name.
+struct InstalledApp: Equatable, Sendable {
+    let bundleID: String
+    /// The names a user can give, such as the display name and the `.app` file name
+    /// without its extension.
+    let names: [String]
+    let path: String
+}
+
+/// One `--speaker-app` value after resolution.
+struct SpeakerAppTarget: Equatable, Sendable {
+    let bundleID: String
+    /// The app name as given, when the value was a name and not a bundle ID.
+    var name: String? = nil
+
+    /// How the banner, the notices and `--doctor` name the app, `zoom.us (us.zoom.xos)`.
+    var label: String { name.map { "\($0) (\(bundleID))" } ?? bundleID }
+}
+
+/// Resolves one `--speaker-app` value. The bundle ID of an installed app wins over an app
+/// name, so a value that is both keeps its meaning from before names were accepted. A
+/// name matches an app's display name or its `.app` file name, with case ignored. A
+/// value that matches nothing stays as given, so the run still follows the processes
+/// with that bundle ID, as for a helper that has no app of its own.
+func resolveSpeakerApp(_ value: String, installed: [InstalledApp]) throws -> SpeakerAppTarget {
+    let key = value.lowercased()
+    if installed.contains(where: { $0.bundleID.lowercased() == key }) {
+        return SpeakerAppTarget(bundleID: value)
+    }
+    let matches = installed.filter { $0.names.contains { $0.lowercased() == key } }
+    // Two copies of one app, such as an older version in ~/Applications, are one app.
+    var byID: [String: InstalledApp] = [:]
+    for app in matches where byID[app.bundleID.lowercased()] == nil { byID[app.bundleID.lowercased()] = app }
+    switch byID.count {
+    case 0:
+        return SpeakerAppTarget(bundleID: value)
+    case 1:
+        return SpeakerAppTarget(bundleID: byID.values.first!.bundleID, name: value)
+    default:
+        let listed = byID.values.sorted { $0.bundleID < $1.bundleID }.map { "\($0.bundleID) (\($0.path))" }
+        throw ValidationError("--speaker-app \"\(value)\" matches more than one app: \(listed.joined(separator: ", ")). Give the bundle ID of the one you want.")
+    }
+}
+
+/// Resolves the `--speaker-app` values and drops repeats of one bundle ID, keeping the
+/// given order. `installed` is read only when a value is given.
+func resolveSpeakerApps(_ values: [String], installed: () -> [InstalledApp]) throws -> [SpeakerAppTarget] {
+    guard !values.isEmpty else { return [] }
+    let apps = installed()
+    var seen = Set<String>()
+    var result: [SpeakerAppTarget] = []
+    for value in values {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("."), !trimmed.hasSuffix(".") else {
+            throw ValidationError("--speaker-app takes an app name such as \"Google Chrome\" or a bundle ID such as com.google.Chrome (got \"\(value)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
+        }
+        let target = try resolveSpeakerApp(trimmed, installed: apps)
+        if seen.insert(target.bundleID.lowercased()).inserted { result.append(target) }
+    }
+    return result
+}
+
+/// Checks the `--speaker-app` values against the other capture flags, then resolves them.
+func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool, installed: () -> [InstalledApp] = listInstalledApps) throws -> [SpeakerAppTarget] {
     guard !apps.isEmpty else { return [] }
     if fileInput {
         throw ValidationError("--speaker-app only applies to speaker capture; drop it when using --input.")
@@ -75,16 +168,7 @@ func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throw
     if !speaker {
         throw ValidationError("--speaker-app selects what the speaker channel captures; drop it or --no-speaker.")
     }
-    var seen = Set<String>()
-    var result: [String] = []
-    for app in apps {
-        let id = app.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty, !id.contains(where: \.isWhitespace), !id.hasPrefix("."), !id.hasSuffix(".") else {
-            throw ValidationError("--speaker-app takes a bundle ID such as com.google.Chrome (got \"\(app)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
-        }
-        if seen.insert(id.lowercased()).inserted { result.append(id) }
-    }
-    return result
+    return try resolveSpeakerApps(apps, installed: installed)
 }
 
 // MARK: - The speaker apps of a run
@@ -93,6 +177,7 @@ func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throw
 /// its notices are printed once per run rather than once per tap.
 final class SpeakerApps: @unchecked Sendable {
     let apps: [String]
+    private let labels: [String: String]
     private let excluded: Set<pid_t>
     private let listProcesses: @Sendable () -> [AudioProcess]
     private let progress: @Sendable (String) -> Void
@@ -100,19 +185,25 @@ final class SpeakerApps: @unchecked Sendable {
     private var announcedWaiting = false
     private var changeSeenAt: Double?
 
+    convenience init(targets: [SpeakerAppTarget]) {
+        self.init(apps: targets.map(\.bundleID), labels: targets.map(\.label))
+    }
+
     init(
         apps: [String],
+        labels: [String]? = nil,
         excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
         listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
         progress: @escaping @Sendable (String) -> Void = emitProgress
     ) {
         self.apps = apps
+        self.labels = Dictionary(zip(apps, labels ?? apps), uniquingKeysWith: { first, _ in first })
         self.excluded = excluded
         self.listProcesses = listProcesses
         self.progress = progress
     }
 
-    var label: String { apps.joined(separator: ", ") }
+    var label: String { apps.map { labels[$0] ?? $0 }.joined(separator: ", ") }
 
     /// The pids a new tap should mix now. With none, the tap starts empty and the
     /// channel waits, and the first time it says so on stderr.
@@ -128,16 +219,25 @@ final class SpeakerApps: @unchecked Sendable {
         return pids
     }
 
-    /// Called when the process list changes. Returns the matched pids that `tapped` lacks,
-    /// after saying which app started them, or an empty list when the tap can stay.
-    func pidsToAdd(tapped: [pid_t]) -> [pid_t] {
+    /// Called when the process list changes. Returns the matched pids that `tapped` lacks
+    /// with their apps, or nil when the tap needs no change.
+    func addition(tapped: [pid_t]) -> SpeakerAppsAddition? {
         let processes = listProcesses()
         let added = speakerAppPIDsToAdd(tapped: tapped, matched: speakerAppPIDs(processes, apps: apps, excluding: excluded))
-        guard !added.isEmpty else { return [] }
+        guard !added.isEmpty else { return nil }
         let owners = Set(processes.filter { added.contains($0.pid) }.compactMap { speakerApp(of: $0, in: apps) })
-        lock.withLock { changeSeenAt = hostTimeNowSeconds() }
-        progress("vo: \(owners.sorted().joined(separator: ", ")) started audio process \(added.map(String.init).joined(separator: ", ")). Rebuilding the speaker tap.")
-        return added
+        return SpeakerAppsAddition(pids: added, apps: owners.sorted().map { labels[$0] ?? $0 })
+    }
+
+    /// Says on stderr which app started the new pids, and what the speaker channel does.
+    func announce(_ addition: SpeakerAppsAddition, rebuilding: Bool) {
+        let what = "vo: \(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
+        if rebuilding {
+            lock.withLock { changeSeenAt = hostTimeNowSeconds() }
+            progress("\(what) Rebuilding the speaker tap.")
+        } else {
+            progress("\(what) Added to the speaker tap.")
+        }
     }
 
     /// Seconds from the last process change to now, for the `VO_TRACE` line of the
@@ -237,6 +337,45 @@ private func bundleIDOfExecutable(pid: pid_t) -> String? {
     return Bundle(url: macOS.deletingLastPathComponent().deletingLastPathComponent())?.bundleIdentifier
 }
 
+/// The apps in the standard application folders and one level of subfolders, such as
+/// Utilities. vo does not link AppKit, so it reads the bundles instead of asking
+/// NSWorkspace. An app elsewhere is still found by its bundle ID.
+func listInstalledApps() -> [InstalledApp] {
+    let folders = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+    var apps: [InstalledApp] = []
+    for folder in folders {
+        guard let walker = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
+            // Not .skipsHiddenFiles, since /Applications/Safari.app is a link with the
+            // hidden flag into the Safari cryptex.
+            options: [.skipsPackageDescendants]
+        ) else { continue }
+        for case let url as URL in walker {
+            if walker.level >= 2 { walker.skipDescendants() }
+            if url.lastPathComponent.hasPrefix(".") {
+                walker.skipDescendants()
+                continue
+            }
+            guard url.pathExtension == "app", let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { continue }
+            apps.append(InstalledApp(bundleID: id, names: installedAppNames(bundle: bundle, url: url), path: url.path))
+        }
+    }
+    return apps
+}
+
+private func installedAppNames(bundle: Bundle, url: URL) -> [String] {
+    let keys = ["CFBundleDisplayName", "CFBundleName"]
+    let plist = keys.compactMap { bundle.infoDictionary?[$0] as? String }
+    let localized = keys.compactMap { bundle.localizedInfoDictionary?[$0] as? String }
+    // The Finder name hides `.app` and follows the user's language for a localized app.
+    let finder = (FileManager.default.displayName(atPath: url.path) as NSString).deletingPathExtension
+    var names: [String] = []
+    for name in plist + localized + [url.deletingPathExtension().lastPathComponent, finder] where !name.isEmpty && !names.contains(name) {
+        names.append(name)
+    }
+    return names
+}
+
 /// Whether LaunchServices knows an app with this bundle ID. A miss is only a warning,
 /// since a helper or a command-line tool can still match through its responsible app.
 func isInstalledApp(bundleID: String) -> Bool {
@@ -244,17 +383,19 @@ func isInstalledApp(bundleID: String) -> Bool {
     return CFArrayGetCount(urls) > 0
 }
 
-/// Fires `onChange` once with the pids to add when the process list gains a process the
-/// current tap should mix. Core Audio changes the list whenever any process opens or
-/// closes audio, so most changes are compared and dropped here.
+/// Calls `onChange` when the process list gains a process the current tap should mix,
+/// until `onChange` returns false because the capture is rebuilt. Core Audio changes the
+/// list whenever any process opens or closes audio, so most changes are compared and
+/// dropped here.
 final class SpeakerAppProcessListener: @unchecked Sendable {
-    private let check: @Sendable () -> [pid_t]
-    private let onChange: @Sendable ([pid_t]) -> Void
+    private let check: @Sendable () -> SpeakerAppsAddition?
+    private let onChange: @Sendable (SpeakerAppsAddition) -> Bool
     private let queue = DispatchQueue(label: "vo.spk.processes")
     private var block: AudioObjectPropertyListenerBlock?
-    private var fired = false
+    private var done = false
 
-    init(check: @escaping @Sendable () -> [pid_t], onChange: @escaping @Sendable ([pid_t]) -> Void) {
+    /// Both closures run on the listener's queue only, so state they share needs no lock.
+    init(check: @escaping @Sendable () -> SpeakerAppsAddition?, onChange: @escaping @Sendable (SpeakerAppsAddition) -> Bool) {
         self.check = check
         self.onChange = onChange
     }
@@ -269,13 +410,10 @@ final class SpeakerAppProcessListener: @unchecked Sendable {
         queue.async { [weak self] in self?.evaluate() }
     }
 
-    /// Runs on `queue` only, so `fired` needs no lock.
+    /// Runs on `queue` only, so `done` needs no lock.
     private func evaluate() {
-        guard !fired else { return }
-        let added = check()
-        guard !added.isEmpty else { return }
-        fired = true
-        onChange(added)
+        guard !done, let addition = check() else { return }
+        if !onChange(addition) { done = true }
     }
 
     func cancel() {
@@ -283,7 +421,7 @@ final class SpeakerAppProcessListener: @unchecked Sendable {
         var address = globalPropertyAddress(kAudioHardwarePropertyProcessObjectList)
         AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
         // Wait out a callback already running, so none fires after the capture stopped.
-        queue.sync { self.fired = true }
+        queue.sync { self.done = true }
         self.block = nil
     }
 }

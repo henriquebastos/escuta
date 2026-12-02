@@ -226,25 +226,21 @@ final class SpeakerCapture: @unchecked Sendable {
     private func startUnchecked() async throws {
         let startedAt = hostTimeNowSeconds()
         // A pid whose object did not resolve is not in the tap, so it stays out of the
-        // tapped list too, and a later object for it still rebuilds the tap.
+        // tapped list too, and a later object for it is still added.
         let tapped = tappableProcesses(speakerApps?.pidsToTap() ?? [], object: audioProcessObject(pid:))
         let tappedPIDs = tapped.map(\.pid)
         let tapDescription: CATapDescription
         if speakerApps != nil {
-            tapDescription = CATapDescription(stereoMixdownOfProcesses: tapped.map(\.object))
-            // Restore adds any new process with a tapped bundle ID, from any app, so a
-            // tap of Safari's WebKit GPU process would also take Mail's. vo follows the
-            // processes itself instead.
-            tapDescription.isProcessRestoreEnabled = false
+            tapDescription = speakerAppTapDescription(objects: tapped.map(\.object), uuid: UUID())
         } else {
             // Global system-output tap. vo never plays audio, so there is nothing of
             // our own to exclude from the mix. A live simulation excludes the player that
             // stands in for the user's voice, so its audio reaches only the mic.
             tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
+            tapDescription.uuid = UUID()
+            tapDescription.muteBehavior = .unmuted
+            tapDescription.isPrivate = true
         }
-        tapDescription.uuid = UUID()
-        tapDescription.muteBehavior = .unmuted
-        tapDescription.isPrivate = true
 
         var tap = AudioObjectID(kAudioObjectUnknown)
         var status = AudioHardwareCreateProcessTap(tapDescription, &tap)
@@ -333,15 +329,35 @@ final class SpeakerCapture: @unchecked Sendable {
             self.deviceListener = listener
         }
 
-        // vo cannot change the process list of a live tap (setting
-        // kAudioTapPropertyDescription returns kAudioDevicePermissionsError), so a new
-        // process of a speaker app rebuilds the capture through the same rebind as a
-        // device change.
+        // A new process of a speaker app goes into the live tap. When Core Audio refuses
+        // that, the capture is rebuilt through the same rebind as a device change.
         if let speakerApps {
             emitTrace(String(format: "vo trace: speaker-app pids=%@ start=%.3f", tappedPIDs.map(String.init).joined(separator: ","), hostTimeNowSeconds() - startedAt))
+            let uuid = tapDescription.uuid
+            let tapObject = tap
+            let tapped = TappedPIDs(tappedPIDs)
             let listener = SpeakerAppProcessListener(
-                check: { speakerApps.pidsToAdd(tapped: tappedPIDs) },
-                onChange: { [weak self] _ in self?.onSpeakerAppsChanged?() }
+                check: { speakerApps.addition(tapped: tapped.pids) },
+                onChange: { [weak self] addition in
+                    let setAt = hostTimeNowSeconds()
+                    let update = updateSpeakerAppTap(tapped: tapped.pids, adding: addition.pids, object: audioProcessObject(pid:)) { objects in
+                        setTapDescription(tapObject, speakerAppTapDescription(objects: objects, uuid: uuid))
+                    }
+                    switch update {
+                    case .updated(let pids):
+                        tapped.pids = pids
+                        speakerApps.announce(addition, rebuilding: false)
+                        emitTrace(String(format: "vo trace: speaker-app pids=%@ update=%.3f", pids.map(String.init).joined(separator: ","), hostTimeNowSeconds() - setAt))
+                        return true
+                    case .unchanged:
+                        return true
+                    case .rebuild(let status):
+                        emitTrace("vo trace: speaker-app update failed status=\(status)")
+                        speakerApps.announce(addition, rebuilding: true)
+                        self?.onSpeakerAppsChanged?()
+                        return false
+                    }
+                }
             )
             listener.start()
             self.processListener = listener
@@ -397,6 +413,36 @@ final class SpeakerCapture: @unchecked Sendable {
             op: "TapFormat"
         )
         return asbd
+    }
+}
+
+/// The pids a live speaker-app tap mixes. Only its process listener's queue reads and
+/// writes them.
+private final class TappedPIDs: @unchecked Sendable {
+    var pids: [pid_t]
+    init(_ pids: [pid_t]) { self.pids = pids }
+}
+
+/// The description of a speaker-app tap, for its creation and for each change of its
+/// processes, so a change keeps the tap's UUID and settings.
+private func speakerAppTapDescription(objects: [AudioObjectID], uuid: UUID) -> CATapDescription {
+    let description = CATapDescription(stereoMixdownOfProcesses: objects)
+    // Restore adds any new process with a tapped bundle ID, from any app, so a tap of
+    // Safari's WebKit GPU process would also take Mail's. vo follows the processes itself.
+    description.isProcessRestoreEnabled = false
+    description.uuid = uuid
+    description.muteBehavior = .unmuted
+    description.isPrivate = true
+    return description
+}
+
+/// Sets a live tap's description. A description read back from the tap carries the
+/// bundle IDs Core Audio filled in, and setting it again added an idle process of another
+/// Chrome, so vo always sets a description it built.
+private func setTapDescription(_ tap: AudioObjectID, _ description: CATapDescription) -> OSStatus {
+    var address = globalPropertyAddress(kAudioTapPropertyDescription)
+    return withUnsafePointer(to: description as CFTypeRef) {
+        AudioObjectSetPropertyData(tap, &address, 0, nil, UInt32(MemoryLayout<CFTypeRef>.size), $0)
     }
 }
 

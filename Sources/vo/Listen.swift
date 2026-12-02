@@ -22,7 +22,7 @@ func runListen(
     summaryOut: String? = nil,
     summaryPrompt: String? = nil
 ) async throws {
-    let speakerAppIDs = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
+    let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
@@ -96,14 +96,14 @@ func runListen(
 
     // After the re-exec, so the notices are printed once.
     var speakerApps: SpeakerApps?
-    if !speakerAppIDs.isEmpty {
+    if !speakerAppTargets.isEmpty {
         if !responsibleProcessLookupAvailable {
             emitProgress("vo: this macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed.")
         }
-        for id in speakerAppIDs where !isInstalledApp(bundleID: id) {
-            emitProgress("vo: no installed app has the bundle ID \(id). vo still follows the processes that match it.")
+        for target in speakerAppTargets where target.name == nil && !isInstalledApp(bundleID: target.bundleID) {
+            emitProgress("vo: no installed app has the name or bundle ID \(target.bundleID). vo still follows the processes whose bundle ID matches it.")
         }
-        speakerApps = SpeakerApps(apps: speakerAppIDs)
+        speakerApps = SpeakerApps(targets: speakerAppTargets)
     }
 
     // Resolve pinned devices before any capture starts. Done after the re-exec so the
@@ -232,7 +232,7 @@ func runListen(
                 targetLocales: targetLocales,
                 mic: mic,
                 speaker: speaker,
-                speakerApps: speakerAppIDs,
+                speakerApps: speakerAppTargets.map(\.label),
                 micDevice: deviceLabels.mic,
                 speakerDevice: deviceLabels.speaker
             )
