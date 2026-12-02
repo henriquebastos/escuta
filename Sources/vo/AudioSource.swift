@@ -193,8 +193,9 @@ final class SpeakerCapture: @unchecked Sendable {
     private var silenceTimer: DispatchSourceTimer?
     // When set, the aggregate anchors to this output device instead of the system
     // default. Pinning also suppresses the default-change listener below. With speaker
-    // apps the device is only the clock, since a process tap takes the app's output on
-    // any device.
+    // apps the device is the clock. Apple documents that a tap without a device UID
+    // takes the process's output on every device, but that is not verified for an app
+    // that plays on a device other than this one.
     private let outputDeviceUID: String?
     // When set, the tap mixes only these apps' audio processes instead of the whole
     // system output.

@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/6c11b6bc-395f-4593-8eca-856c4e7fbc93
 - Live translation via [`TranslationSession`](https://developer.apple.com/documentation/translation/translationsession) (on-device)
 - Bidirectional / multi-locale interpretation via comma-separated `--src` / `--dst` (e.g. `--engine apple --src en-US,ja-JP --dst ja-JP,en-US` in one process)
 - Mic and system speaker captured as separate channels
-- Speaker channel narrowed to one or more apps via `--speaker-app` (a browser, a meeting app), with their helper processes
+- Speaker channel narrowed to one or more apps via `--speaker-app`, with their helper processes (checked with Chrome and Safari; meeting apps are not verified yet)
 - On-disk audio file as input via `--input` (any format `AVAudioFile` reads), runs as fast as the analyzer can keep up
 - Strict source-order output, even when translations arrive out of order
 - `Ctrl-C` finalizes the utterance in progress before exiting
@@ -146,8 +146,10 @@ A pinned device that is unplugged mid-session goes quiet rather than rebuilding,
 
 ```console
 $ vo --no-mic --speaker-app com.google.Chrome
-$ vo --speaker-app us.zoom.xos --speaker-app com.apple.Safari
+$ vo --speaker-app com.google.Chrome --speaker-app com.apple.Safari
 ```
+
+Chrome and Safari were checked live. Meeting apps such as Zoom (`us.zoom.xos`) and Teams are not verified yet, because their call audio can come from a process that these rules do not find. Run `vo --doctor --speaker-app <bundle-id>` during the app's test sound first (see `LIVE.md`).
 
 An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app ID` shows which processes a run would take now.
 
@@ -158,7 +160,7 @@ It has these limits.
 - Matching a helper to its app uses a private macOS call. If a macOS release removes it, `vo` says so at startup and takes only processes whose own bundle ID matches, which misses Safari's WebKit processes.
 - A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long.
 - A process started from a terminal (`say`, `afplay`) has no bundle ID and belongs to the terminal app, so `--speaker-app` with the terminal's bundle ID takes every sound from that terminal.
-- `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. The app's audio is taken on whichever device it plays.
+- `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. Whether the app's audio is also taken when the app plays on another output device is not verified.
 - `--speaker-app` needs the speaker channel, so it cannot go with `--no-speaker` or `--input`.
 
 ### Voice processing
