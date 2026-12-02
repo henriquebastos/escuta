@@ -23,6 +23,12 @@ struct SpeakerAppMatchingTests {
         #expect(speakerApp(of: chromeAudioService, in: ["com.google.Chrome"]) == "com.google.Chrome")
     }
 
+    @Test func caseIsIgnoredAndTheGivenIDIsReported() {
+        #expect(speakerApp(of: chromeAudioService, in: ["COM.GOOGLE.CHROME"]) == "COM.GOOGLE.CHROME")
+        #expect(speakerApp(of: safariGPU, in: ["com.apple.safari"]) == "com.apple.safari")
+        #expect(speakerApp(of: chromeLookalike, in: ["COM.google.chrome"]) == nil)
+    }
+
     @Test func aLongerNameIsNotADotChild() {
         #expect(speakerApp(of: chromeLookalike, in: ["com.google.Chrome"]) == nil)
         #expect(speakerApp(of: chromeAudioService, in: ["com.google.Chr"]) == nil)
@@ -121,6 +127,10 @@ struct SpeakerAppValidationTests {
 
     @Test func repeatsAreDroppedInOrder() throws {
         #expect(try validateSpeakerApps(["com.google.Chrome", " us.zoom.xos ", "com.google.Chrome"], speaker: true, fileInput: false) == ["com.google.Chrome", "us.zoom.xos"])
+    }
+
+    @Test func repeatsDifferingOnlyInCaseAreDropped() throws {
+        #expect(try validateSpeakerApps(["com.google.Chrome", "COM.GOOGLE.CHROME"], speaker: true, fileInput: false) == ["com.google.Chrome"])
     }
 
     @Test func itNeedsTheSpeakerChannel() {

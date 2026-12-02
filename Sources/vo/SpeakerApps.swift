@@ -26,11 +26,16 @@ struct AudioProcess: Equatable, Sendable {
 /// when its own bundle ID or its responsible process's bundle ID is the ID or a
 /// dot-separated child of it. Chrome's audio helper is found by its own ID
 /// (`com.google.Chrome.helper`), Safari's GPU process only by its responsible app, and
-/// `com.google.Chrome` never takes `com.google.ChromeX`.
+/// `com.google.Chrome` never takes `com.google.ChromeX`. Case is ignored, as
+/// LaunchServices ignores it, so an ID that `--doctor` reports installed also matches.
 func speakerApp(of process: AudioProcess, in apps: [String]) -> String? {
     func owner(_ bundleID: String) -> String? {
         guard !bundleID.isEmpty else { return nil }
-        return apps.first { bundleID == $0 || bundleID.hasPrefix($0 + ".") }
+        let id = bundleID.lowercased()
+        return apps.first {
+            let app = $0.lowercased()
+            return id == app || id.hasPrefix(app + ".")
+        }
     }
     return owner(process.bundleID) ?? owner(process.responsibleBundleID)
 }
@@ -70,7 +75,7 @@ func validateSpeakerApps(_ apps: [String], speaker: Bool, fileInput: Bool) throw
         guard !id.isEmpty, !id.contains(where: \.isWhitespace), !id.hasPrefix("."), !id.hasSuffix(".") else {
             throw ValidationError("--speaker-app takes a bundle ID such as com.google.Chrome (got \"\(app)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
         }
-        if seen.insert(id).inserted { result.append(id) }
+        if seen.insert(id.lowercased()).inserted { result.append(id) }
     }
     return result
 }
