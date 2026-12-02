@@ -253,7 +253,13 @@ private func printDoctorText(_ r: DoctorReport) {
         if let error = engine.error {
             for line in error.split(separator: "\n") { info("    \(line)") }
         } else if engine.engine.passesOptionsThrough {
-            info("  every option passes to the command as --key value")
+            if engine.options.isEmpty {
+                info("  every option passes to the command as --key value")
+            } else {
+                // Utterance mode: vo reads the segmenter and its endpointing keys.
+                info("  vo reads these options, and the others pass to the command as --key value")
+                printResolvedOptions(engine.options)
+            }
             let keyWidth = engine.passthrough.map(\.key.count).max() ?? 0
             for option in engine.passthrough {
                 let key = option.key.padding(toLength: keyWidth, withPad: " ", startingAt: 0)
@@ -262,14 +268,7 @@ private func printDoctorText(_ r: DoctorReport) {
         } else if engine.options.isEmpty {
             info("  no options")
         } else {
-            let keyWidth = engine.options.map(\.spec.key.count).max() ?? 0
-            let valueWidth = engine.options.map { "\($0.value) (\($0.source.rawValue))".count }.max() ?? 0
-            for option in engine.options {
-                let key = option.spec.key.padding(toLength: keyWidth, withPad: " ", startingAt: 0)
-                let value = "\(option.value) (\(option.source.rawValue))"
-                    .padding(toLength: valueWidth, withPad: " ", startingAt: 0)
-                info("  \(key)  \(value)  default \(option.spec.defaultValue), \(option.spec.constraint). \(option.spec.summary)")
-            }
+            printResolvedOptions(engine.options)
         }
     }
 
@@ -418,6 +417,17 @@ private func printDoctorJSON(_ r: DoctorReport) throws {
     )
     if let s = String(data: data, encoding: .utf8) {
         print(s)
+    }
+}
+
+private func printResolvedOptions(_ options: [ResolvedEngineOption]) {
+    let keyWidth = options.map(\.spec.key.count).max() ?? 0
+    let valueWidth = options.map { "\($0.value) (\($0.source.rawValue))".count }.max() ?? 0
+    for option in options {
+        let key = option.spec.key.padding(toLength: keyWidth, withPad: " ", startingAt: 0)
+        let value = "\(option.value) (\(option.source.rawValue))"
+            .padding(toLength: valueWidth, withPad: " ", startingAt: 0)
+        info("  \(key)  \(value)  default \(option.spec.defaultValue), \(option.spec.constraint). \(option.spec.summary)")
     }
 }
 

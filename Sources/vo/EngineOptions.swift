@@ -222,10 +222,10 @@ func resolveEngineOptions(
     assignments: [String]
 ) throws -> EngineOptions {
     if engine.passesOptionsThrough {
-        return EngineOptions(
-            engine: engine,
-            resolved: [],
-            passthrough: try resolvePassthroughOptions(engine: engine, configFile: configFile, assignments: assignments)
+        // The segmenter and its endpointing keys are vo's, the rest the command's.
+        return try externalEngineOptions(
+            try resolvePassthroughOptions(engine: engine, configFile: configFile, assignments: assignments),
+            configPath: configFile.path
         )
     }
     let schema = engine.optionSchema
