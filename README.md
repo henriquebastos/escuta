@@ -153,12 +153,12 @@ Chrome, Safari and Zoom (`vo --speaker-app us.zoom.xos`) were checked live. Zoom
 
 An app often plays through a helper process rather than its own. Chrome plays through `com.google.Chrome.helper`, and Safari through a WebKit process named `com.apple.WebKit.GPU`, which every WebKit app has. `vo` takes a process when its own bundle ID is the given ID or under it, or when macOS charges it to the app (its responsible process), so Chrome's helpers and Safari's WebKit processes count and Mail's do not. `vo --doctor` lists every process that has opened audio, with its bundle ID and its app, and `vo --doctor --speaker-app ID` shows which processes a run would take now.
 
-If the app plays nothing yet, the speaker channel waits for it, with one notice on stderr. When the app starts a new audio process, `vo` rebuilds its tap and says so on stderr.
+If the app plays nothing yet, the speaker channel waits for it, with one notice on stderr. When the app starts a new audio process, `vo` adds it to the live tap with no gap in the audio, and says so on stderr. macOS lets only a `vo` with its own permissions change a live tap, so a build that runs under the terminal's permissions (a plain `swift build`) rebuilds the tap instead.
 
 It has these limits.
 
 - Matching a helper to its app uses a private macOS call. If a macOS release removes it, `vo` says so at startup and takes only processes whose own bundle ID matches, which misses Safari's WebKit processes.
-- A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long.
+- A rebuild takes about 0.2 to 0.5 s. Audio that a new process plays in that time is lost, and the other processes of the apps are silent for that long. The released `vo` rebuilds only when macOS refuses the live change.
 - A process started from a terminal (`say`, `afplay`) has no bundle ID and belongs to the terminal app, so `--speaker-app` with the terminal's bundle ID takes every sound from that terminal.
 - `--select-device` still picks the output device, but with `--speaker-app` the device only clocks the capture. The app's audio is also taken when the app plays on another output device (checked with Zoom on the built-in speakers while AirPods clocked the capture).
 - `--speaker-app` needs the speaker channel, so it cannot go with `--no-speaker` or `--input`.
