@@ -78,7 +78,7 @@ struct SpeakerAppRebuildTests {
         #expect(speakerAppPIDsToAdd(tapped: [1, 2], matched: [2, 5]) == [5])
     }
 
-    @Test func aPidWithoutAnObjectIsNotTappedSoItsLaterObjectRebuilds() {
+    @Test func aPidWithoutAnObjectIsNotTappedSoItsLaterObjectIsAdded() {
         let tapped = tappableProcesses([1, 2, 3]) { $0 == 2 ? nil : AudioObjectID(100 + $0) }
         #expect(tapped.map(\.pid) == [1, 3])
         #expect(tapped.map(\.object) == [101, 103])
@@ -94,20 +94,31 @@ struct SpeakerAppRebuildTests {
         #expect(log.all == ["vo: no audio process of com.google.Chrome is running yet. The speaker channel waits for one."])
     }
 
-    @Test func aNewProcessIsAnnouncedWithItsApp() {
-        let log = Lines()
+    @Test func aNewProcessIsFoundWithItsApp() {
         let processes = ProcessList([chromeMain])
-        let apps = SpeakerApps(apps: ["com.apple.Safari", "com.google.Chrome"], excluded: [], listProcesses: { processes.current }, progress: log.append)
+        let apps = SpeakerApps(apps: ["com.apple.Safari", "com.google.Chrome"], excluded: [], listProcesses: { processes.current }, progress: { _ in })
         let tapped = apps.pidsToTap()
         #expect(tapped == [9])
 
         processes.current = [chromeMain, terminalSay, mailGPU]
-        #expect(apps.pidsToAdd(tapped: tapped) == [])
-        #expect(log.all.isEmpty)
-        #expect(apps.takeSecondsSinceChange() == nil)
+        #expect(apps.addition(tapped: tapped) == nil)
 
         processes.current = [chromeMain, chromeAudioService, safariGPU]
-        #expect(apps.pidsToAdd(tapped: tapped) == [10, 20])
+        #expect(apps.addition(tapped: tapped) == SpeakerAppsAddition(pids: [10, 20], apps: ["com.apple.Safari", "com.google.Chrome"]))
+    }
+
+    @Test func anUpdateIsAnnouncedWithoutAChangeTime() {
+        let log = Lines()
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: log.append)
+        apps.announce(SpeakerAppsAddition(pids: [10], apps: ["com.google.Chrome"]), rebuilding: false)
+        #expect(log.all == ["vo: com.google.Chrome started audio process 10. Added to the speaker tap."])
+        #expect(apps.takeSecondsSinceChange() == nil)
+    }
+
+    @Test func aRebuildIsAnnouncedWithItsChangeTime() {
+        let log = Lines()
+        let apps = SpeakerApps(apps: ["com.apple.Safari", "com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: log.append)
+        apps.announce(SpeakerAppsAddition(pids: [10, 20], apps: ["com.apple.Safari", "com.google.Chrome"]), rebuilding: true)
         #expect(log.all == ["vo: com.apple.Safari, com.google.Chrome started audio process 10, 20. Rebuilding the speaker tap."])
         #expect(apps.takeSecondsSinceChange() != nil)
         #expect(apps.takeSecondsSinceChange() == nil)
@@ -117,13 +128,51 @@ struct SpeakerAppRebuildTests {
         let processes = ProcessList([])
         let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [10], listProcesses: { processes.current }, progress: { _ in })
         processes.current = [chromeAudioService]
-        #expect(apps.pidsToAdd(tapped: []) == [])
+        #expect(apps.addition(tapped: []) == nil)
     }
 
     @Test func aSpeakerAppRebuildSaysNothingOnSuccess() {
         let notices = ReopenNotices(channel: .speaker, change: .speakerApps)
         #expect(notices.reopened == nil)
         #expect(ReopenNotices(channel: .speaker, change: .device).reopened == "vo: the system audio output device changed. Following the new default.")
+    }
+}
+
+@Suite("Speaker app live tap update")
+struct SpeakerAppTapUpdateTests {
+    private static func object(_ pid: pid_t) -> AudioObjectID? { AudioObjectID(100 + pid) }
+
+    @Test func anAcceptedSetUpdatesTheLiveTapWithEveryProcess() {
+        var sets: [[AudioObjectID]] = []
+        let update = updateSpeakerAppTap(tapped: [3, 1], adding: [2], object: Self.object) { sets.append($0); return noErr }
+        #expect(update == .updated([1, 2, 3]))
+        #expect(sets == [[101, 102, 103]])
+    }
+
+    @Test func aRefusedSetRebuildsTheCapture() {
+        let permissions = OSStatus(kAudioDevicePermissionsError)
+        let update = updateSpeakerAppTap(tapped: [1], adding: [2], object: Self.object) { _ in permissions }
+        #expect(update == .rebuild(permissions))
+    }
+
+    @Test func aTappedPidThatExitedLeavesTheList() {
+        var sets: [[AudioObjectID]] = []
+        let update = updateSpeakerAppTap(tapped: [1, 3], adding: [2], object: { $0 == 3 ? nil : Self.object($0) }) { sets.append($0); return noErr }
+        #expect(update == .updated([1, 2]))
+        #expect(sets == [[101, 102]])
+    }
+
+    @Test func aNewPidWithoutAnObjectChangesNothing() {
+        var called = false
+        let update = updateSpeakerAppTap(tapped: [1], adding: [2], object: { $0 == 2 ? nil : Self.object($0) }) { _ in called = true; return noErr }
+        #expect(update == .unchanged)
+        #expect(!called)
+    }
+
+    @Test func aNewPidWithoutAnObjectStaysOutSoItsLaterObjectIsAdded() {
+        let update = updateSpeakerAppTap(tapped: [1], adding: [2, 4], object: { $0 == 4 ? nil : Self.object($0) }) { _ in noErr }
+        #expect(update == .updated([1, 2]))
+        #expect(speakerAppPIDsToAdd(tapped: [1, 2], matched: [1, 2, 4]) == [4])
     }
 }
 

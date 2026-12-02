@@ -49,13 +49,45 @@ func speakerAppPIDs(_ processes: [AudioProcess], apps: [String], excluding exclu
         .sorted()
 }
 
-/// The matched pids that the current tap does not mix yet. A tap must be rebuilt for
-/// them, because vo cannot change the process list of a live tap. A pid that left needs
-/// no rebuild, since a tapped process that exits only goes silent, and a rebuild would
-/// cut the audio of the others for a few hundred milliseconds.
+/// The matched pids that the current tap does not mix yet. A pid that left needs
+/// nothing, since a tapped process that exits only goes silent.
 func speakerAppPIDsToAdd(tapped: [pid_t], matched: [pid_t]) -> [pid_t] {
     let tappedSet = Set(tapped)
     return matched.filter { !tappedSet.contains($0) }
+}
+
+/// What a live speaker-app tap did with the new pids of its apps.
+enum SpeakerAppTapUpdate: Equatable {
+    /// The live tap now mixes these pids, sorted, with no gap in its audio.
+    case updated([pid_t])
+    /// No new pid has a process object any more, so the tap stays as it is.
+    case unchanged
+    /// Core Audio refused the new process list, so the capture must be rebuilt.
+    case rebuild(OSStatus)
+}
+
+/// Gives a live tap its processes plus `added`, through `setProcesses`. Core Audio takes
+/// a new process list only from a process that is its own TCC responsible process, as
+/// the release vo is after its re-exec. Under a terminal's identity the set returns
+/// kAudioDevicePermissionsError, and the capture is rebuilt instead, with a gap of 0.2
+/// to 0.5 s. docs/app-tap.md 7.1 has the measurements.
+func updateSpeakerAppTap(
+    tapped: [pid_t],
+    adding added: [pid_t],
+    object: (pid_t) -> AudioObjectID?,
+    setProcesses: ([AudioObjectID]) -> OSStatus
+) -> SpeakerAppTapUpdate {
+    guard !tappableProcesses(added, object: object).isEmpty else { return .unchanged }
+    // A tapped pid that exited has no object, and the new list leaves it out.
+    let processes = tappableProcesses(Set(tapped).union(added).sorted(), object: object)
+    let status = setProcesses(processes.map(\.object))
+    return status == noErr ? .updated(processes.map(\.pid)) : .rebuild(status)
+}
+
+/// New pids of the speaker apps, with the apps that started them.
+struct SpeakerAppsAddition: Equatable, Sendable {
+    let pids: [pid_t]
+    let apps: [String]
 }
 
 /// The matched pids with their Core Audio objects. A pid whose object does not resolve
@@ -128,16 +160,25 @@ final class SpeakerApps: @unchecked Sendable {
         return pids
     }
 
-    /// Called when the process list changes. Returns the matched pids that `tapped` lacks,
-    /// after saying which app started them, or an empty list when the tap can stay.
-    func pidsToAdd(tapped: [pid_t]) -> [pid_t] {
+    /// Called when the process list changes. Returns the matched pids that `tapped` lacks
+    /// with their apps, or nil when the tap needs no change.
+    func addition(tapped: [pid_t]) -> SpeakerAppsAddition? {
         let processes = listProcesses()
         let added = speakerAppPIDsToAdd(tapped: tapped, matched: speakerAppPIDs(processes, apps: apps, excluding: excluded))
-        guard !added.isEmpty else { return [] }
+        guard !added.isEmpty else { return nil }
         let owners = Set(processes.filter { added.contains($0.pid) }.compactMap { speakerApp(of: $0, in: apps) })
-        lock.withLock { changeSeenAt = hostTimeNowSeconds() }
-        progress("vo: \(owners.sorted().joined(separator: ", ")) started audio process \(added.map(String.init).joined(separator: ", ")). Rebuilding the speaker tap.")
-        return added
+        return SpeakerAppsAddition(pids: added, apps: owners.sorted())
+    }
+
+    /// Says on stderr which app started the new pids, and what the speaker channel does.
+    func announce(_ addition: SpeakerAppsAddition, rebuilding: Bool) {
+        let what = "vo: \(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
+        if rebuilding {
+            lock.withLock { changeSeenAt = hostTimeNowSeconds() }
+            progress("\(what) Rebuilding the speaker tap.")
+        } else {
+            progress("\(what) Added to the speaker tap.")
+        }
     }
 
     /// Seconds from the last process change to now, for the `VO_TRACE` line of the
@@ -244,17 +285,19 @@ func isInstalledApp(bundleID: String) -> Bool {
     return CFArrayGetCount(urls) > 0
 }
 
-/// Fires `onChange` once with the pids to add when the process list gains a process the
-/// current tap should mix. Core Audio changes the list whenever any process opens or
-/// closes audio, so most changes are compared and dropped here.
+/// Calls `onChange` when the process list gains a process the current tap should mix,
+/// until `onChange` returns false because the capture is rebuilt. Core Audio changes the
+/// list whenever any process opens or closes audio, so most changes are compared and
+/// dropped here.
 final class SpeakerAppProcessListener: @unchecked Sendable {
-    private let check: @Sendable () -> [pid_t]
-    private let onChange: @Sendable ([pid_t]) -> Void
+    private let check: @Sendable () -> SpeakerAppsAddition?
+    private let onChange: @Sendable (SpeakerAppsAddition) -> Bool
     private let queue = DispatchQueue(label: "vo.spk.processes")
     private var block: AudioObjectPropertyListenerBlock?
-    private var fired = false
+    private var done = false
 
-    init(check: @escaping @Sendable () -> [pid_t], onChange: @escaping @Sendable ([pid_t]) -> Void) {
+    /// Both closures run on the listener's queue only, so state they share needs no lock.
+    init(check: @escaping @Sendable () -> SpeakerAppsAddition?, onChange: @escaping @Sendable (SpeakerAppsAddition) -> Bool) {
         self.check = check
         self.onChange = onChange
     }
@@ -269,13 +312,10 @@ final class SpeakerAppProcessListener: @unchecked Sendable {
         queue.async { [weak self] in self?.evaluate() }
     }
 
-    /// Runs on `queue` only, so `fired` needs no lock.
+    /// Runs on `queue` only, so `done` needs no lock.
     private func evaluate() {
-        guard !fired else { return }
-        let added = check()
-        guard !added.isEmpty else { return }
-        fired = true
-        onChange(added)
+        guard !done, let addition = check() else { return }
+        if !onChange(addition) { done = true }
     }
 
     func cancel() {
@@ -283,7 +323,7 @@ final class SpeakerAppProcessListener: @unchecked Sendable {
         var address = globalPropertyAddress(kAudioHardwarePropertyProcessObjectList)
         AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
         // Wait out a callback already running, so none fires after the capture stopped.
-        queue.sync { self.fired = true }
+        queue.sync { self.done = true }
         self.block = nil
     }
 }
