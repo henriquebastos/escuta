@@ -355,7 +355,7 @@ func formatOptionNumber(_ value: Double) -> String {
 
 // MARK: - Config file
 
-/// `$ESCUTA_CONFIG` when set, otherwise `${XDG_CONFIG_HOME:-~/.config}/vo/config.json`. An
+/// `$ESCUTA_CONFIG` when set, otherwise `${XDG_CONFIG_HOME:-~/.config}/escuta/config.json`. An
 /// empty variable counts as unset, as `${VAR:-default}` does in the shell.
 func engineConfigFilePath(environment: [String: String], homeDirectory: String) -> String {
     if let path = environment["ESCUTA_CONFIG"], !path.isEmpty {
@@ -367,7 +367,7 @@ func engineConfigFilePath(environment: [String: String], homeDirectory: String) 
     } else {
         base = (homeDirectory as NSString).appendingPathComponent(".config")
     }
-    return (base as NSString).appendingPathComponent("vo/config.json")
+    return (base as NSString).appendingPathComponent("escuta/config.json")
 }
 
 /// The user's config file, `{"defaults": {"engine": "<engine>"}, "engines": {"<engine>":

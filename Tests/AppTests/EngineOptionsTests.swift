@@ -249,15 +249,15 @@ struct EngineOptionsTests {
         #expect(configError { try EngineConfigFile.load(path: path) } == "Config file \(path): it is a directory, not a JSON file.")
     }
 
-    @Test func configPathFollowsVoConfigThenXDGThenHome() {
+    @Test func configPathFollowsEscutaConfigThenXDGThenHome() {
         let home = "/Users/someone"
-        #expect(engineConfigFilePath(environment: [:], homeDirectory: home) == "/Users/someone/.config/vo/config.json")
-        #expect(engineConfigFilePath(environment: ["XDG_CONFIG_HOME": "/x"], homeDirectory: home) == "/x/vo/config.json")
+        #expect(engineConfigFilePath(environment: [:], homeDirectory: home) == "/Users/someone/.config/escuta/config.json")
+        #expect(engineConfigFilePath(environment: ["XDG_CONFIG_HOME": "/x"], homeDirectory: home) == "/x/escuta/config.json")
         #expect(engineConfigFilePath(
-            environment: ["XDG_CONFIG_HOME": "/x", "ESCUTA_CONFIG": "/y/vo.json"], homeDirectory: home) == "/y/vo.json")
+            environment: ["XDG_CONFIG_HOME": "/x", "ESCUTA_CONFIG": "/y/escuta.json"], homeDirectory: home) == "/y/escuta.json")
         // Empty counts as unset, as with ${VAR:-default}.
         #expect(engineConfigFilePath(
-            environment: ["XDG_CONFIG_HOME": "", "ESCUTA_CONFIG": ""], homeDirectory: home) == "/Users/someone/.config/vo/config.json")
+            environment: ["XDG_CONFIG_HOME": "", "ESCUTA_CONFIG": ""], homeDirectory: home) == "/Users/someone/.config/escuta/config.json")
     }
 
     // MARK: Command line errors
