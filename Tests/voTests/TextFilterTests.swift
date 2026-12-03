@@ -618,6 +618,8 @@ private func runFiltered(
         inputURL: url
     )
     pipeline.textFilter = filter
+    // A drain ends when the channels end, never because a slow machine reached its timeout.
+    pipeline.drainClock = ManualClock()
     let configured = pipeline
     await beforeRun?(configured)
 

@@ -136,9 +136,10 @@ actor ChannelDrain {
     }
 
     /// End every channel's input, then wait until every channel has ended or `timeout`
-    /// has passed. True when they all ended. The inputs end in their own tasks, so one
-    /// that cannot end (a capture stuck in a reopen backoff) cannot stall the timeout.
-    func drain(timeout: Duration) async -> Bool {
+    /// has passed on `clock`. True when they all ended. The inputs end in their own
+    /// tasks, so one that cannot end (a capture stuck in a reopen backoff) cannot stall
+    /// the timeout.
+    func drain(timeout: Duration, clock: any DeadlineClock = ContinuousDeadlineClock()) async -> Bool {
         if !draining {
             draining = true
             for endInput in inputEnders.values { Task { await endInput() } }
@@ -147,8 +148,9 @@ actor ChannelDrain {
         if running.isEmpty { return true }
         let id = nextWaiterID
         nextWaiterID += 1
+        let deadline = clock.now + timeout
         let timer = Task {
-            try? await Task.sleep(for: timeout)
+            try? await clock.sleep(until: deadline)
             self.expire(id)
         }
         let drained = await withCheckedContinuation { waiters[id] = $0 }
@@ -295,6 +297,8 @@ struct Pipeline {
     var textFilter: TextFilter? = nil
     /// Where the `level` records go, nil when no one reads them, so nothing is framed.
     var levelTrace: (@Sendable (Event) -> Void)? = Events.current.wants(.level, trace: .level) ? reportLevel : nil
+    /// Times the timeout of `drain(timeout:)`. Tests pass a clock they move themselves.
+    var drainClock: any DeadlineClock = ContinuousDeadlineClock()
 
     func run() async throws {
         let counter = SeqCounter()
@@ -452,14 +456,14 @@ struct Pipeline {
     /// Ending the input lets `run()` return, so the caller has to own finalization
     /// before calling this (Listen.swift claims its FinalizeGate first).
     func drain(timeout: Duration) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
+        let deadline = drainClock.now + timeout
         await stops.stopAll()
-        let drained = await drains.drain(timeout: timeout)
+        let drained = await drains.drain(timeout: timeout, clock: drainClock)
         // The filter's input closes only after the last segment, so a channel that is
         // still running leaves it to `cancel()`.
         guard let textFilter, drained else { return drained }
         textFilter.closeInput()
-        return await textFilter.waitForEnd(timeout: deadline - .now)
+        return await textFilter.waitForEnd(timeout: deadline - drainClock.now, clock: drainClock)
     }
 
     /// Stop every registered audio source, then let the engine release what would
