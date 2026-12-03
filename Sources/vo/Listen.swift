@@ -416,22 +416,24 @@ struct RunHooks: Sendable {
     )
 }
 
-/// Lets through every SIGTERM and every SIGINT but the echo of one Ctrl-C. The re-exec
-/// launcher forwards SIGINT so that `kill -INT` on it drains too, and a terminal Ctrl-C
-/// also reaches vo directly through the shared process group. A second press counts
-/// only after `echoWindow`, which is shorter than a person presses twice.
+/// Drops the echo of one interrupt. The re-exec launcher forwards SIGINT and SIGTERM so
+/// that a signal to it drains too, and a terminal Ctrl-C or a group kill (`pkill vo`,
+/// where both processes are named vo) also reaches vo directly. So one interrupt can
+/// arrive twice within a few milliseconds. A signal counts again only `echoWindow` after
+/// the last one of the same number that counted, which is shorter than a person presses
+/// twice. A rejected echo does not restart the window, so repeated presses still get
+/// through.
 final class InterruptFilter: @unchecked Sendable {
     static let echoWindow: Duration = .milliseconds(300)
 
     private let lock = NSLock()
-    private var lastInterrupt: ContinuousClock.Instant?
+    private var lastAccepted: [Int32: ContinuousClock.Instant] = [:]
 
     func accept(_ signalNumber: Int32, at now: ContinuousClock.Instant = .now) -> Bool {
-        guard signalNumber == SIGINT else { return true }
-        return lock.withLock {
-            defer { lastInterrupt = now }
-            guard let lastInterrupt else { return true }
-            return now - lastInterrupt >= Self.echoWindow
+        lock.withLock {
+            if let last = lastAccepted[signalNumber], now - last < Self.echoWindow { return false }
+            lastAccepted[signalNumber] = now
+            return true
         }
     }
 }

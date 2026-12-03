@@ -258,8 +258,16 @@ struct RunEventsTests {
         let start = ContinuousClock.now
         #expect(filter.accept(SIGINT, at: start))
         #expect(!filter.accept(SIGINT, at: start + .milliseconds(5)))
+        // Another signal is not an echo.
         #expect(filter.accept(SIGTERM, at: start + .milliseconds(10)))
         #expect(filter.accept(SIGINT, at: start + .milliseconds(400)))
-        #expect(filter.accept(SIGTERM, at: start + .milliseconds(401)))
+    }
+
+    @Test(arguments: [SIGINT, SIGTERM])
+    func repeatedPressesStillGetThrough(_ signalNumber: Int32) {
+        let filter = InterruptFilter()
+        let start = ContinuousClock.now
+        let accepted = [0, 5, 250, 255, 500].map { filter.accept(signalNumber, at: start + .milliseconds($0)) }
+        #expect(accepted == [true, false, false, false, true])
     }
 }
