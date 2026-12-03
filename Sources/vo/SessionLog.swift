@@ -42,7 +42,7 @@ final class SessionLog: @unchecked Sendable {
     ///
     /// If `explicitPath` already exists and the user (in TTY mode) declines to overwrite,
     /// this prints a message and calls `Foundation.exit(0)` since there's nothing left to do.
-    static func open(explicitPath: String?) throws -> SessionLog {
+    static func open(explicitPath: String?, prompt: PromptInput = .standardInput) throws -> SessionLog {
         let stamp = filenameStamp(Date())
 
         if let explicitPath {
@@ -55,7 +55,7 @@ final class SessionLog: @unchecked Sendable {
                 print("Cannot write transcript to \(resolved): path is a directory.")
                 Foundation.exit(0)
             }
-            if !confirmOverwriteIfNeeded(path: resolved) {
+            if !confirmOverwriteIfNeeded(path: resolved, prompt: prompt) {
                 print("Aborted: \(resolved) already exists.")
                 Foundation.exit(0)
             }
@@ -181,7 +181,13 @@ private func describe(_ error: Error) -> String {
 
 /// Decide what to do with the session log on exit and execute it.
 /// Returns a short human-readable status message (or nil for silent).
-func resolveSessionLog(sessionLog: SessionLog, canPrompt: Bool) -> String? {
+/// `keepUnasked` keeps the temp file when there is no prompt, instead of discarding it.
+func resolveSessionLog(
+    sessionLog: SessionLog,
+    canPrompt: Bool,
+    prompt: PromptInput = .standardInput,
+    keepUnasked: Bool = false
+) -> String? {
     sessionLog.close()
 
     // Explicit mode: file was already written to the user's path. Nothing to move,
@@ -202,6 +208,7 @@ func resolveSessionLog(sessionLog: SessionLog, canPrompt: Bool) -> String? {
     }
 
     guard canPrompt else {
+        if keepUnasked { return keepUnresolved(sessionLog) }
         sessionLog.discard()
         return nil
     }
@@ -209,7 +216,7 @@ func resolveSessionLog(sessionLog: SessionLog, canPrompt: Bool) -> String? {
     // Loop so that declining an overwrite returns the user to the save prompt
     // for a different path rather than throwing the captured session away.
     while true {
-        guard let target = promptForLogPath(defaultPath: sessionLog.suggestedPath) else {
+        guard let target = promptForLogPath(defaultPath: sessionLog.suggestedPath, prompt: prompt) else {
             sessionLog.discard()
             return nil
         }
@@ -219,7 +226,7 @@ func resolveSessionLog(sessionLog: SessionLog, canPrompt: Bool) -> String? {
             print("\(resolvedTarget) is a directory; choose a file path instead.")
             continue
         }
-        if !confirmOverwriteIfNeeded(path: resolvedTarget) {
+        if !confirmOverwriteIfNeeded(path: resolvedTarget, prompt: prompt) {
             continue
         }
 
@@ -236,20 +243,36 @@ func resolveSessionLog(sessionLog: SessionLog, canPrompt: Bool) -> String? {
     }
 }
 
+private func keepUnresolved(_ sessionLog: SessionLog) -> String {
+    sessionLog.preservedForRecovery = true
+    return "No terminal to ask where to save the transcript. Kept it at \(sessionLog.path)"
+}
+
+/// The safety net at exit, also when the run ends before `resolveSessionLog` (an
+/// error). A temp transcript that nobody resolved is discarded, or kept with `keep`.
+/// Returns the status to print, or nil for silent.
+func releaseUnresolvedSessionLog(_ sessionLog: SessionLog, keep: Bool) -> String? {
+    sessionLog.close()
+    guard !sessionLog.isExplicit, !sessionLog.preservedForRecovery else { return nil }
+    if keep, !sessionLog.isEmpty { return keepUnresolved(sessionLog) }
+    sessionLog.discard()
+    return nil
+}
+
 /// Prompt for overwrite confirmation if `path` already exists. Returns `true` to proceed,
 /// `false` to abort. In non-TTY contexts we proceed silently (matching existing semantics
 /// of file creation), since there is no human to ask.
 ///
 /// Callers must check `isDirectory(_:)` first — this helper only handles the file-exists
 /// case and the dir branch was removed to keep failure messages single-purpose.
-private func confirmOverwriteIfNeeded(path: String) -> Bool {
+private func confirmOverwriteIfNeeded(path: String, prompt: PromptInput) -> Bool {
     guard FileManager.default.fileExists(atPath: path) else { return true }
-    guard canPromptForLog() else { return true }
+    guard canPromptForLog(prompt) else { return true }
     print("\(path) already exists. Overwrite? [y/N]: ", terminator: "")
     // stdout is line-buffered on a TTY, so a no-newline prompt would otherwise
     // sit in the buffer until readLine returns — the user would never see it.
     fflush(stdout)
-    guard let line = readLine() else { return false }
+    guard let line = prompt.readLine() else { return false }
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return trimmed == "y" || trimmed == "yes"
 }
@@ -269,11 +292,11 @@ enum SessionLogError: Error, CustomStringConvertible {
 }
 
 /// Interactive prompt. Returns the chosen path, or nil if the user declined.
-private func promptForLogPath(defaultPath: String) -> String? {
+private func promptForLogPath(defaultPath: String, prompt: PromptInput) -> String? {
     print("")
     print("Save transcript to \(defaultPath)? [Y/n/<path>]: ", terminator: "")
     fflush(stdout)
-    guard let line = readLine() else { return nil }
+    guard let line = prompt.readLine() else { return nil }
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return defaultPath }
     switch trimmed.lowercased() {
@@ -283,7 +306,7 @@ private func promptForLogPath(defaultPath: String) -> String? {
     }
 }
 
-/// `true` when both STDIN and STDOUT are attached to a terminal (so we can both prompt and read).
-func canPromptForLog() -> Bool {
-    return isatty(fileno(stdin)) != 0 && isatty(fileno(stdout)) != 0
+/// `true` when the prompt input and STDOUT are both attached to a terminal (so we can both prompt and read).
+func canPromptForLog(_ prompt: PromptInput = .standardInput) -> Bool {
+    return prompt.isTerminal && isatty(fileno(stdout)) != 0
 }

@@ -269,6 +269,9 @@ struct Pipeline {
     /// are ignored in this mode (Listen.swift's validation rejects the combination so
     /// they're never both true here).
     let inputURL: URL?
+    /// With `--input -`, file mode reads raw 16 kHz mono s16le PCM from this descriptor
+    /// instead of `inputURL`.
+    var rawPCMDescriptor: Int32? = nil
     /// `--record-audio`, one WAV per channel of the samples fed to the engine.
     var recordAudio: AudioRecording? = nil
     /// The open recordings, closed when `run()` ends and by `cancel()`.
@@ -378,9 +381,9 @@ struct Pipeline {
     }
 
     private func runChannels(counter: SeqCounter, recordings: [AudioChannel: WAVRecorder]) async throws {
-        if let inputURL {
+        if inputURL != nil || rawPCMDescriptor != nil {
             try await prepareRun()
-            try await runFileChannel(inputURL: inputURL, counter: counter, sessionStart: 0, recorder: recordings[.file])
+            try await runFileChannel(counter: counter, sessionStart: 0, recorder: recordings[.file])
             await renderer.handle(.eof)
             await renderer.flush()
             return
@@ -872,9 +875,10 @@ struct Pipeline {
     ///   - sessionStart is 0, so audio offsets in JSONL line up with the file's playback
     ///     position (the first buffer's hostTime is also 0; the resampler injects no
     ///     leading silence)
-    ///   - end-to-end backpressure via pull-based `FileSource.nextBuffer()` plus a
-    ///     bounded `PCMInput`. A push stream would let memory grow with file duration
-    ///     when the disk feeds audio faster than the engine drains it.
+    ///   - end-to-end backpressure via a pull-based source (`FileSource`, or
+    ///     `RawPCMSource` for `--input -`) plus a bounded `PCMInput`. A push stream
+    ///     would let memory grow with file duration when the disk feeds audio faster
+    ///     than the engine drains it.
     ///   - the engine input ends when the file hits EOF, which makes the engine finalize
     ///     its trailing speech and finish its event stream, so this function returns
     ///     without external cancel.
@@ -882,18 +886,30 @@ struct Pipeline {
     ///     via `try await resampler.value` at the end, instead of the silent truncation
     ///     a `break`-on-error feeder would produce.
     private func runFileChannel(
-        inputURL: URL,
         counter: SeqCounter,
         sessionStart: Double,
         recorder: WAVRecorder?
     ) async throws {
         let inputFormat = try await engine.inputFormat()
 
-        let source: FileSource
-        do {
-            source = try FileSource(url: inputURL)
-        } catch {
-            throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
+        let source: any PullAudioSource
+        let readFailed: @Sendable (Error) -> VoError
+        if let rawPCMDescriptor {
+            do {
+                source = try RawPCMSource(fileDescriptor: rawPCMDescriptor)
+            } catch {
+                throw VoError.standardInputSetupFailed(underlying: error)
+            }
+            readFailed = { VoError.standardInputReadFailed(underlying: $0) }
+        } else if let inputURL {
+            do {
+                source = try FileSource(url: inputURL)
+            } catch {
+                throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
+            }
+            readFailed = { VoError.inputFileReadFailed(url: inputURL, underlying: $0) }
+        } else {
+            preconditionFailure("file mode needs inputURL or rawPCMDescriptor")
         }
         // After the file opens, so a wrong path leaves no file to block the next run.
         await recorder?.begin(format: inputFormat)
@@ -917,17 +933,17 @@ struct Pipeline {
         // has consumed everything before it finalizes.
         let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
         let makeAnalysis = inputAnalysisFactory(channel: .file)
-        let resampler: Task<Void, Error> = Task.detached { [inputURL] in
+        let resampler: Task<Void, Error> = Task.detached {
             let analysis = makeAnalysis(inputFormat)
             var fedEndHostTime: Double? = nil
             while !Task.isCancelled {
                 let timed: TimedBuffer?
                 do {
-                    timed = try source.nextBuffer()
+                    timed = try await source.nextBuffer()
                 } catch {
                     analysis?.finish()
                     await input.finish()
-                    throw VoError.inputFileReadFailed(url: inputURL, underlying: error)
+                    throw readFailed(error)
                 }
                 guard let timed else { break }
                 let reference = fedEndHostTime ?? sessionStart
@@ -1333,6 +1349,8 @@ enum VoError: Error, CustomStringConvertible {
     case unsupportedTranslationPair(source: Locale, target: Locale)
     case inputFileOpenFailed(url: URL, underlying: Error)
     case inputFileReadFailed(url: URL, underlying: Error)
+    case standardInputReadFailed(underlying: Error)
+    case standardInputSetupFailed(underlying: Error)
     case audioDeviceNotReady(channel: AudioChannel, format: String)
     case audioTapInstallFailed(channel: AudioChannel, underlying: Error)
     case foundationModelNotAvailable(reason: String)
@@ -1425,6 +1443,12 @@ enum VoError: Error, CustomStringConvertible {
         case .inputFileReadFailed(let url, let underlying):
             let path = url.isFileURL ? url.path : url.absoluteString
             return "Read failure on input file \(path) (the file may be corrupt or truncated, or the volume may have disconnected): \(underlying.localizedDescription)"
+
+        case .standardInputReadFailed(let underlying):
+            return "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)"
+
+        case .standardInputSetupFailed(let underlying):
+            return "Could not start reading stdin (--input -): \(underlying)"
 
         case .translationModelNotInstalled(let s, let t):
             return """

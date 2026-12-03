@@ -139,7 +139,7 @@ So the components exist. What is missing is the composition. The tests can repla
 
 | Kind | In → out | Members today | Possible members |
 |---|---|---|---|
-| Source | → audio | mic, speaker, file | stdin PCM |
+| Source | → audio | mic, speaker, file | stdin PCM (added in phase 3, see 7.2.4) |
 | Audio filter | audio → audio | voice processing (mic), resampler (implicit) | gain, high-pass, denoise, channel mix |
 | Analyzer | audio → audio, plus side events | Silero probability, RMS (trace) | level for every engine |
 | Segmenter | audio → utterances | Silero or energy VAD + `UtteranceSegmenter` | fixed windows, push-to-talk cut |
@@ -398,6 +398,63 @@ Not checked:
 - Whisper in utterance mode on the corpus. Its path in engine-rs is the same function as Parakeet's, and the cargo tests cover it with a fake recognizer.
 - The `energy` segmenter with an external engine on the corpus. A unit test checks that it builds the `EnergySegmenter` with the threshold and needs no Silero model. The cut is the same code as for `parakeet`.
 
+#### 7.2.4 Raw PCM on stdin
+
+`--input -` reads raw 16 kHz mono s16le PCM from stdin until the end of the input. It is the input edge of section 8.3. ffmpeg decodes any format, and vo reads its output through a pipe.
+
+```console
+$ ffmpeg -nostdin -i meeting.mkv -f s16le -ac 1 -ar 16000 - | vo --input -
+```
+
+What changed:
+
+- `RawPCMSource` (`RawPCMSource.swift`) reads the samples from a descriptor. `runFileChannel` reads it or `FileSource` through one protocol, `PullAudioSource`. So `--input -` is file mode with no other path. It has the `file` channel, `sessionStart` 0, the file timestamp anchor, the flag exclusions, the bounded engine input, the end of the input, `VO_TRACE_REALTIME` and the Ctrl-C drain.
+- The save prompt and the overwrite prompt read their answer from a `PromptInput` (`PromptInput.swift`). With `--input -` it is `/dev/tty`.
+- A read error is `VoError.standardInputReadFailed`. A failure to create the wake pipe is `VoError.standardInputSetupFailed`.
+
+Decisions:
+
+- **The same buffers as a WAV.** `RawPCMSource` gives Float32 buffers of 4096 frames, with each sample as `Int16 / 32768`, as `FileSource` gives for a 16-bit WAV. So the engine gets the same input, and the JSONL is the same.
+- **One chunk per call.** The source reads only when the resampler asks for the next buffer. While the engine input is full, vo does not read, and the writer waits on the pipe. Memory stays bounded as with a file.
+- **A wake pipe for the drain.** A read waits in `poll` on stdin and on a private pipe. `stop()` writes one byte to that pipe, so the Ctrl-C drain ends a read whose writer stays open. The drain calls `stop()` more than once, and only the first call acts. The bytes read before the stop are fed to the engine. The bytes still in the pipe are not read, as the drain of a file stops at the current chunk.
+- **The prompts read the terminal.** stdin carries the audio, so a prompt that read stdin would read audio or get its end. The prompts open `/dev/tty`. With no controlling terminal, a TTY run keeps the temp transcript and writes its path on stderr, also when the run stops with an error. Before, a run that could not prompt discarded it, and with `--input -` that would lose the transcript with no message.
+- **A terminal or a closed stdin is an error.** On a terminal, vo would take the keys for audio. With stdin closed, the next descriptor that vo opens (the terminal for the prompts, the wake pipe) would get number 0 and be read as audio. The error gives the ffmpeg example.
+- **A descriptor that poll does not take.** macOS poll does not take `/dev/null`, so vo reads such a descriptor without the wait. When it has no bytes yet (EAGAIN), vo tries again after 10 ms, so the loop does not hold a core.
+- **Half a sample at the end is dropped**, with one notice on stderr.
+- **`--record-audio` records stdin as `file.wav`**, as for a file. The recording channels come from `--input`, not from the file path.
+- **No format check.** Raw PCM has no header, so vo cannot see a wrong rate, channel count or sample format. Such audio gives a bad transcript. Other formats on stdin are out of scope. ffmpeg converts them.
+- **The TCC re-exec keeps stdin.** `Responsibility.swift` calls `posix_spawn` with no file actions, so the child inherits descriptors 0, 1 and 2. The launcher only waits for the child and never reads stdin. With the release build, the launcher and its child had the same stdin pipe, and the child read it.
+
+Checks:
+
+- The test suite has 492 tests after the merges with segmenter and ext-utterance, 25 of them new (`StdinInputTests.swift`, `PromptInputTests.swift`). They cover the source against a WAV of the same samples, one chunk per call, a chunk filled across short reads with a sample split between them, a non-blocking stdin with EAGAIN, `/dev/null`, the 10 ms pause, `stop()` during a read, before the first read and twice, a half sample, a read error, a terminal or a closed stdin, the setup error, file mode end to end against the WAV, the drain of an open stdin, the read error through the pipeline, `--record-audio` of stdin as `file.wav`, the prompts, and the transcript kept after a failed run. The two tests of a stop during a read wait until the pipe is empty, not for a fixed time. `replayingTheRecordingGivesTheSameOffsets` (record-audio) fails in some full runs on `main` too, also without these tests.
+- Deliberate faults, one at a time. Each fault made the tests in its row fail.
+
+  | Fault | Failed tests |
+  |---|---|
+  | `stop()` without the write to the wake pipe | `stopWakesAWaitingRead`, `drainEndsAnOpenStdin` |
+  | EAGAIN after poll thrown, not retried | `nonBlockingStdinWrittenInPieces` |
+  | A short read ends the chunk | `fillsAChunkAcrossReadsAndEndsAtEOF`, `nonBlockingStdinWrittenInPieces`, `dropsAHalfSampleAtEOF` |
+  | POLLNVAL taken as a bad descriptor | `devNullIsAnEmptyInput`, `unpolledDescriptorWaitsBetweenRetries` |
+  | No pause after EAGAIN on an unpolled descriptor | `unpolledDescriptorWaitsBetweenRetries` |
+  | `stop()` lost before the first read | `stopBeforeTheFirstReadReadsNothing`, `stopWakesAWaitingRead`, `unpolledDescriptorWaitsBetweenRetries` |
+  | A second `stop()` undoes the first | `stopTwiceStaysStopped`, `drainEndsAnOpenStdin` (the drain stops the source twice) |
+  | A closed stdin accepted | `rejectsAClosedStdin` |
+  | The setup error without its cause | `setupFailureNamesTheWakePipe` |
+  | A failed run discards the transcript under `.keep` | `keepsTheTranscriptOfAFailedRun` |
+- The corpus with `parakeet`. For each of the 11 WAV files and the 6 MP3 files, `ffmpeg … -f s16le -ac 1 -ar 16000 - | vo --input -` wrote the same JSONL as `vo --input` on the 16 kHz mono WAV that ffmpeg made from the same file, compared as JSON objects. The release build from `scripts/build.sh` gave the same JSONL through its re-exec.
+- `VO_TRACE_REALTIME=1` on `en-laura-fast` gave the same segments and `eof` marks as the WAV, and latencies within 0.06 s.
+- With Ctrl-C and the writer still open, the drain took 0.075 s, and the engine finalized the open utterance with `cut=endOfInput`.
+- Under a pseudo-terminal (`script`), the save answer came from the terminal while stdin carried the audio. With `setsid` and no controlling terminal, the run kept the temp file and wrote its path on stderr. A terminal on stdin gave the error.
+
+Not checked:
+
+- Ctrl-C from a real terminal on a pipeline. The test sent SIGINT to vo only, and the shell did not send it to ffmpeg as well.
+- Engines other than `parakeet` on stdin. They get the same buffers through the same path.
+- A failed `--input -` run that had segments before the error, with no terminal. The manual run failed at its first read and had no transcript to keep. The unit test covers the transcript with content.
+- The mapping of a failed `pipe()` to `standardInputSetupFailed`. A test cannot make `pipe()` fail without a risk to the other tests, so only the message is tested.
+- `--input -` with `--dst`, `--summary` or `--transcript`. None of them depends on the source.
+
 #### 7.2.5 Recording the engine input
 
 This answers open question 10.2. Raw audio out is a flag of the normal run, `--record-audio DIR`, and not a `vo capture` subcommand. vo stays a flat command, and the recording uses the grant, the capture and the drain of the run.
@@ -527,7 +584,7 @@ Evidence: FFmpeg 9.0.2 from Homebrew on this machine (`ffmpeg -devices`, `ffmpeg
 
 vo already uses ffmpeg at the edges: the bench corpus was converted with it (`docs/bench/corpus.json:2`), and `examples/engine-rs/README.md:70` pipes PCM from it.
 
-- **Input.** With `--input -` (phase 3), any format that ffmpeg reads reaches vo with no new code: `ffmpeg -i meeting.mkv -f s16le -ar 16000 -ac 1 - | vo --input -`. vo does not need to extend `FileSource`.
+- **Input.** With `--input -` (phase 3), any format that ffmpeg reads reaches vo with no new code: `ffmpeg -nostdin -i meeting.mkv -f s16le -ar 16000 -ac 1 - | vo --input -`. vo does not need to extend `FileSource`.
 - **Treatment of files and bench.** To test whether `afftdn` or `highpass` improves the WER, an ffmpeg pipe in front of vo is sufficient.
 - **Design reference.** The model of section 3, not the code.
 

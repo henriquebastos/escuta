@@ -26,6 +26,8 @@ func runListen(
 ) async throws {
     let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
+    // `-` names stdin, as in ffmpeg, so any decoder can pipe its audio into vo.
+    let stdinCarriesAudio = input == "-"
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
         // is rejected with its own message so the user knows which flag to drop.
@@ -33,10 +35,15 @@ func runListen(
         if !speaker { throw ValidationError("--no-speaker has no meaning with --input (speaker capture is already off).") }
         if voiceProcessing { throw ValidationError("--voice-processing only applies to mic capture; drop it when using --input.") }
         if selectDevice { throw ValidationError("--select-device only applies to mic / speaker capture; drop it when using --input.") }
-        // Expand `~` so a quoted or non-shell-supplied path resolves the same way the
-        // user's shell would, matching SessionLog's handling of `--transcript`.
-        let resolved = (input as NSString).expandingTildeInPath
-        inputURL = URL(fileURLWithPath: resolved)
+        if stdinCarriesAudio {
+            try validateStandardInputAudio(isTerminal: isatty(STDIN_FILENO) != 0, isOpen: descriptorIsOpen(STDIN_FILENO))
+            inputURL = nil
+        } else {
+            // Expand `~` so a quoted or non-shell-supplied path resolves the same way the
+            // user's shell would, matching SessionLog's handling of `--transcript`.
+            let resolved = (input as NSString).expandingTildeInPath
+            inputURL = URL(fileURLWithPath: resolved)
+        }
     } else {
         inputURL = nil
         guard mic || speaker else {
@@ -45,7 +52,7 @@ func runListen(
     }
     let recording = try AudioRecording.validate(
         recordAudio,
-        channels: inputURL != nil ? [.file] : [mic ? .mic : nil, speaker ? .speaker : nil].compactMap { $0 }
+        channels: input != nil ? [.file] : [mic ? .mic : nil, speaker ? .speaker : nil].compactMap { $0 }
     )
 
     if let textFilterCommand, textFilterCommand.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -141,8 +148,11 @@ func runListen(
     // e.g. piped JSONL run or summary view), skip the temp file entirely so we don't
     // burn disk I/O writing bytes we know we are about to discard, and don't leave a
     // large temp behind on a SIGKILL.
-    let canSaveTranscript = transcript != nil || (isTTY && !isSummaryView && canPromptForLog())
-    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript) : nil
+    // With `--input -` stdin carries the audio, so the prompts read the terminal.
+    let prompt = PromptInput.forRun(stdinCarriesAudio: stdinCarriesAudio)
+    let savePolicy = transcriptSavePolicy(isTTY: isTTY, isSummaryView: isSummaryView, canPrompt: canPromptForLog(prompt), stdinCarriesAudio: stdinCarriesAudio)
+    let canSaveTranscript = transcript != nil || savePolicy != .none
+    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript, prompt: prompt) : nil
 
     // If we throw out of this function before finalizeSession runs (e.g. the pipeline
     // errors mid-stream), make sure no temp file is left behind. In explicit mode we
@@ -150,18 +160,17 @@ func runListen(
     // has flagged the temp file as preserved for manual recovery (move-target failure),
     // since that is the one case where the temp file holding the captured data is what
     // we want the user to find.
+    // With the .keep policy the run's transcript is kept on this path too, since a
+    // failed `--input -` run with no terminal would otherwise lose it without a word.
     defer {
-        if let sessionLog {
-            sessionLog.close()
-            if !sessionLog.isExplicit && !sessionLog.preservedForRecovery {
-                sessionLog.discard()
-            }
+        if let sessionLog, let status = releaseUnresolvedSessionLog(sessionLog, keep: savePolicy == .keep) {
+            emitProgress(status)
         }
     }
 
     // File mode is always single-channel, so suppress the [file] label the same way the
     // single-channel live modes (--no-mic / --no-speaker) suppress [mic] / [spk].
-    let showChannelLabel = inputURL == nil && mic && speaker
+    let showChannelLabel = input == nil && mic && speaker
 
     let effectiveSummaryLocales = targetLocales ?? sourceLocales
     let uniqueLangNames = Set(effectiveSummaryLocales.map { Summarizer.languageDisplayName(for: $0) })
@@ -225,15 +234,16 @@ func runListen(
         inputURL: inputURL
     )
     configuredPipeline.speakerApps = speakerApps
+    if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
     configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
     configuredPipeline.recordAudio = recording
     let pipeline = configuredPipeline
 
     let startedAt = Date()
     if isTTY {
-        if let inputURL {
+        if input != nil {
             printFileBanner(
-                inputURL: inputURL,
+                display: inputURL.map { $0.isFileURL ? $0.path : $0.absoluteString } ?? "raw PCM from stdin",
                 sourceLocales: sourceLocales,
                 targetLocales: targetLocales,
                 recording: recording
@@ -290,6 +300,8 @@ func runListen(
             let count = await renderer.utteranceCount
             await finalizeSession(
                 sessionLog: sessionLog,
+                savePolicy: savePolicy,
+                prompt: prompt,
                 isTTY: isTTY,
                 count: count,
                 duration: Date().timeIntervalSince(startedAt),
@@ -314,6 +326,8 @@ func runListen(
         let count = await renderer.utteranceCount
         await finalizeSession(
             sessionLog: sessionLog,
+            savePolicy: savePolicy,
+            prompt: prompt,
             isTTY: isTTY,
             count: count,
             duration: Date().timeIntervalSince(startedAt),
@@ -352,6 +366,8 @@ private actor FinalizeGate {
 /// Called from both the SIGINT handler and the natural-completion path.
 private func finalizeSession(
     sessionLog: SessionLog?,
+    savePolicy: TranscriptSavePolicy,
+    prompt: PromptInput,
     isTTY: Bool,
     count: Int,
     duration: TimeInterval,
@@ -359,12 +375,18 @@ private func finalizeSession(
     isSummaryView: Bool = false
 ) async {
     if let sessionLog {
-        // Gate the save prompt on isTTY (renderer mode), not just on canPromptForLog().
-        // When in isSummaryView, don't show the interactive prompt on STDOUT to preserve
+        // The policy gates the save prompt on isTTY (renderer mode), not just on
+        // canPromptForLog(). In isSummaryView it never prompts on STDOUT, to preserve
         // the clean live summary view.
-        let canPrompt = isTTY && !isSummaryView && canPromptForLog()
-        let status = resolveSessionLog(sessionLog: sessionLog, canPrompt: canPrompt)
-        if isTTY && !isSummaryView {
+        let status = resolveSessionLog(
+            sessionLog: sessionLog,
+            canPrompt: savePolicy == .ask,
+            prompt: prompt,
+            keepUnasked: savePolicy == .keep
+        )
+        if savePolicy == .keep, let status {
+            emitProgress(status)
+        } else if isTTY && !isSummaryView {
             if let status { print(status) }
         } else if let status, sessionLog.isExplicit {
             FileHandle.standardError.write(Data((status + "\n").utf8))
@@ -473,14 +495,13 @@ private func printBanner(
 }
 
 private func printFileBanner(
-    inputURL: URL,
+    display: String,
     sourceLocales: [Locale],
     targetLocales: [Locale]?,
     recording: AudioRecording?
 ) {
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
     let version = Vo.configuration.version
-    let display = inputURL.isFileURL ? inputURL.path : inputURL.absoluteString
     print("vo \(version) — transcribing \(display) (\(langs))")
     if let recording { print("  \(ansi256(244, recording.bannerLine))") }
     print("")
