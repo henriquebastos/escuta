@@ -86,9 +86,10 @@ private func startRun(
     input: String,
     output: RecordingEventOutput,
     process: FakeProcess,
-    selection: Set<EventType> = EventType.defaultSelection
+    selection: Set<EventType> = EventType.defaultSelection,
+    stderr: @escaping @Sendable (String) -> Void = { _ in }
 ) -> Task<Void, Error> {
-    let reporter = EventReporter(output: output, selection: selection, gates: .none, stderr: { _ in })
+    let reporter = EventReporter(output: output, selection: selection, gates: .none, stderr: stderr)
     let hooks = process.hooks
     return Task {
         try await runReportingFailure(reporter) {
@@ -148,6 +149,26 @@ struct RunEventsTests {
         #expect(records[ready]["session_start"] as? String == formatEventTimestamp(fileTimelineAnchor()))
         #expect(records.firstIndex { ($0["channel"] as? String) == "file" } == ready)
         #expect(types.contains("prepared"))
+    }
+
+    /// A plain run with no trace variable writes nothing to stderr. Every record of a
+    /// healthy run reaches stdout only.
+    @Test func aPlainFileRunKeepsStderrQuiet() async throws {
+        let engine = try ShellEngine("""
+            cat > /dev/null
+            echo '{"start":0.1,"end":0.5,"text":"hello"}'
+            """)
+        defer { engine.remove() }
+        let output = RecordingEventOutput()
+        let stderr = StderrLines()
+        let run = startRun(
+            engine: engine, input: try engine.wav(seconds: 1), output: output, process: FakeProcess(),
+            selection: Set(EventType.allCases), stderr: stderr.write)
+        try await run.value
+        #expect(output.types.contains("segment"))
+        #expect(output.types.contains("prepared"))
+        #expect(output.types.last == "end")
+        #expect(stderr.lines.isEmpty, "\(stderr.lines)")
     }
 
     @Test func levelRecordsComeAfterTheReadyOfTheirChannel() async throws {
