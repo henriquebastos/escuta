@@ -1482,3 +1482,104 @@ enum VoError: Error, CustomStringConvertible {
         }
     }
 }
+
+extension VoError: ReportableError {
+    /// The stable code, the message without advice, and the advice as `hint`, for the
+    /// `error` record. `description` keeps the full text for the human views.
+    var errorReport: ErrorReport {
+        switch self {
+        case .noCompatibleAudioFormat:
+            return ErrorReport(code: "no-compatible-audio-format", message: "No audio format compatible with the transcription engine is available on this device.", hint: "Use another device or engine.")
+        case .unsupportedSpeechLocale(let locale, let supported):
+            let languageCode = locale.language.languageCode?.identifier ?? ""
+            let nearby = supported.filter { $0.hasPrefix(languageCode + "-") }.sorted()
+            return ErrorReport(
+                code: "unsupported-speech-locale",
+                message: "SpeechTranscriber does not support locale \(locale.identifier(.bcp47)).",
+                hint: nearby.isEmpty
+                    ? "Run vo --doctor to see all supported locales."
+                    : "Try one of these regional variants: \(nearby.joined(separator: ", ")).")
+        case .translationModelNotInstalled(let source, let target):
+            return ErrorReport(
+                code: "translation-model-not-installed",
+                message: "Translation model for \(source.identifier(.bcp47)) → \(target.identifier(.bcp47)) is not installed.",
+                hint: "macOS does not allow downloading it from a CLI. Install it once in System Settings > General > Language & Region > Translation Languages, then run vo again. vo --doctor lists the translation languages of this device.")
+        case .unsupportedTranslationPair(let source, let target):
+            return ErrorReport(
+                code: "unsupported-translation-pair",
+                message: "Translation from \(source.identifier(.bcp47)) to \(target.identifier(.bcp47)) is not supported on this device.",
+                hint: "Run vo --doctor to see the available translation languages.")
+        case .inputFileOpenFailed(let url, let underlying):
+            return ErrorReport(code: "input-file-open-failed", message: "Could not open input file \(displayPath(url)): \(underlying.localizedDescription)", hint: "Check the path and the format.")
+        case .inputFileReadFailed(let url, let underlying):
+            return ErrorReport(code: "input-file-read-failed", message: "Read failure on input file \(displayPath(url)): \(underlying.localizedDescription)", hint: "The file may be corrupt or truncated, or its volume may have disconnected.")
+        case .standardInputReadFailed(let underlying):
+            return ErrorReport(code: "stdin-read-failed", message: "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)", hint: "Check the program that writes to stdin.")
+        case .standardInputSetupFailed(let underlying):
+            return ErrorReport(code: "stdin-setup-failed", message: "Could not start reading stdin (--input -): \(underlying)", hint: "Run vo again.")
+        case .audioDeviceNotReady(let channel, let format):
+            return ErrorReport(
+                code: "audio-device-not-ready",
+                message: "The \(channel.deviceDescription) is not ready yet (it reports \(format)).",
+                hint: "It is probably still switching format, which Bluetooth headsets do when they move between their playback and headset profiles. Retry in a moment.")
+        case .audioTapInstallFailed(let channel, let underlying):
+            return ErrorReport(code: "audio-tap-install-failed", message: "Could not start capturing from the \(channel.deviceDescription): \(underlying.localizedDescription)", hint: "Check the device and the permissions.")
+        case .foundationModelNotAvailable(let reason):
+            return ErrorReport(
+                code: "foundation-model-unavailable",
+                message: "Foundation Models (Apple Intelligence) is not available: \(reason)",
+                hint: "Check System Settings > Apple Intelligence & Siri. vo --doctor shows diagnostics.")
+        case .summarizationFailed(let reason):
+            return ErrorReport(code: "summarization-failed", message: "Failed to generate summary: \(reason)")
+        case .invalidConfigFile(let path, let reason):
+            return ErrorReport(code: "invalid-config-file", message: "Config file \(path): \(reason)", hint: "Correct the file. vo --doctor lists every engine's options.")
+        case .externalEngineNotFound(let command, let searchedPATH):
+            return ErrorReport(
+                code: "external-engine-not-found",
+                message: searchedPATH ? "External engine \(command) was not found in PATH." : "External engine \(command) does not exist.",
+                hint: searchedPATH ? "Give its path, as external:/path/to/\(command)." : "Check the path.")
+        case .externalEngineNotExecutable(let path):
+            return ErrorReport(code: "external-engine-not-executable", message: "External engine \(path) is not an executable file.", hint: "Try chmod +x.")
+        case .externalEngineStartFailed(let path, let reason):
+            return ErrorReport(code: "external-engine-start-failed", message: "Could not start external engine \(path): \(reason)")
+        case .externalEngineFailed(let engine, let channel, let reason, let stderrTail):
+            return ErrorReport(
+                code: "external-engine-failed",
+                message: "Engine \(engine) on the \(channel.rawValue) channel \(reason).",
+                hint: stderrTail.isEmpty ? "It wrote nothing to stderr." : "Its last stderr lines are in the stderr field and on stderr.",
+                childStderr: stderrTail)
+        case .dependencyUnreachable(let name, let underlying):
+            return ErrorReport(
+                code: "dependency-unreachable",
+                message: "Could not download \(name): \(underlying.localizedDescription)",
+                hint: "vo needs one online run to download it, or to check a cache left by an earlier vo against its pinned revision. Later runs need no network.")
+        case .dependencyUnavailable(let name, let reason):
+            return ErrorReport(code: "dependency-unavailable", message: "Could not download \(name): \(reason)", hint: "Run vo again.")
+        case .textFilterNotFound(let command, let searchedPATH):
+            return ErrorReport(
+                code: "text-filter-not-found",
+                message: searchedPATH ? "Text filter \(command) was not found in PATH." : "Text filter \(command) does not exist.",
+                hint: searchedPATH ? "Give its path, as --text-filter /path/to/\(command)." : "Check the path.")
+        case .textFilterNotExecutable(let path):
+            return ErrorReport(code: "text-filter-not-executable", message: "Text filter \(path) is not an executable file.", hint: "Try chmod +x.")
+        case .textFilterFailed(let filter, let reason, let stderrTail):
+            return ErrorReport(
+                code: "text-filter-failed",
+                message: "Text filter \(filter) \(reason).",
+                hint: stderrTail.isEmpty ? "It wrote nothing to stderr." : "Its last stderr lines are in the stderr field and on stderr.",
+                childStderr: stderrTail)
+        case .audioRecordingFailed(let path, let reason):
+            return ErrorReport(code: "audio-recording-failed", message: "Could not record the engine input to \(path): \(reason)", hint: "Check the folder and its permissions.")
+        }
+    }
+}
+
+private func displayPath(_ url: URL) -> String {
+    url.isFileURL ? url.path : url.absoluteString
+}
+
+extension CoreAudioError: ReportableError {
+    var errorReport: ErrorReport {
+        ErrorReport(code: "core-audio-failed", message: description, hint: "Check the device and the Audio Recording permission.")
+    }
+}

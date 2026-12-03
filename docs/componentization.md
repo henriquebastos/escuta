@@ -658,6 +658,7 @@ Each `warning` and `error` record has a stable code, and each stderr notice ends
 | `transcript-exists` | error | The `--transcript` file exists, and the answer to the overwrite question was no. | Answer y, or give another path. |
 | `audio-recording-failed` | error | `--record-audio` could not create its folder or a file. | Check the folder and its permissions. |
 | `foundation-model-unavailable` | error | `--summary` needs Apple Intelligence, and it is not available. | Turn it on in System Settings > Apple Intelligence & Siri. |
+| `summarization-failed` | error | Apple Intelligence failed to write the summary. vo reports it as `summary-failed`. | Read the reason. |
 | `unexpected-error` | error | Any other error. | Read the message. |
 | `reexec-failed` | warning | vo could not re-exec itself as its own TCC responsible process. | None needed. The grants attach to the terminal app instead. |
 | `speaker-app-lookup-unavailable` | warning | This macOS cannot tell which app a helper process belongs to. | None. Only processes with the app's own bundle ID are tapped. |
