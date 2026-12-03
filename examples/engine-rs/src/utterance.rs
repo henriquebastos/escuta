@@ -19,6 +19,10 @@ pub const EMPTY_ANSWER: &str = "{\"text\":\"\"}\n";
 /// and would otherwise allocate whatever it claims.
 const MAX_SAMPLES: usize = 600 * SAMPLE_RATE;
 
+/// vo's header is under 100 bytes. A longer line is not a header, and would
+/// otherwise grow until stdin ends.
+const MAX_HEADER_BYTES: u64 = 4096;
+
 #[derive(Debug, Deserialize)]
 struct Header {
     start: f64,
@@ -47,7 +51,7 @@ pub struct Answered {
 pub fn read_record(reader: &mut impl BufRead) -> Result<Option<Record>, String> {
     let mut line = Vec::new();
     loop {
-        match reader.read_until(b'\n', &mut line) {
+        match reader.by_ref().take(MAX_HEADER_BYTES - line.len() as u64).read_until(b'\n', &mut line) {
             Ok(_) => break,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(format!("reading stdin failed: {error}")),
@@ -57,6 +61,9 @@ pub fn read_record(reader: &mut impl BufRead) -> Result<Option<Record>, String> 
         return Ok(None);
     }
     if line.last() != Some(&b'\n') {
+        if line.len() as u64 >= MAX_HEADER_BYTES {
+            return Err(format!("record header is longer than {MAX_HEADER_BYTES} bytes"));
+        }
         return Err("stdin ended inside a record header".into());
     }
     let header: Header = serde_json::from_slice(&line)
@@ -85,7 +92,8 @@ pub fn read_record(reader: &mut impl BufRead) -> Result<Option<Record>, String> 
 /// one line per utterance.
 pub fn answer(record: &Record, recognizer: &mut dyn Recognizer) -> Result<Answered, BoxError> {
     let started = Instant::now();
-    let pieces = recognizer.recognize(&record.samples)?;
+    // A recognizer need not accept an empty input, and there is nothing to hear.
+    let pieces = if record.samples.is_empty() { Vec::new() } else { recognizer.recognize(&record.samples)? };
     let recognize_time = started.elapsed();
     let duration = record.samples.len() as f64 / SAMPLE_RATE as f64;
     let (segments, _) = place_at(&pieces, record.start, duration);
@@ -268,6 +276,14 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_record_is_answered_without_the_recognizer() {
+        let mut recognizer = fake(|_| panic!("the recognizer got an empty record"));
+        let lines = run_all(&record(4.0, &[]), &mut recognizer).unwrap();
+        assert_eq!(lines, [EMPTY_ANSWER]);
+        assert!(recognizer.calls.is_empty());
+    }
+
+    #[test]
     fn empty_input_ends_cleanly() {
         let mut recognizer = fake(|_| Vec::new());
         assert_eq!(run_all(b"", &mut recognizer).unwrap(), Vec::<String>::new());
@@ -277,12 +293,15 @@ mod tests {
     #[test]
     fn broken_framing_is_an_error() {
         let full = record(0.0, &[1; 100]);
-        let cases: [(&[u8], &str); 5] = [
+        let mut long_header = vec![b' '; 5000];
+        long_header.push(b'\n');
+        let cases: [(&[u8], &str); 6] = [
             (b"{\"start\":0,\"end\":1,", "inside a record header"),
             (b"not json\n", "bad record header"),
             (b"{\"start\":0,\"end\":1}\n", "bad record header"),
             (&full[..full.len() - 1], "inside a record of 100 samples"),
             (b"{\"start\":0,\"end\":1,\"samples\":99999999999}\n", "more than"),
+            (&long_header, "longer than 4096 bytes"),
         ];
         for (input, expected) in cases {
             let mut recognizer = fake(|_| Vec::new());
