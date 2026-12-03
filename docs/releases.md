@@ -7,15 +7,15 @@ The GitHub repository is still named `henriquebastos/vo` until it is renamed. Un
 ## Prepare a release
 
 1. Set the version in `Sources/App/CLI.swift` and both `CFBundleVersion` and `CFBundleShortVersionString` in `Resources/Info.plist` to the same value without the `v` prefix. Keep the fork's bundle identifier `io.github.henriquebastos.escuta`.
-2. Update the pinned download version in the README. Preserve the license and historical changelog.
+2. In the README, update the pinned install commands to the new version. The first release named `escuta` adds them back to the Release binaries section, with the `escuta_vX.Y.Z_darwin_arm64.tar.gz` archive, because the README has none until then. Preserve the license and historical changelog.
 3. On an Apple Silicon Mac with macOS 26+ and Xcode 26 or later, run `./scripts/test.sh` and `./scripts/build.sh`. Check the diff and commit the release changes to `main`.
-4. Push that commit and a new version tag to the fork. Confirm that `origin` points to `henriquebastos/escuta` before running these commands. For the first fork release, use the following commands only after committing the version changes.
+4. Push that commit and a new version tag to the fork. Confirm that `origin` points to `henriquebastos/escuta` before running these commands. Use the following commands only after committing the version changes, with the new version for `vX.Y.Z`.
 
 ```sh
 git remote -v
 git push origin main
-git tag v0.15.0
-git push origin v0.15.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 The workflow resolves the tag to a commit SHA and checks out that commit on a `macos-26` runner (macOS 26, Apple silicon, Xcode 26). It verifies that the tag still points to that commit before upload and publication. It runs tests and the signed release build, and checks the version, plist versions, architecture, signature, help and doctor output with an isolated config path. It packages `escuta`, `LICENSE` and `README.md` as `escuta_vVERSION_darwin_arm64.tar.gz`, verifies its `.sha256` checksum and extracted binary, and uploads both files to a draft release before publishing. No signing secrets are required for the ad-hoc signature. These binaries are not notarized.

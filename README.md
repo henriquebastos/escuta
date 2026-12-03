@@ -42,7 +42,7 @@ On an Apple Silicon Mac with macOS 26+ and Xcode 26 or later, build the signed r
 
 ### Release binaries
 
-This fork publishes releases at [henriquebastos/escuta releases](https://github.com/henriquebastos/escuta/releases). Releases up to v0.15.0 name the binary `vo` and use the `VO_*` environment variables. No release with the name `escuta` is out yet, so install from source until then. Each release archive holds the binary, `LICENSE` and `README.md`, and has a `.sha256` checksum next to it.
+This fork publishes releases at [henriquebastos/escuta releases](https://github.com/henriquebastos/escuta/releases). Releases up to v0.15.0 name the binary `vo` and use the `VO_*` environment variables. No release with the name `escuta` is out yet, so install from source until then. Until the GitHub repository is renamed, the releases up to v0.15.0 are at [henriquebastos/vo releases](https://github.com/henriquebastos/vo/releases). Each release archive holds the binary, `LICENSE` and `README.md`, and has a `.sha256` checksum next to it.
 
 The release binary is **ad-hoc signed, not notarized by Apple**. Gatekeeper may block a quarantined download. Only if you trust the release, remove the quarantine attribute from the binary, and only when it exists.
 

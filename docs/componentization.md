@@ -1,6 +1,6 @@
 # Componentization of the vo pipeline
 
-> Escuta was named vo when this document was written. Section 7.2.7, the event contract, uses the current names. The other sections are records and keep the old names. In them, `vo` is now `escuta`, `VO_*` is `ESCUTA_*`, `vo trace` is `escuta trace`, `VoError` is `AppError`, and `Sources/vo` is `Sources/App`.
+> Escuta was named vo when this document was written. Section 7.2.7, the event contract, except its checks, uses the current names. The other sections and the checks of 7.2.7 are records and keep the old names. In them, `vo` is now `escuta`, `VO_*` is `ESCUTA_*`, `vo trace` is `escuta trace`, `vo:` is `escuta:`, `/tmp/vo-*` is `/tmp/escuta-*`, `VoError` is `AppError`, and `Sources/vo` is `Sources/App`.
 
 Status: revision 5. Henrique approved option C on 2026-12-01, and phase 1 is implemented (section 7.1), with the dependencies resolved before anything else (section 7.1.1). Phases 2 to 4 are not started. Branch `componentization`, from `main` at `f3ce6b1`.
 
