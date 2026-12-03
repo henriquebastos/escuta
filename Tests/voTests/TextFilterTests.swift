@@ -771,15 +771,17 @@ struct TextFilterPipelineTests {
         )
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let drained = DrainOutcome()
-        let outcome = try await withDeadline(seconds: 20) {
+        let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
+        let running = Task {
             try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
-                while await engine.consumed.seconds < 1.0 {
+                while await engine.consumed.seconds < 1.0, !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
                 // A loaded machine can take seconds to start the shell, which would
                 // spend the drain timeout before the filter reads anything. The engine
                 // waits meanwhile, so the file cannot end before the drain.
-                _ = try? await script.pid()
+                _ = try? await script.pid(of: filter)
+                drainStart.finish()
                 async let complete = pipeline.drain(timeout: .seconds(3))
                 // The drain stops the file source at once, and the engine then reads
                 // what the input still holds.
@@ -789,12 +791,15 @@ struct TextFilterPipelineTests {
                 await pipeline.cancel()
             })
         }
+        // The deadline starts with the drain, so the shell's start is not in it.
+        for await _ in drainStarts {}
+        let outcome = try await withDeadline(seconds: 20) { try await running.value }
         let run = try #require(outcome, "run() did not return after the drain")
         #expect(run.error == nil)
         #expect(run.lines == [["src": "the held", "dst": "the held"]])
         #expect(await drained.complete == true)
         #expect(script.exists("closed"))
-        #expect(processIsGone(try await script.pid()))
+        #expect(processIsGone(try await script.pid(of: filter)))
         // The drain ended the input before the file did.
         #expect(await engine.consumed.seconds < 29)
     }
