@@ -44,8 +44,41 @@ private struct FakeFilterScript {
         try #require(pid_t(try await waitFor("pid").trimmingCharacters(in: .newlines)))
     }
 
+    /// Wait for the script to leave `name` behind, ending in a newline, while `filter`
+    /// runs. A loaded machine can take more than 10 s to start a shell, so a running
+    /// filter gets no time limit. The wait fails once the filter has ended without the
+    /// file, or when it has not started.
+    func waitFor(_ name: String, while filter: TextFilter) async throws -> String {
+        while true {
+            // The read comes after the check, so a file written before the exit counts.
+            let ended = await filter.waitForEnd(timeout: .zero)
+            if let text = try? read(name), text.hasSuffix("\n") { return text }
+            if ended { throw FilterEndedWithoutFile(name: name) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func pid(of filter: TextFilter) async throws -> pid_t {
+        try #require(pid_t(try await waitFor("pid", while: filter).trimmingCharacters(in: .newlines)))
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+private struct FilterEndedWithoutFile: Error {
+    let name: String
+}
+
+/// Wait until `run()` has started `filter`. The run starts it after in-process checks
+/// only, so the deadline only catches a run that never starts it.
+private func waitForStart(of filter: TextFilter, seconds: Double = 30) async throws {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    // waitForEnd is true before the start and false while the filter runs.
+    while await filter.waitForEnd(timeout: .zero) {
+        guard ContinuousClock.now < deadline else { throw CancellationError() }
+        try await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -768,27 +801,33 @@ struct TextFilterPipelineTests {
 
     /// Ctrl-C's cancel stops the filter with the engine.
     @Test func cancelStopsTheFilter() async throws {
-        let script = try FakeFilterScript("echo $$ > \"$DIR/pid\"\ntrap '' TERM\nwhile :; do sleep 0.1; done")
+        // The trap comes before the pid, so a filter that wrote its pid ignores SIGTERM.
+        let script = try FakeFilterScript("trap '' TERM\necho $$ > \"$DIR/pid\"\nwhile :; do sleep 0.1; done")
         defer { script.remove() }
         let engine = ScriptedEngine(holdsStreamOpen: true)
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
-        let stopped = DrainOutcome()
+        let (outcomes, outcome) = AsyncStream<String>.makeStream()
         let run = Task {
             try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
-                guard let pid = try? await script.pid() else { return }
-                await pipeline.cancel()
-                await stopped.record(processIsGone(pid))
+                do {
+                    try await waitForStart(of: filter)
+                    let pid = try await script.pid(of: filter)
+                    // Only SIGKILL lets cancel() return, so the deadline starts with the
+                    // cancel and only catches that hang. The shell's start is not in it.
+                    let returned: Void? = try await withDeadline(seconds: 30) { await pipeline.cancel() }
+                    let state = returned == nil ? "cancel() did not return" : processIsGone(pid) ? "stopped" : "still running"
+                    outcome.yield(state)
+                } catch {
+                    outcome.yield("no pid: \(error)")
+                }
             })
         }
-        let outcome = try await withDeadline(seconds: 10) {
-            while await stopped.complete == nil {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            return await stopped.complete
-        }
+        var results = outcomes.makeAsyncIterator()
+        let result = await results.next()
         run.cancel()
-        _ = try? await run.value
-        #expect(outcome == true)
+        // A filter that cancel() did not stop also keeps run() from returning.
+        if result == "stopped" { _ = try? await run.value }
+        #expect(result == "stopped")
     }
 }
 
