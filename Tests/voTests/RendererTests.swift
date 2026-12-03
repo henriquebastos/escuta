@@ -422,6 +422,36 @@ struct RendererEventTests {
         #expect(selected.sink.records.isEmpty)
     }
 
+    @Test func flushDoesNotWaitForAStalledReaderOfTheRunsReporter() async throws {
+        let output = RecordingEventOutput(blocked: true)
+        let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        let renderer = StreamRenderer(
+            mode: .jsonl, engineName: "test-engine", sourceLang: "en-US", targetLang: "",
+            translationEnabled: false, out: FileHandle(forWritingAtPath: "/dev/null")!, events: reporter
+        )
+        await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: nil))
+        final class Done: @unchecked Sendable {
+            let lock = NSLock()
+            var value = false
+        }
+        let done = Done()
+        let flushed = Task.detached {
+            await renderer.flush()
+            done.lock.withLock { done.value = true }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !done.lock.withLock({ done.value }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let flushedInTime = done.lock.withLock { done.value }
+        #expect(reporter.finish(timeout: .milliseconds(10)) == false)
+        // Unblocked either way, so a flush that waits for the reader still ends.
+        output.unblock()
+        await flushed.value
+        #expect(flushedInTime)
+        #expect(reporter.finish(timeout: .seconds(5)))
+    }
+
     @Test func theTTYViewWritesNoRecord() async {
         let (stdout, sink) = await render(mode: .tty, selection: Set(EventType.allCases)) { renderer in
             await renderer.handle(.volatile(channel: .mic, text: "hel"))

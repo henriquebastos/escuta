@@ -91,6 +91,10 @@ actor StreamRenderer: Renderer {
     private let isSummaryView: Bool
     /// Where JSONL mode writes its segment and partial records.
     private let events: EventReporter
+    /// True for the reporter the renderer built for itself. Only that one is flushed
+    /// here. The run's reporter is flushed after `end`, and waiting for a slow stdout
+    /// reader inside this actor would hold every later event, the drain's included.
+    private let ownsEvents: Bool
 
     private var commitQueue: [Pair] = []
     private var volatileTexts: [AudioChannel: String] = [:]
@@ -121,6 +125,7 @@ actor StreamRenderer: Renderer {
         self.mode = mode
         self.out = out
         // A renderer without the run's reporter (a test) writes its records to `out`.
+        self.ownsEvents = events == nil
         self.events = events ?? EventReporter(
             output: mode == .jsonl ? FileDescriptorEventOutput(descriptor: out.fileDescriptor) : nil,
             gates: .none,
@@ -187,7 +192,7 @@ actor StreamRenderer: Renderer {
 
     func flush() async {
         for sink in sinks { await sink.flush() }
-        events.finish()
+        if ownsEvents { events.finish() }
         try? out.synchronize()
     }
 
