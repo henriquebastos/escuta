@@ -296,35 +296,6 @@ private struct FileModeOutcome: Sendable {
     let error: (any Error)?
 }
 
-/// Run `operation`, returning nil when it has not finished within `seconds`, so a
-/// regression that hangs fails its test instead of stalling the suite. A hung
-/// operation is left running.
-private func withDeadline<T: Sendable>(
-    seconds: Double,
-    _ operation: @escaping @Sendable () async throws -> T
-) async throws -> T? {
-    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
-    let work = Task {
-        do {
-            sink.yield(.success(try await operation()))
-        } catch {
-            sink.yield(.failure(error))
-        }
-    }
-    let timer = Task {
-        try? await Task.sleep(for: .seconds(seconds))
-        sink.yield(nil)
-    }
-    var iterator = results.makeAsyncIterator()
-    let first = await iterator.next() ?? nil
-    timer.cancel()
-    guard let first else {
-        work.cancel()
-        return nil
-    }
-    return try first.get()
-}
-
 private func src(_ obj: [String: Any]) -> [String: Any]? { obj["src"] as? [String: Any] }
 private func dst(_ obj: [String: Any]) -> [String: Any]? { obj["dst"] as? [String: Any] }
 private func audio(_ obj: [String: Any]) -> [String: Any]? { obj["audio"] as? [String: Any] }
@@ -584,7 +555,7 @@ struct EngineTests {
     /// An external engine is drained through its normal end of input: its stdin closes
     /// midway through the file, and the line it writes after that arrives. The fake
     /// reads at about ten times real time, so the whole file would take seconds.
-    @Test func drainClosesAnExternalEngineStdin() async throws {
+    @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vo-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -612,17 +583,26 @@ struct EngineTests {
         let drained = DrainResult()
         let progress = dir.appendingPathComponent("progress")
         let seconds = 30.0
-        let outcome = try await withDeadline(seconds: 20) {
+        let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
             let (lines, error) = try await runFileMode(engine: engine, seconds: seconds, duringRun: { pipeline in
-                while !FileManager.default.fileExists(atPath: progress.path) {
+                // A loaded machine can take many seconds to start the shell, so its
+                // first read gets no time limit. A run that fails cancels the wait.
+                while !FileManager.default.fileExists(atPath: progress.path), !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
+                drainStart.finish()
                 let started = ContinuousClock.now
                 let complete = await pipeline.drain(timeout: .seconds(3))
                 await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
             })
             return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
         }
+        // The deadline starts with the drain, so the shell's start is not in it.
+        for await _ in drainStarts {}
+        let outcome = try await withDeadline(seconds: 20) { try await running.value }
         let finished = try #require(outcome, "run() did not return after the drain")
         #expect(finished.error == nil)
         #expect(finished.texts == ["after stdin closed"])
@@ -669,7 +649,7 @@ struct EngineTests {
 
     /// The Ctrl-C drain ends an utterance-mode session midway through the file: the
     /// open utterance is sent and answered, then stdin closes and the command exits.
-    @Test func drainClosesAnExternalUtteranceEngineStdin() async throws {
+    @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalUtteranceEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vo-ext-utterance-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -696,17 +676,26 @@ struct EngineTests {
             recognizer: ExternalUtteranceRecognizer(command: script, language: "und", log: { _ in }))
         let drained = DrainResult()
         let progress = dir.appendingPathComponent("progress")
-        let outcome = try await withDeadline(seconds: 20) {
+        let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
             let (lines, error) = try await runFileMode(engine: engine, seconds: 30, duringRun: { pipeline in
-                while !FileManager.default.fileExists(atPath: progress.path) {
+                // A loaded machine can take many seconds to start the shell, so its
+                // first answer gets no time limit. A run that fails cancels the wait.
+                while !FileManager.default.fileExists(atPath: progress.path), !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
+                drainStart.finish()
                 let started = ContinuousClock.now
                 let complete = await pipeline.drain(timeout: .seconds(3))
                 await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
             })
             return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
         }
+        // The deadline starts with the drain, so the shell's start is not in it.
+        for await _ in drainStarts {}
+        let outcome = try await withDeadline(seconds: 20) { try await running.value }
         let finished = try #require(outcome, "run() did not return after the drain")
         #expect(finished.error == nil)
         let result = try #require(await drained.value)
