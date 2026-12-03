@@ -26,14 +26,18 @@ struct StderrScanTests {
     /// are for humans only, and the re-exec launcher's lost-child notice comes while the
     /// child owns stdout (docs/componentization.md, 7.2.7).
     static let allowed: [String: Int] = [
-        "Events.swift": 1,
+        // writeStandardError, its write, and the reporter's default stderr.
+        "Events.swift": 3,
         "DeviceSelection.swift": 1,
         "SessionLog.swift": 1,
         "Responsibility.swift": 1,
     ]
 
     @Test func onlyTheReporterWritesStderr() throws {
-        let writers = ["FileHandle.standardError", "fputs(", "write(STDERR_FILENO", "write(2,", "emitProgress(", "emitTrace("]
+        let writers = [
+            "FileHandle.standardError", "fputs(", "write(STDERR_FILENO", "write(2,", "writeStandardError",
+            "emitProgress(", "emitTrace(",
+        ]
         var found: [String: Int] = [:]
         for (name, lines) in try sources() {
             for line in lines where writers.contains(where: { line.contains($0) }) {
@@ -41,6 +45,18 @@ struct StderrScanTests {
             }
         }
         #expect(found == Self.allowed)
+    }
+
+    /// A message never carries the prefix itself, because the reporter adds it and
+    /// `toolName` is the one place that names the tool.
+    @Test func noLiteralStartsWithThePrefix() throws {
+        var found: [String] = []
+        for (name, lines) in try sources() {
+            for line in lines where line.contains("\"vo: ") {
+                found.append("\(name): \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        #expect(found.isEmpty, "\(found)")
     }
 
     /// Every code a source names is in the code tables of the contract.

@@ -339,7 +339,7 @@ struct Pipeline {
         // file that never got a format because the engine got no audio.
         let events = events
         let recordings = try await recordAudio?.open(notice: {
-            events(.warning("recording-stopped", $0, hint: "Free disk space, or record a shorter run. The transcription goes on."))
+            events(.warning("recording-stopped", $0, hint: "Free disk space, or record a shorter run."))
         }) ?? [:]
         await recorders.register(recordings.values)
         do {

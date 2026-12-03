@@ -665,7 +665,7 @@ Each `warning` and `error` record has a stable code, and each stderr notice ends
 | `speaker-app-not-installed` | warning | A `--speaker-app` value names no installed app. | Check the name or bundle ID. vo still follows matching processes. |
 | `voice-processing-unavailable` | warning | `--voice-processing` could not be turned on. | None. The mic runs without echo cancellation. |
 | `tap-exclude-pid-unknown` | warning | A pid in `VO_TAP_EXCLUDE_PIDS` has no audio process yet. | Start the player before vo. |
-| `recording-stopped` | warning | A `--record-audio` file reached the 4 GB WAV limit, or a write failed. | Free disk space. The transcription goes on. |
+| `recording-stopped` | warning | A `--record-audio` file reached the 4 GB WAV limit, or a write failed. The transcription goes on. | Free disk space, or record a shorter run. |
 | `stdin-partial-sample` | warning | stdin ended inside a 16-bit sample. | Send whole s16le samples. |
 | `translation-stalled` | warning | The translation made no progress, so vo restarts its session. | None, unless it repeats. |
 | `summary-chunk-failed` | warning | Apple Intelligence failed on a part of the summary, so that part is skipped. | None. |
