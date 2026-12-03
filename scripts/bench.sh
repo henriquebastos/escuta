@@ -4,7 +4,7 @@
 # live latency from a run paced at real time (ESCUTA_TRACE_REALTIME).
 #
 # Usage: scripts/bench.sh [--cold] [--engine-option KEY=VALUE]... [--sweep KEY=V1,V2,...]
-#   --cold           remove the debug binary's CoreML compile cache first, so the
+#   --cold           remove the binary's CoreML compile cache first, so the
 #                    first parakeet run pays the on-device model compile again.
 #   --engine-option  pass KEY=VALUE to every parakeet run. Repeatable. apple has no
 #                    options, so it never gets one.
@@ -86,7 +86,14 @@ if [ -z "$SWEEP" ] || [ ! -f "$WORK/en-US.wav" ] || [ ! -f "$WORK/pt-BR.wav" ]; 
 fi
 
 if [ "$COLD" = 1 ]; then
-    rm -rf "$HOME/Library/Caches/io.github.henriquebastos.escuta/com.apple.e5rt.e5bundlecache"
+    # Core ML keeps the compiled models under the bundle id of a binary with an
+    # embedded Info.plist (scripts/build.sh), else under the executable name.
+    if otool -l "$BENCH_BIN" | grep -q __info_plist; then
+        CACHE_NAME=io.github.henriquebastos.escuta
+    else
+        CACHE_NAME="$(basename "$BENCH_BIN")"
+    fi
+    rm -rf "$HOME/Library/Caches/$CACHE_NAME/com.apple.e5rt.e5bundlecache"
 fi
 
 # Prints "min median max" of the numbers on stdin, or "n/a".
