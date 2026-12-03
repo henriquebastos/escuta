@@ -87,9 +87,11 @@ fi
 
 if [ "$COLD" = 1 ]; then
     # Core ML keeps the compiled models under the bundle id of a binary with an
-    # embedded Info.plist (scripts/build.sh), else under the executable name.
-    if otool -l "$BENCH_BIN" | grep -q __info_plist; then
-        CACHE_NAME=io.github.henriquebastos.escuta
+    # embedded Info.plist (scripts/build.sh), else under the executable name. grep
+    # reads all of otool's output, because grep -q would exit early and, under
+    # pipefail, otool's SIGPIPE would pick the wrong folder.
+    if otool -l "$BENCH_BIN" | grep __info_plist >/dev/null; then
+        CACHE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ROOT/Resources/Info.plist")"
     else
         CACHE_NAME="$(basename "$BENCH_BIN")"
     fi
