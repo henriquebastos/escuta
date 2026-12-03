@@ -34,7 +34,7 @@ struct DoctorAudioProcessTests {
     @Test func doctorLeavesOutOnlyItsOwnProcess() throws {
         let pids = try #require(try json(report(speakerApps: []))["processes"] as? [[String: Any]]).map { $0["pid"] as? Int }
         #expect(!pids.contains(40))
-        // An excluded pid, as from VO_TAP_EXCLUDE_PIDS, is a real process and stays listed.
+        // An excluded pid, as from ESCUTA_TAP_EXCLUDE_PIDS, is a real process and stays listed.
         #expect(pids.contains(30))
     }
 

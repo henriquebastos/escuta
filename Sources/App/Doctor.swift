@@ -151,7 +151,7 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
         processes: listAudioProcesses(),
         responsibleLookup: responsibleProcessLookupAvailable,
         speakerApps: speakerApps,
-        excluded: Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        excluded: Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["ESCUTA_TAP_EXCLUDE_PIDS"])).union([getpid()]),
         ownPID: getpid(),
         isInstalled: { isInstalledApp(bundleID: $0) }
     )

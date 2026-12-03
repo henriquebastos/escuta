@@ -17,7 +17,7 @@ private final class CollectingInputAnalyzer: InputAnalyzer {
     func analyze(_ window: InputWindow) { windows.append(window) }
 }
 
-/// The `VO_TRACE_VAD` fields of every window a segmenter scored, as `VADTraceAnalyzer`
+/// The `ESCUTA_TRACE_VAD` fields of every window a segmenter scored, as `VADTraceAnalyzer`
 /// formats them.
 private final class CollectingVADFields: WindowAnalyzer, @unchecked Sendable {
     private let lock = NSLock()
@@ -82,7 +82,7 @@ private struct KeepingEngine: TranscriptionEngine {
 }
 
 /// Utterance engine whose segmenter is the real `DetectorSegmenter` with a scripted
-/// detector, and whose window analyzer collects the `VO_TRACE_VAD` fields.
+/// detector, and whose window analyzer collects the `ESCUTA_TRACE_VAD` fields.
 private struct VADFieldsEngine: TranscriptionEngine {
     static let optionSchema: [EngineOptionSpec] = []
     let name = "parakeet"
@@ -185,12 +185,12 @@ private func floatBuffer(_ samples: [Float], sampleRate: Double = 16000) -> AVAu
     return buffer
 }
 
-/// The `VO_TRACE_LEVEL` line a window of `samples` starting at `start` must give.
+/// The `ESCUTA_TRACE_LEVEL` line a window of `samples` starting at `start` must give.
 private func expectedLine(engine: String, channel: String, start: Double, samples: some Collection<Float>) -> String {
     "vo trace level: engine=\(engine) channel=\(channel) " + levelTraceFields(start: start, frame: Array(samples))
 }
 
-@Suite("Level of the engine input (VO_TRACE_LEVEL)")
+@Suite("Level of the engine input (ESCUTA_TRACE_LEVEL)")
 struct LevelTraceTests {
     @Test func levelFieldsAreTheVADFieldsWithoutTheProbability() {
         let frames: [[Float]] = [
@@ -338,7 +338,7 @@ struct LevelTraceTests {
         #expect(on.inputAnalysisFactory(channel: .file)(format)?.windowFrames == 512)
     }
 
-    /// At 16 kHz the level line and the `VO_TRACE_VAD` line of the real segmenter give
+    /// At 16 kHz the level line and the `ESCUTA_TRACE_VAD` line of the real segmenter give
     /// the same start and rms for every window, the partial last one included.
     @Test func levelEqualsTheVADTraceRMSAt16k() async throws {
         let engine = VADFieldsEngine()

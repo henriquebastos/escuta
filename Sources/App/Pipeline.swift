@@ -1226,10 +1226,10 @@ func singleLine(_ text: String) -> String {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
-/// `VO_TRACE_REALTIME=1` feeds `--input` at real time and traces, per segment, the
+/// `ESCUTA_TRACE_REALTIME=1` feeds `--input` at real time and traces, per segment, the
 /// wall-clock time from end of speech to the finalized line. This is the same live
 /// latency for every engine, which the faster-than-real-time file mode cannot show.
-let realtimeTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_REALTIME"] == "1"
+let realtimeTraceEnabled = ProcessInfo.processInfo.environment["ESCUTA_TRACE_REALTIME"] == "1"
 
 /// Wall clock of a paced file run. The origin is taken when the first buffer is fed,
 /// after the engine is ready, so warm-up does not count as latency.

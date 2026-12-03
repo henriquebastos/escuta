@@ -13,13 +13,13 @@
 # Env: VO (binary, default .build/debug/escuta), VO_CORPUS (the audio, default
 #      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
 #
-# Each clip runs once unpaced under VO_TRACE=1, for the text and the cuts, and once
-# under VO_TRACE=1 VO_TRACE_REALTIME=1, for latency. Outputs go to
+# Each clip runs once unpaced under ESCUTA_TRACE=1, for the text and the cuts, and once
+# under ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1, for latency. Outputs go to
 # $VO_BENCH_DIR/<label>/, never to the repository. The report covers this label. To
 # compare configs, pass several label directories to the helper:
 #   scripts/bench-corpus.py docs/bench/corpus.json /tmp/vo-bench-corpus/{a,b}
 # The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it.
-# VO_CONFIG points at a file that does not exist, so a user config never changes the
+# ESCUTA_CONFIG points at a file that does not exist, so a user config never changes the
 # numbers.
 set -euo pipefail
 
@@ -44,8 +44,8 @@ while [ $# -gt 0 ]; do
 done
 OUT="$WORK/$LABEL"
 mkdir -p "$OUT"
-export VO_CONFIG="$WORK/no-config.json"
-rm -f "$VO_CONFIG"
+export ESCUTA_CONFIG="$WORK/no-config.json"
+rm -f "$ESCUTA_CONFIG"
 
 # "<file id> <lang>" for every clip and every variant of a clip.
 clips() {
@@ -63,10 +63,10 @@ clips | while read -r clip lang; do
     fi
     echo "  $clip" >&2
     # `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
-    env VO_TRACE=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+    env ESCUTA_TRACE=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
         --input "$wav" --json > "$OUT/$clip.jsonl" 2> "$OUT/$clip.err" < /dev/null
     if [ "$PACED" = 1 ]; then
-        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
             --input "$wav" --json > "$OUT/$clip.paced.jsonl" 2> "$OUT/$clip.paced.err" < /dev/null
     fi
 done

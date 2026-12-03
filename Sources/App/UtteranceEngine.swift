@@ -227,7 +227,7 @@ actor LoadOnce<Value: Sendable> {
 
 // MARK: - Session loop
 
-/// Per-utterance timing written to stderr under `VO_TRACE=1`.
+/// Per-utterance timing written to stderr under `ESCUTA_TRACE=1`.
 struct UtteranceTrace: Sendable {
     let utterance: Utterance
     /// End of speech on the input timeline. The last token's end when the recognizer
@@ -243,7 +243,7 @@ struct UtteranceTrace: Sendable {
     /// time and the cut is followed by recognition.
     var estimatedLiveLatency: Double { silenceWait + recognizeSeconds }
 
-    /// The `utterance` record, whose stderr line is the `VO_TRACE` line.
+    /// The `utterance` record, whose stderr line is the `ESCUTA_TRACE` line.
     func event(engine: String, channel: AudioChannel) -> Event {
         Event(
             type: .utterance,

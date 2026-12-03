@@ -43,7 +43,7 @@ final class WindowAnalysis {
 }
 
 /// Reports the `vad` record of each window. Its stderr line, shown with
-/// `VO_TRACE_VAD=1`, is the `vo trace vad:` line that vo-dictate reads for its level
+/// `ESCUTA_TRACE_VAD=1`, is the `vo trace vad:` line that vo-dictate reads for its level
 /// meter, about 31 lines a second per channel.
 struct VADTraceAnalyzer: WindowAnalyzer {
     let engine: String
@@ -66,15 +66,15 @@ struct VADTraceAnalyzer: WindowAnalyzer {
     }
 }
 
-/// The fields of one `VO_TRACE_VAD` line. `rms` comes last so that readers of the older
+/// The fields of one `ESCUTA_TRACE_VAD` line. `rms` comes last so that readers of the older
 /// `start=` and `p=` fields keep working, and it is the linear RMS of the window the
 /// detector scored, so a level meter can follow the same 32 ms windows.
 func vadTraceFields(start: Double, probability: Double, frame: [Float]) -> String {
     String(format: "start=%.3f p=%.3f rms=%.5f", start, probability, windowRMS(frame))
 }
 
-/// Linear RMS of a window, from 0 to 1 for samples in that range. `VO_TRACE_VAD` and
-/// `VO_TRACE_LEVEL` share it, so the two lines give the same level for the same window.
+/// Linear RMS of a window, from 0 to 1 for samples in that range. `ESCUTA_TRACE_VAD` and
+/// `ESCUTA_TRACE_LEVEL` share it, so the two lines give the same level for the same window.
 func windowRMS(_ frame: [Float]) -> Float {
     (frame.reduce(0) { $0 + $1 * $1 } / Float(max(frame.count, 1))).squareRoot()
 }
@@ -102,7 +102,7 @@ protocol InputAnalyzer {
 /// resampler task, which builds it only when an analyzer is on, so an off analyzer
 /// frames nothing.
 final class InputAnalysis {
-    /// The Silero window, so that at 16 kHz a window here is the window `VO_TRACE_VAD`
+    /// The Silero window, so that at 16 kHz a window here is the window `ESCUTA_TRACE_VAD`
     /// reports, 512 samples.
     static let windowSeconds = 0.032
 
@@ -134,7 +134,7 @@ final class InputAnalysis {
     }
 
     /// End of input. A partial last window is still analyzed, as the segmenter scores
-    /// its partial last frame, so the level and `VO_TRACE_VAD` end on the same window.
+    /// its partial last frame, so the level and `ESCUTA_TRACE_VAD` end on the same window.
     func finish() {
         if !pending.isEmpty { emit() }
     }
@@ -166,7 +166,7 @@ private func channelZeroSamples(_ buffer: AVAudioPCMBuffer) -> [Float]? {
 
 /// Reports the `level` record of every 32 ms window of each channel's engine input,
 /// with every engine, so a HUD can show a level meter. Its stderr line, shown with
-/// `VO_TRACE_LEVEL=1`, is the `vo trace level:` line.
+/// `ESCUTA_TRACE_LEVEL=1`, is the `vo trace level:` line.
 struct LevelTraceAnalyzer: InputAnalyzer {
     let engine: String
     let channel: AudioChannel
@@ -183,7 +183,7 @@ struct LevelTraceAnalyzer: InputAnalyzer {
     }
 }
 
-/// The fields of one `VO_TRACE_LEVEL` line, in the format of `VO_TRACE_VAD` without the
+/// The fields of one `ESCUTA_TRACE_LEVEL` line, in the format of `ESCUTA_TRACE_VAD` without the
 /// probability.
 func levelTraceFields(start: Double, frame: [Float]) -> String {
     String(format: "start=%.3f rms=%.5f", start, windowRMS(frame))

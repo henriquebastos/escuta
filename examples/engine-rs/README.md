@@ -108,7 +108,7 @@ ffmpeg -v error -i /tmp/x.wav -f s16le -ac 1 -ar 16000 - | cargo run --release -
 
 stderr gets one line per utterance with the cut reason, the VAD bounds, the silence the VAD waited for (`wait_ms`), the decode time (`asr_ms`) and their sum (`est_live_ms`), the end-of-speech-to-line latency a live stream would see. `lag_ms` measures the same from the wall clock, and is only meaningful when stdin is paced at real time starting once the model is ready. `ffmpeg -re` delivers audio ahead of real time and makes it read low. On this example, `wait_ms` is 480 for each pause, and `asr_ms` is about 110 to 130 for Parakeet, 500 for Whisper large-v3-turbo-q5_0 with `--lang en-US`, and 980 with `--lang und`.
 
-In utterance mode, the stderr line of each record has its span, its sample count, whether the recognizer heard anything (`heard`), and the decode time (`asr_ms`). vo writes the cut and the silence wait in its own `VO_TRACE=1` lines.
+In utterance mode, the stderr line of each record has its span, its sample count, whether the recognizer heard anything (`heard`), and the decode time (`asr_ms`). vo writes the cut and the silence wait in its own `ESCUTA_TRACE=1` lines.
 
 ## With vo
 

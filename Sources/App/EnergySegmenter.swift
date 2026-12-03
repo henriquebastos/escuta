@@ -44,7 +44,7 @@ func windowDecibels(_ samples: [Float]) -> Double {
     return meanSquare > 0 ? 10 * log10(meanSquare) : -.infinity
 }
 
-/// The score `UtteranceSegmenter` and `VO_TRACE_VAD` see for a level: 0 at -100 dBFS and
+/// The score `UtteranceSegmenter` and `ESCUTA_TRACE_VAD` see for a level: 0 at -100 dBFS and
 /// below, 1 at 0 dBFS, linear in between. A score keeps the 0 to 1 range of a speech
 /// probability, and its order is the order of the levels, so the forced cut still finds
 /// the quietest window.

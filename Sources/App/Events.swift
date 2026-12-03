@@ -111,13 +111,13 @@ enum NoticeLevel: String, Sendable {
 
 /// The variable that makes stderr show a trace.
 enum TraceGate: Sendable {
-    /// `VO_TRACE=1`
+    /// `ESCUTA_TRACE=1`
     case trace
-    /// `VO_TRACE_VAD=1`
+    /// `ESCUTA_TRACE_VAD=1`
     case vad
-    /// `VO_TRACE_LEVEL=1`
+    /// `ESCUTA_TRACE_LEVEL=1`
     case level
-    /// `VO_TRACE_REALTIME=1`
+    /// `ESCUTA_TRACE_REALTIME=1`
     case realtime
 }
 
@@ -133,10 +133,10 @@ struct TraceGates: Sendable, Equatable {
     static var environment: TraceGates {
         let environment = ProcessInfo.processInfo.environment
         return TraceGates(
-            trace: environment["VO_TRACE"] == "1",
-            vad: environment["VO_TRACE_VAD"] == "1",
-            level: environment["VO_TRACE_LEVEL"] == "1",
-            realtime: environment["VO_TRACE_REALTIME"] == "1"
+            trace: environment["ESCUTA_TRACE"] == "1",
+            vad: environment["ESCUTA_TRACE_VAD"] == "1",
+            level: environment["ESCUTA_TRACE_LEVEL"] == "1",
+            realtime: environment["ESCUTA_TRACE_REALTIME"] == "1"
         )
     }
 
@@ -259,7 +259,7 @@ extension Event {
         )
     }
 
-    /// A channel can take speech. `trace` is the `VO_TRACE` ready line, which a live
+    /// A channel can take speech. `trace` is the `ESCUTA_TRACE` ready line, which a live
     /// channel writes here and a file channel when its engine is ready.
     static func ready(channel: AudioChannel, seconds: Double, sessionStart: Date, trace: String?) -> Event {
         Event(
@@ -292,7 +292,7 @@ extension Event {
         )
     }
 
-    /// One of the other `VO_TRACE` timings, as a `trace` record with `name`.
+    /// One of the other `ESCUTA_TRACE` timings, as a `trace` record with `name`.
     static func trace(_ name: String, channel: AudioChannel? = nil, fields: [String: EventValue] = [:], line: String) -> Event {
         var fields = fields
         fields["name"] = .string(name)
@@ -300,7 +300,7 @@ extension Event {
     }
 
     /// The engine of a file run finished its warm-up. Its line is the file ready line
-    /// of `VO_TRACE`, which `scripts/bench.sh` reads.
+    /// of `ESCUTA_TRACE`, which `scripts/bench.sh` reads.
     static func engineReady(engine: String, channel: AudioChannel, seconds: Double) -> Event {
         .trace(
             "engine-ready",
@@ -310,7 +310,7 @@ extension Event {
     }
 
     /// The wall-clock time from the end of a segment's speech to its line, with
-    /// `VO_TRACE_REALTIME=1`.
+    /// `ESCUTA_TRACE_REALTIME=1`.
     static func latency(engine: String, channel: AudioChannel, end: Double, latency: Double, eof: Bool, text: String) -> Event {
         Event(
             type: .latency,

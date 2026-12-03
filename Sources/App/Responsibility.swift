@@ -20,7 +20,7 @@ nonisolated(unsafe) private var disclaimedChildPID: pid_t = 0
 
 enum Responsibility {
     // Set on the spawned child so it does not spawn yet another copy.
-    private static let guardKey = "VO_DISCLAIMED"
+    private static let guardKey = "ESCUTA_DISCLAIMED"
 
     /// Re-launch vo as its own responsible process so the Microphone / Speech /
     /// Audio Recording prompts attach to vo rather than the host terminal.

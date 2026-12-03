@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bench vo's engines on the same generated speech, per engine and language:
 # text per sentence, whole-file wall time, start-up times (prepare + ready), and
-# live latency from a run paced at real time (VO_TRACE_REALTIME).
+# live latency from a run paced at real time (ESCUTA_TRACE_REALTIME).
 #
 # Usage: scripts/bench.sh [--cold] [--engine-option KEY=VALUE]... [--sweep KEY=V1,V2,...]
 #   --cold           remove the debug binary's CoreML compile cache first, so the
@@ -14,7 +14,7 @@
 #                    when they are missing.
 # Env: VO (binary, default .build/debug/escuta), VO_BENCH_DIR (work dir, default
 #      /tmp/vo-bench), VO_BENCH_RUNS (unpaced runs per pair, default 3).
-# The WAVs stay in the work dir; nothing is written to the repository. VO_CONFIG
+# The WAVs stay in the work dir; nothing is written to the repository. ESCUTA_CONFIG
 # points at a file that does not exist, so a user config never changes the numbers.
 set -euo pipefail
 
@@ -35,11 +35,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 mkdir -p "$WORK"
-export VO_CONFIG="$WORK/no-config.json"
+export ESCUTA_CONFIG="$WORK/no-config.json"
 # stdout carries typed records. Only the segments count, and a record from before the
 # types has none.
 SEGMENTS='select((.type // "segment") == "segment")'
-rm -f "$VO_CONFIG"
+rm -f "$ESCUTA_CONFIG"
 
 # Sentences per WAV. A run that finalizes more segments split a sentence, and one
 # that finalizes fewer merged two.
@@ -123,7 +123,7 @@ if [ -n "$SWEEP" ]; then
     for lang in en-US pt-BR; do
         for value in $(echo "${SWEEP#*=}" | tr ',' ' '); do
             tag="sweep-$key-$value-$lang"
-            env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
+            env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
                 ${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"} --engine-option "$key=$value" \
                 --input "$WORK/$lang.wav" --json > "$WORK/$tag.jsonl" 2> "$WORK/$tag.err"
             segments=$(jq -c "$SEGMENTS" "$WORK/$tag.jsonl" | wc -l | tr -d ' ')
@@ -162,7 +162,7 @@ for lang in en-US pt-BR; do
         opts=()
         [ "$engine" = parakeet ] && opts=(${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"})
         for run in $(seq 1 "$RUNS"); do
-            /usr/bin/time -p env VO_TRACE=1 "$VO" --engine "$engine" --src "$lang" \
+            /usr/bin/time -p env ESCUTA_TRACE=1 "$VO" --engine "$engine" --src "$lang" \
                 ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.$run.jsonl" 2> "$WORK/$tag.$run.err"
             wall=$(awk '/^real/ {print $2}' "$WORK/$tag.$run.err")
             prepare=$(grep 'prepare=' "$WORK/$tag.$run.err" | field prepare)
@@ -173,7 +173,7 @@ for lang in en-US pt-BR; do
         echo "- text:"
         jq -r "$SEGMENTS"' | "  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
 
-        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
             ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"
         latency=$(grep 'realtime' "$WORK/$tag.paced.err" | grep 'eof=false' | field latency | stats)
         eof=$(grep 'realtime' "$WORK/$tag.paced.err" | grep -c 'eof=true' || true)

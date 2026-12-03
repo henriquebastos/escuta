@@ -41,7 +41,7 @@ func speakerApp(of process: AudioProcess, in apps: [String]) -> String? {
 }
 
 /// The pids a speaker-app tap mixes, sorted. `excluded` holds vo itself and
-/// `VO_TAP_EXCLUDE_PIDS`, which never reach the speaker channel.
+/// `ESCUTA_TAP_EXCLUDE_PIDS`, which never reach the speaker channel.
 func speakerAppPIDs(_ processes: [AudioProcess], apps: [String], excluding excluded: Set<pid_t>) -> [pid_t] {
     processes
         .filter { !excluded.contains($0.pid) && speakerApp(of: $0, in: apps) != nil }
@@ -192,7 +192,7 @@ final class SpeakerApps: @unchecked Sendable {
     init(
         apps: [String],
         labels: [String]? = nil,
-        excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["ESCUTA_TAP_EXCLUDE_PIDS"])).union([getpid()]),
         listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
         progress: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
@@ -234,7 +234,7 @@ final class SpeakerApps: @unchecked Sendable {
 
     /// Says which app started the new pids, and what the speaker channel does. After a
     /// live update, `tapped` is every pid the tap now mixes and `seconds` the time the
-    /// update took, for the `VO_TRACE` line.
+    /// update took, for the `ESCUTA_TRACE` line.
     func announce(_ addition: SpeakerAppsAddition, rebuilding: Bool, tapped: [pid_t] = [], seconds: Double? = nil) {
         let what = "\(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
         if rebuilding {
@@ -288,7 +288,7 @@ final class SpeakerApps: @unchecked Sendable {
         )
     }
 
-    /// Seconds from the last process change to now, for the `VO_TRACE` line of the
+    /// Seconds from the last process change to now, for the `ESCUTA_TRACE` line of the
     /// first buffer after a rebuild. Nil when no change caused the current tap.
     func takeSecondsSinceChange() -> Double? {
         lock.withLock {

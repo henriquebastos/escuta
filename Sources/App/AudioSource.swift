@@ -673,18 +673,18 @@ final class FileSource: @unchecked Sendable {
     }
 }
 
-/// Parses `VO_TAP_EXCLUDE_PIDS`, a comma-separated pid list, ignoring blanks and junk.
+/// Parses `ESCUTA_TAP_EXCLUDE_PIDS`, a comma-separated pid list, ignoring blanks and junk.
 func parseTapExcludedPIDs(_ value: String?) -> [pid_t] {
     guard let value else { return [] }
     return value.split(separator: ",").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }.filter { $0 > 0 }
 }
 
-/// The Core Audio process objects of the pids in `VO_TAP_EXCLUDE_PIDS`. A test harness
+/// The Core Audio process objects of the pids in `ESCUTA_TAP_EXCLUDE_PIDS`. A test harness
 /// sets it to a player that plays the user's lines out loud, so the mic hears them and
 /// the speaker tap does not, as with headphones. A pid that Core Audio does not know
 /// yet (a process that has not opened audio output) is reported and skipped.
 private func tapExcludedProcesses() -> [AudioObjectID] {
-    parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"]).compactMap { pid in
+    parseTapExcludedPIDs(ProcessInfo.processInfo.environment["ESCUTA_TAP_EXCLUDE_PIDS"]).compactMap { pid in
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -700,7 +700,7 @@ private func tapExcludedProcesses() -> [AudioObjectID] {
         guard status == noErr, object != kAudioObjectUnknown else {
             report(.warning(
                 "tap-exclude-pid-unknown",
-                "VO_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, so it is not excluded.",
+                "ESCUTA_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, so it is not excluded.",
                 hint: "Start the player before vo.",
                 channel: .speaker))
             return nil

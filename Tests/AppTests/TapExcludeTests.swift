@@ -1,7 +1,7 @@
 import Testing
 @testable import App
 
-@Suite("VO_TAP_EXCLUDE_PIDS")
+@Suite("ESCUTA_TAP_EXCLUDE_PIDS")
 struct TapExcludeTests {
     @Test func unsetMeansNoExclusion() {
         #expect(parseTapExcludedPIDs(nil) == [])

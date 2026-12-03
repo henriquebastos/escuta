@@ -73,7 +73,7 @@ jobs:
           VERSION="${TAG#v}"
           BIN="$(swift build -c release --arch arm64 --show-bin-path)/escuta"
           STAGE="$(mktemp -d "$RUNNER_TEMP/escuta-release.XXXXXX")"
-          export VO_CONFIG="$STAGE/missing-config.json"
+          export ESCUTA_CONFIG="$STAGE/missing-config.json"
           test "$("$BIN" --version)" = "$VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)" = "$VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)" = "$VERSION"

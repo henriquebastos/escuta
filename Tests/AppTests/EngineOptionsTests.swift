@@ -254,10 +254,10 @@ struct EngineOptionsTests {
         #expect(engineConfigFilePath(environment: [:], homeDirectory: home) == "/Users/someone/.config/vo/config.json")
         #expect(engineConfigFilePath(environment: ["XDG_CONFIG_HOME": "/x"], homeDirectory: home) == "/x/vo/config.json")
         #expect(engineConfigFilePath(
-            environment: ["XDG_CONFIG_HOME": "/x", "VO_CONFIG": "/y/vo.json"], homeDirectory: home) == "/y/vo.json")
+            environment: ["XDG_CONFIG_HOME": "/x", "ESCUTA_CONFIG": "/y/vo.json"], homeDirectory: home) == "/y/vo.json")
         // Empty counts as unset, as with ${VAR:-default}.
         #expect(engineConfigFilePath(
-            environment: ["XDG_CONFIG_HOME": "", "VO_CONFIG": ""], homeDirectory: home) == "/Users/someone/.config/vo/config.json")
+            environment: ["XDG_CONFIG_HOME": "", "ESCUTA_CONFIG": ""], homeDirectory: home) == "/Users/someone/.config/vo/config.json")
     }
 
     // MARK: Command line errors
