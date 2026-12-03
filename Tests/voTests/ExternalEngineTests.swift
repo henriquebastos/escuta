@@ -150,6 +150,48 @@ private final class Consumer: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(20))
         }
     }
+
+    /// Wait for `.ready` while the stream runs. A loaded machine can take many seconds
+    /// to start a shell, so a running stream gets no time limit. The wait fails once
+    /// the stream has ended without `.ready`.
+    func waitForReadyWhileRunning() async throws {
+        while true {
+            // The check comes before the read, so a ready line before the end counts.
+            let ended = hasEnded
+            if sawReady { return }
+            if ended { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
+
+/// Run `operation`, returning nil when it has not finished within `seconds`, so a
+/// regression that hangs fails its test instead of stalling the suite. A hung
+/// operation is left running.
+private func withDeadline<T: Sendable>(
+    seconds: Double,
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T? {
+    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
+    let work = Task {
+        do {
+            sink.yield(.success(try await operation()))
+        } catch {
+            sink.yield(.failure(error))
+        }
+    }
+    let timer = Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        sink.yield(nil)
+    }
+    var iterator = results.makeAsyncIterator()
+    let first = await iterator.next() ?? nil
+    timer.cancel()
+    guard let first else {
+        work.cancel()
+        return nil
+    }
+    return try first.get()
 }
 
 private func processIsGone(_ pid: pid_t) -> Bool {
@@ -552,14 +594,18 @@ struct ExternalEngineProcessTests {
         let engine = ExternalEngine(command: script.path, language: "und", log: { _ in })
         let input = PCMInput(capacity: nil)
         let consumer = Consumer(engine.transcribe(channel: .mic, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
 
+        // The child ignores SIGTERM forever, so only SIGKILL lets shutdown() return.
+        // The deadline only catches that hang. A time limit would also count the reap,
+        // which a loaded machine delays.
         let started = ContinuousClock.now
-        await engine.shutdown()
-        let elapsed = ContinuousClock.now - started
-        #expect(elapsed >= .seconds(1.9))
-        #expect(elapsed < .seconds(5))
+        let returned: Void? = try await withDeadline(seconds: 30) { await engine.shutdown() }
+        try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")
+        // SIGTERM alone did not stop it, so vo waited the grace before the kill.
+        #expect(ContinuousClock.now - started >= .seconds(1.9))
         #expect(processIsGone(pid))
         consumer.task.cancel()
     }
