@@ -91,9 +91,10 @@ final class MicCapture: @unchecked Sendable {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
             } catch {
-                FileHandle.standardError.write(Data(
-                    "vo: warning: voice processing unavailable on mic input, continuing without echo cancellation (\(error.localizedDescription))\n".utf8
-                ))
+                report(.warning(
+                    "voice-processing-unavailable",
+                    "Voice processing is unavailable on mic input, so vo continues without echo cancellation (\(error.localizedDescription)).",
+                    channel: .mic))
             }
         }
 
@@ -688,7 +689,11 @@ private func tapExcludedProcesses() -> [AudioObjectID] {
             UInt32(MemoryLayout<pid_t>.size), &qualifier, &size, &object
         )
         guard status == noErr, object != kAudioObjectUnknown else {
-            emitProgress("VO_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, not excluded")
+            report(.warning(
+                "tap-exclude-pid-unknown",
+                "VO_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, so it is not excluded.",
+                hint: "Start the player before vo.",
+                channel: .speaker))
             return nil
         }
         return object

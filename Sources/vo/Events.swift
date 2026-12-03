@@ -214,6 +214,18 @@ func formatEventTimestamp(_ date: Date) -> String {
 // MARK: - Common events
 
 extension Event {
+    /// The text of its stderr lines, without the notice prefix, level and code. Tests
+    /// read it.
+    var text: String {
+        stderr.map { line in
+            switch line {
+            case .notice(_, let message, _): message
+            case .trace(_, let line): line
+            case .child(let line): line
+            }
+        }.joined(separator: "\n")
+    }
+
     static func warning(_ code: String, _ message: String, hint: String? = nil, channel: AudioChannel? = nil) -> Event {
         var fields: [String: EventValue] = ["code": .string(code), "message": .string(message)]
         if let hint { fields["hint"] = .string(hint) }
@@ -271,6 +283,7 @@ final class EventReporter: @unchecked Sendable {
     let writesStdout: Bool
 
     private let stderr: @Sendable (String) -> Void
+    private let observer: (@Sendable (Event) -> Void)?
     private let levelCapacity: Int
     private let condition = NSCondition()
     // Guarded by `condition`.
@@ -284,15 +297,17 @@ final class EventReporter: @unchecked Sendable {
 
     /// `output` nil reports on stderr only (the TTY view, `--doctor`, tests). With
     /// `holdsUntilSession`, records before `session` or a startup `error` wait, so
-    /// `session` is the first record.
+    /// `session` is the first record. `observer` sees every event, for tests.
     init(
         output: EventOutput?,
         selection: Set<EventType> = EventType.defaultSelection,
         gates: TraceGates = .environment,
         holdsUntilSession: Bool = true,
         levelCapacity: Int = 64,
-        stderr: @escaping @Sendable (String) -> Void = writeStandardError
+        stderr: @escaping @Sendable (String) -> Void = writeStandardError,
+        observer: (@Sendable (Event) -> Void)? = nil
     ) {
+        self.observer = observer
         self.selection = selection.union([.end])
         self.gates = gates
         self.writesStdout = output != nil
@@ -320,6 +335,7 @@ final class EventReporter: @unchecked Sendable {
     var levelsDropped: Int { condition.withLock { droppedLevels } }
 
     func report(_ event: Event) {
+        observer?(event)
         for line in event.stderr {
             if let rendered = line.rendered(gates: gates) { stderr(rendered) }
         }

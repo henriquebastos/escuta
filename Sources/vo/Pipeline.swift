@@ -862,7 +862,7 @@ struct Pipeline {
         let worker = TranslationWorker(
             makeBackend: { SessionTranslationBackend(source: sourceLang, target: targetLang) },
             onResult: { await renderer.handle(.translated(seq: $0.seq, target: $0.text)) },
-            onNotice: { emitProgress($0) }
+            onNotice: { report(.warning("translation-stalled", $0)) }
         )
         return Task { await worker.run(chunks: chunkSeq) }
     }

@@ -40,7 +40,7 @@ enum Responsibility {
         // builds, so it stays silent.
         guard hasEmbeddedInfoPlist() else { return }
         guard let exePath = executablePath() else {
-            warn("could not resolve its own path; continuing under the terminal's identity")
+            warn("vo could not resolve its own path")
             return
         }
 
@@ -50,19 +50,19 @@ enum Responsibility {
         // means this macOS lacks it.
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         guard let symbol = dlsym(rtldDefault, "responsibility_spawnattrs_setdisclaim") else {
-            warn("the responsibility API is unavailable on this macOS; continuing under the terminal's identity")
+            warn("The responsibility API is unavailable on this macOS")
             return
         }
         let setDisclaim = unsafeBitCast(symbol, to: SetDisclaimFn.self)
 
         var attr: posix_spawnattr_t?
         guard posix_spawnattr_init(&attr) == 0 else {
-            warn("could not initialize spawn attributes; continuing under the terminal's identity")
+            warn("vo could not initialize spawn attributes")
             return
         }
         defer { posix_spawnattr_destroy(&attr) }
         guard setDisclaim(&attr, 1) == 0 else {
-            warn("could not disclaim responsibility; continuing under the terminal's identity")
+            warn("vo could not disclaim responsibility")
             return
         }
         // posix_spawn hands the child the calling thread's signal mask and ignored
@@ -79,7 +79,7 @@ enum Responsibility {
               posix_spawnattr_setsigdefault(&attr, &defaulted) == 0,
               posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0
         else {
-            warn("could not reset signal state for its helper process; continuing under the terminal's identity")
+            warn("vo could not reset the signal state for its helper process")
             return
         }
 
@@ -94,7 +94,7 @@ enum Responsibility {
         freeCStringArray(argv)
         freeCStringArray(envp)
         guard rc == 0 else {
-            warn("could not claim its own permissions (\(String(cString: strerror(rc)))); continuing under the terminal's identity")
+            warn("vo could not claim its own permissions (\(String(cString: strerror(rc))))")
             return
         }
 
@@ -136,7 +136,9 @@ enum Responsibility {
             guard reaped != -1 else {
                 // Couldn't reap the child, so its real status is unknown; don't
                 // claim success.
-                warn("lost track of its helper process (\(String(cString: strerror(errno)))); exit status unknown")
+                // The child owns stdout and may still write to it, so this one notice
+                // goes to stderr only (docs/componentization.md, 7.2.7).
+                FileHandle.standardError.write(Data("\(toolName): warning: vo lost track of its helper process (\(String(cString: strerror(errno)))), so its exit status is unknown. [launcher-lost-child]\n".utf8))
                 exit(1)
             }
 
@@ -186,7 +188,12 @@ enum Responsibility {
         for entry in array where entry != nil { free(entry) }
     }
 
+    /// The re-exec failed before any child started, so this process goes on and its
+    /// own reporter carries the warning.
     private static func warn(_ message: String) {
-        FileHandle.standardError.write(Data("vo: \(message).\n".utf8))
+        report(.warning(
+            "reexec-failed",
+            "\(message), so vo continues under the terminal's identity.",
+            hint: "The Microphone, Speech Recognition and Audio Recording permissions attach to the terminal app."))
     }
 }

@@ -57,9 +57,7 @@ actor Summarizer {
         targetLanguage: String? = nil,
         updateIntervalSeconds: TimeInterval = 60.0,
         maxChunkAttempts: Int = 2,
-        onNotice: @escaping NoticeHandler = { message in
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-        },
+        onNotice: @escaping NoticeHandler = { report(.warning("summary-chunk-failed", $0)) },
         responder: Responder? = nil
     ) {
         self.summaryOut = summaryOut
@@ -250,7 +248,7 @@ actor Summarizer {
                         }
                     } else {
                         let reason = singleLine((error as? VoError)?.description ?? error.localizedDescription)
-                        onNotice("vo: chunk summary failed (\(reason)). Skipping batch of \(lines.count) utterances.")
+                        onNotice("Chunk summary failed (\(reason)). Skipping batch of \(lines.count) utterances.")
                         currentBatchFailureCount = 0
                         // Only retain a failing tail if no partial summaries exist at all so the
                         // session can still attempt a bounded fallback; otherwise drop the poisoned
@@ -414,7 +412,7 @@ actor Summarizer {
             currentBatchFailureCount += 1
             if currentBatchFailureCount >= maxChunkAttempts {
                 let reason = singleLine((error as? VoError)?.description ?? error.localizedDescription)
-                onNotice("vo: chunk summary failed after \(currentBatchFailureCount) attempts (\(reason)). Skipping batch of \(lines.count) utterances.")
+                onNotice("Chunk summary failed after \(currentBatchFailureCount) attempts (\(reason)). Skipping batch of \(lines.count) utterances.")
                 currentBatchFailureCount = 0
                 shouldContinue = true
             } else {
