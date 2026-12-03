@@ -171,10 +171,14 @@ struct RunEventsTests {
         #expect(output.records.last?["reason"] as? String == "error")
     }
 
-    /// An engine that reads at about 20 times real time, so a long file is still
-    /// running when the test interrupts it, and answers when its stdin closes.
+    /// An engine that reads slowly, so the file is still running when the test
+    /// interrupts it, until the test leaves `fast` beside it. Then it reads the rest at
+    /// once, so a loaded machine does not spend the drain timeout, and answers when
+    /// its stdin closes.
     private static let slowEngine = """
-        while [ "$(dd bs=32000 count=1 2>/dev/null | wc -c)" -gt 0 ]; do sleep 0.05; done
+        DIR=$(dirname "$0")
+        while [ ! -e "$DIR/fast" ] && [ "$(dd bs=3200 count=1 2>/dev/null | wc -c)" -gt 0 ]; do sleep 0.05; done
+        cat > /dev/null
         echo '{"start":0.1,"end":0.5,"text":"last words"}'
         """
 
@@ -184,9 +188,10 @@ struct RunEventsTests {
         defer { engine.remove() }
         let output = RecordingEventOutput()
         let process = FakeProcess()
-        let run = startRun(engine: engine, input: try engine.wav(seconds: 600), output: output, process: process)
+        let run = startRun(engine: engine, input: try engine.wav(seconds: 60), output: output, process: process)
         #expect(await waitUntil { process.installed })
         try await Task.sleep(for: .milliseconds(500))
+        FileManager.default.createFile(atPath: engine.dir.appendingPathComponent("fast").path, contents: nil)
         process.send(signalNumber)
         #expect(await waitUntil { process.exited != nil })
         run.cancel()
