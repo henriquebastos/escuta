@@ -673,6 +673,11 @@ final class FileSource: @unchecked Sendable {
     }
 }
 
+/// The pids in `ESCUTA_TAP_EXCLUDE_PIDS`.
+func tapExcludedPIDs(environment: [String: String] = ProcessInfo.processInfo.environment) -> [pid_t] {
+    parseTapExcludedPIDs(environment["ESCUTA_TAP_EXCLUDE_PIDS"])
+}
+
 /// Parses `ESCUTA_TAP_EXCLUDE_PIDS`, a comma-separated pid list, ignoring blanks and junk.
 func parseTapExcludedPIDs(_ value: String?) -> [pid_t] {
     guard let value else { return [] }
@@ -684,7 +689,7 @@ func parseTapExcludedPIDs(_ value: String?) -> [pid_t] {
 /// the speaker tap does not, as with headphones. A pid that Core Audio does not know
 /// yet (a process that has not opened audio output) is reported and skipped.
 private func tapExcludedProcesses() -> [AudioObjectID] {
-    parseTapExcludedPIDs(ProcessInfo.processInfo.environment["ESCUTA_TAP_EXCLUDE_PIDS"]).compactMap { pid in
+    tapExcludedPIDs().compactMap { pid in
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
             mScope: kAudioObjectPropertyScopeGlobal,

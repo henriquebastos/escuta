@@ -130,14 +130,24 @@ struct TraceGates: Sendable, Equatable {
 
     static let none = TraceGates()
 
-    static var environment: TraceGates {
-        let environment = ProcessInfo.processInfo.environment
-        return TraceGates(
+    init(trace: Bool = false, vad: Bool = false, level: Bool = false, realtime: Bool = false) {
+        self.trace = trace
+        self.vad = vad
+        self.level = level
+        self.realtime = realtime
+    }
+
+    init(environment: [String: String]) {
+        self.init(
             trace: environment["ESCUTA_TRACE"] == "1",
             vad: environment["ESCUTA_TRACE_VAD"] == "1",
             level: environment["ESCUTA_TRACE_LEVEL"] == "1",
             realtime: environment["ESCUTA_TRACE_REALTIME"] == "1"
         )
+    }
+
+    static var environment: TraceGates {
+        TraceGates(environment: ProcessInfo.processInfo.environment)
     }
 
     func shows(_ gate: TraceGate) -> Bool {

@@ -192,7 +192,7 @@ final class SpeakerApps: @unchecked Sendable {
     init(
         apps: [String],
         labels: [String]? = nil,
-        excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["ESCUTA_TAP_EXCLUDE_PIDS"])).union([getpid()]),
+        excluded: Set<pid_t> = Set(tapExcludedPIDs()).union([getpid()]),
         listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
         progress: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
