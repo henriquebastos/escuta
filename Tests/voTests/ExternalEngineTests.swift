@@ -566,7 +566,9 @@ struct ExternalEngineProcessTests {
 
         let started = ContinuousClock.now
         await engine.shutdown()
-        #expect(ContinuousClock.now - started < .seconds(1.5))
+        // shutdown() sends SIGKILL only once the grace has passed, so a return before
+        // it shows that SIGTERM stopped the child.
+        #expect(ContinuousClock.now - started < ExternalEngine.terminationGrace)
         #expect(processIsGone(pid))
         #expect(try await waitUntilGone(grandchild, seconds: 2))
 
