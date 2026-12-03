@@ -61,7 +61,7 @@ private struct FilterEndedWithoutFile: Error {
 /// starts it after in-process checks only, so the deadline only catches a run that
 /// never starts it.
 private func waitForStart(of filter: TextFilter, seconds: Double = 30) async throws {
-    let ended = Flag()
+    let ended = EndFlag()
     Task {
         _ = await thrownError { try await filter.waitUntilEnded() }
         ended.set()
@@ -73,13 +73,6 @@ private func waitForStart(of filter: TextFilter, seconds: Double = 30) async thr
         guard ContinuousClock.now < deadline else { throw CancellationError() }
         try await Task.sleep(for: .milliseconds(10))
     }
-}
-
-private final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set() { lock.withLock { value = true } }
-    var isSet: Bool { lock.withLock { value } }
 }
 
 /// A sed filter that answers every line at once. It keeps the id and the text, turns
@@ -136,34 +129,6 @@ private func thrownError(_ operation: () async throws -> Void) async -> Error? {
     } catch {
         return error
     }
-}
-
-/// The result of `operation`, or nil when it has not finished within `seconds`, so a
-/// regression that hangs fails its test instead of stalling the suite.
-private func withDeadline<T: Sendable>(
-    seconds: Double,
-    _ operation: @escaping @Sendable () async throws -> T
-) async throws -> T? {
-    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
-    let work = Task {
-        do {
-            sink.yield(.success(try await operation()))
-        } catch {
-            sink.yield(.failure(error))
-        }
-    }
-    let timer = Task {
-        try? await Task.sleep(for: .seconds(seconds))
-        sink.yield(nil)
-    }
-    var iterator = results.makeAsyncIterator()
-    let first = await iterator.next() ?? nil
-    timer.cancel()
-    guard let first else {
-        work.cancel()
-        return nil
-    }
-    return try first.get()
 }
 
 // MARK: - Lines

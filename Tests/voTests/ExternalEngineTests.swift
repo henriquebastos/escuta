@@ -157,35 +157,6 @@ private final class Consumer: @unchecked Sendable {
     }
 }
 
-/// Run `operation`, returning nil when it has not finished within `seconds`, so a
-/// regression that hangs fails its test instead of stalling the suite. A hung
-/// operation is left running.
-private func withDeadline<T: Sendable>(
-    seconds: Double,
-    _ operation: @escaping @Sendable () async throws -> T
-) async throws -> T? {
-    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
-    let work = Task {
-        do {
-            sink.yield(.success(try await operation()))
-        } catch {
-            sink.yield(.failure(error))
-        }
-    }
-    let timer = Task {
-        try? await Task.sleep(for: .seconds(seconds))
-        sink.yield(nil)
-    }
-    var iterator = results.makeAsyncIterator()
-    let first = await iterator.next() ?? nil
-    timer.cancel()
-    guard let first else {
-        work.cancel()
-        return nil
-    }
-    return try first.get()
-}
-
 private func processIsGone(_ pid: pid_t) -> Bool {
     kill(pid, 0) == -1 && errno == ESRCH
 }

@@ -116,14 +116,6 @@ private func recordLoop(_ answer: String) -> String {
     """# + "\n" + answer + "\ndone"
 }
 
-/// Set once a session or a consumer has ended.
-private final class EndFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set() { lock.withLock { value = true } }
-    var isSet: Bool { lock.withLock { value } }
-}
-
 private final class LogLines: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
