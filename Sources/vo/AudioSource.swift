@@ -496,7 +496,9 @@ private final class SilenceFeeder: @unchecked Sendable {
         return TimedBuffer(buffer: rest, hostTime: admission.hostTime)
     }
 
+    /// Runs on the IOProc thread, so it builds no event when no one reads it.
     private func traceOverlap(dropped: Int) {
+        guard Events.current.wants(.trace, trace: .trace) else { return }
         report(.trace(
             "speaker-silence-overlap",
             channel: .speaker,
