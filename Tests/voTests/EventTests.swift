@@ -236,3 +236,58 @@ struct EventTests {
         #expect(reporter.levelsDropped == 1000 - levels.count)
     }
 }
+
+@Suite("Reporter lifetime")
+struct ReporterLifetimeTests {
+    @Test func theWriterThreadEndsAfterEnd() async {
+        let output = RecordingEventOutput()
+        let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        reporter.report(Event(type: .segment))
+        #expect(!reporter.writerEnded)
+        reporter.report(Event(type: .end))
+        reporter.finish()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !reporter.writerEnded, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(reporter.writerEnded)
+        #expect(output.types == ["segment", "end"])
+    }
+
+    @Test func aReporterWithoutEndIsReleased() {
+        weak var released: EventReporter?
+        do {
+            let reporter = EventReporter(output: RecordingEventOutput(), gates: .none, holdsUntilSession: false, stderr: { _ in })
+            reporter.report(Event(type: .segment))
+            reporter.finish()
+            released = reporter
+        }
+        #expect(released == nil)
+    }
+
+    @Test func theEndAfterAnErrorNamesTheKeptTranscriptOnce() async throws {
+        let output = RecordingEventOutput()
+        let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        FailedRunTranscript.set(TranscriptOutcome(path: "/tmp/kept.jsonl", notice: "Kept it at /tmp/kept.jsonl"))
+        await #expect(throws: ExitCode.failure) {
+            try await runReportingFailure(reporter) { throw VoError.noCompatibleAudioFormat }
+        }
+        #expect(output.records.last?["transcript"] as? String == "/tmp/kept.jsonl")
+        #expect(FailedRunTranscript.take().path == nil)
+    }
+
+    @Test func theSummaryGoesToTheRunsReporter() async throws {
+        let output = RecordingEventOutput()
+        let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        let summarizer = Summarizer(responder: { _ in "# Summary" })
+        await summarizer.append(Summarizer.TranscriptLine(timestamp: "10:00:00", channel: "mic", text: "Hello."))
+        _ = await finalizeSession(
+            events: reporter, sessionLog: nil, savePolicy: .none, prompt: .unavailable, isTTY: false,
+            count: 1, duration: 1, summarizer: summarizer
+        )
+        reporter.report(Event(type: .end))
+        reporter.finish()
+        #expect(output.types == ["summary", "summary", "end"])
+        #expect(output.records[0]["state"] as? String == "finalizing")
+        #expect(output.records[1]["state"] as? String == "done")
+        #expect(output.records[1]["content"] as? String == "# Summary")
+    }
+}

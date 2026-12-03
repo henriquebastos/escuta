@@ -339,6 +339,7 @@ func runListen(
                 await renderer.flush()
                 let count = await renderer.utteranceCount
                 let outcome = await finalizeSession(
+                    events: events,
                     sessionLog: sessionLog,
                     savePolicy: savePolicy,
                     prompt: prompt,
@@ -365,6 +366,7 @@ func runListen(
         if let runError { throw runError }
         let count = await renderer.utteranceCount
         let outcome = await finalizeSession(
+            events: events,
             sessionLog: sessionLog,
             savePolicy: savePolicy,
             prompt: prompt,
@@ -536,12 +538,19 @@ enum FailedRunTranscript {
     nonisolated(unsafe) private static var outcome = TranscriptOutcome()
 
     static func set(_ value: TranscriptOutcome) { lock.withLock { outcome = value } }
-    static func take() -> TranscriptOutcome { lock.withLock { outcome } }
+    /// Clears it, so a later run in the same process (a test) starts without one.
+    static func take() -> TranscriptOutcome {
+        lock.withLock {
+            defer { outcome = TranscriptOutcome() }
+            return outcome
+        }
+    }
 }
 
 /// Close the session log, run save/discard logic, then print the exit summary.
 /// Called from both the signal handler and the natural-completion path.
-private func finalizeSession(
+func finalizeSession(
+    events: EventReporter,
     sessionLog: SessionLog?,
     savePolicy: TranscriptSavePolicy,
     prompt: PromptInput,
@@ -590,7 +599,7 @@ private func finalizeSession(
         if isTTY {
             print("\n\u{001B}[38;5;244m\(notice)\u{001B}[0m")
         }
-        report(Event(
+        events.report(Event(
             type: .summary,
             fields: ["state": "finalizing"],
             stderr: isTTY ? [] : [.notice(.info, notice, code: "summary-finalizing")]
@@ -613,7 +622,7 @@ private func finalizeSession(
             // Markdown, as the JSONL summary line did before.
             var fields: [String: EventValue] = ["state": "done"]
             if let resolved { fields["path"] = .string(resolved) } else { fields["content"] = .string(summaryMarkdown) }
-            report(Event(
+            events.report(Event(
                 type: .summary,
                 fields: fields,
                 stderr: !isTTY && resolved != nil ? [.notice(.info, "Saved summary: \(resolved!)", code: "summary-saved")] : []
@@ -625,7 +634,7 @@ private func finalizeSession(
             }
             var event = Event.warning("summary-failed", errorMsg)
             if isTTY { event.stderr = [] }
-            report(event)
+            events.report(event)
         }
     }
     return outcome
