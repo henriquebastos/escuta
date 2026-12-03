@@ -10,7 +10,7 @@ private let floatFormat = AVAudioFormat(standardFormatWithSampleRate: sampleRate
 /// A fresh scratch folder, removed by the caller.
 private func scratchFolder() throws -> URL {
     let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("vo-record-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("escuta-record-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }

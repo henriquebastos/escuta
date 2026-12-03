@@ -14,7 +14,7 @@ private struct FakeFilterScript {
 
     init(_ body: String) throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-text-filter-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-text-filter-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         path = dir.appendingPathComponent("fake-filter").path
         let script = "#!/bin/sh\nDIR='\(dir.path)'\n\(body)\n"

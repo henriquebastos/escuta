@@ -49,7 +49,7 @@ struct HuggingFaceHubTests {
     /// An LFS file is checked by SHA-256, any other by its git blob id, the ids `git
     /// hash-object` and `sha256sum` give for "hello\n".
     @Test func downloadsAreCheckedAgainstTheirPublishedIds() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vo-hub-\(UUID().uuidString)")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-hub-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
         try Data("hello\n".utf8).write(to: url)
         let git = HubFile(type: "file", path: "a", oid: "ce013625030ba8dba906f756967f9e9ca394464a", size: 6, lfs: nil)
@@ -66,7 +66,7 @@ struct HuggingFaceHubTests {
     /// A complete cached folder is used as is, with no request, and a missing one under
     /// HF_HUB_OFFLINE fails without one.
     @Test func cachedFolderNeedsNoNetwork() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("vo-hub-\(UUID().uuidString)")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-hub-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let downloader = HubDownloader(
             environment: ["HF_HUB_CACHE": root.path, "HF_HUB_OFFLINE": "1", "HF_ENDPOINT": "http://127.0.0.1:9"])

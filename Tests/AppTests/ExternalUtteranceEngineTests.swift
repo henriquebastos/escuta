@@ -59,7 +59,7 @@ private struct Script {
 
     init(_ body: String) throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-ext-utterance-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-ext-utterance-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         path = dir.appendingPathComponent("fake-engine").path
         try "#!/bin/sh\nDIR='\(dir.path)'\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)

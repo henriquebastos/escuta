@@ -115,7 +115,7 @@ struct RendererTests {
     /// The transcript file gets the same records as stdout, `engine` included.
     @Test func engineNamedInTranscriptFile() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-renderer-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-renderer-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("transcript.jsonl").path

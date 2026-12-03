@@ -130,7 +130,7 @@ private func toneSample(_ i: Int, of frames: Int) -> Float {
 /// Write `frames` of `toneSample` as 32-bit float 16 kHz mono WAV into a fresh temp dir.
 private func makeWAV(frames: Int) throws -> URL {
     let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("vo-level-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("escuta-level-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent("input.wav")
     let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
@@ -448,7 +448,7 @@ struct LevelTraceTests {
     /// with the external engine's name.
     @Test func externalEngineInFileMode() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-level-external-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-level-external-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("fake-engine").path

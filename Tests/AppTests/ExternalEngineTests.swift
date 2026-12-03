@@ -36,7 +36,7 @@ private struct FakeEngineScript {
 
     init(_ body: String) throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-external-engine-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-external-engine-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         path = dir.appendingPathComponent("fake-engine").path
         let script = "#!/bin/sh\nDIR='\(dir.path)'\n\(body)\n"

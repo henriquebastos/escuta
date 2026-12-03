@@ -227,7 +227,7 @@ struct EngineOptionsTests {
     }
 
     @Test func missingFileIsNotCreated() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("vo-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-\(UUID().uuidString)")
         let path = directory.appendingPathComponent("config.json").path
         let file = try EngineConfigFile.load(path: path)
         #expect(!file.exists)
@@ -236,7 +236,7 @@ struct EngineOptionsTests {
     }
 
     @Test func existingFileIsRead() throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("vo-\(UUID().uuidString).json").path
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-\(UUID().uuidString).json").path
         try Data(#"{"engines": {"parakeet": {"pre-roll": 1}}}"#.utf8).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
         let file = try EngineConfigFile.load(path: path)

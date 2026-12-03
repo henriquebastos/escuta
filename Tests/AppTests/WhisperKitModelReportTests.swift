@@ -4,7 +4,7 @@ import Testing
 
 /// A scratch Hugging Face Hub cache with real blobs and relative snapshot links.
 private struct Hub {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("vo-hub-\(UUID().uuidString)")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-hub-\(UUID().uuidString)")
 
     /// Link `path` of `snapshot` to a blob of `bytes` bytes, as HubDownloader does.
     func link(_ snapshot: HubRepoSnapshot, _ path: String, bytes: Int, blob: String? = nil) throws {

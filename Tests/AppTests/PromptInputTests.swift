@@ -83,7 +83,7 @@ struct PromptInputTests {
     /// terminal with `--input -`), not from stdin.
     @Test func saveAnswerComesFromThePromptInput() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-prompt-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-prompt-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let target = dir.appendingPathComponent("kept.jsonl").path
@@ -120,7 +120,7 @@ struct OverwriteQuestionTests {
 
     @Test(arguments: ["n", "y"])
     func anExistingTranscriptIsOverwrittenOnlyOnYes(_ answer: String) throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("vo-overwrite-\(UUID().uuidString).jsonl").path
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-overwrite-\(UUID().uuidString).jsonl").path
         try "old\n".write(toFile: path, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(atPath: path) }
         final class Asked: @unchecked Sendable { var questions: [String] = [] }

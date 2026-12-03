@@ -195,7 +195,7 @@ private actor RecordingRenderer: Renderer {
 /// Write `seconds` of a 440 Hz tone as 16-bit 16 kHz mono WAV into a fresh temp dir.
 private func makeWAV(seconds: Double) throws -> URL {
     let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("vo-engine-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("escuta-engine-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent("input.wav")
     let settings: [String: Any] = [
@@ -560,7 +560,7 @@ struct EngineTests {
     /// reads at about ten times real time, so the whole file would take seconds.
     @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-drain-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("fake-engine").path
@@ -621,7 +621,7 @@ struct EngineTests {
     /// answer without a span takes its utterance's span on the file timeline.
     @Test func externalUtteranceModeInFileMode() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-ext-utterance-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-ext-utterance-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("fake-engine").path
@@ -654,7 +654,7 @@ struct EngineTests {
     /// open utterance is sent and answered, then stdin closes and the command exits.
     @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalUtteranceEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-ext-utterance-drain-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-ext-utterance-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("fake-engine").path

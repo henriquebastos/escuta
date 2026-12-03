@@ -11,7 +11,7 @@ private struct ShellEngine {
 
     init(_ body: String) throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-run-events-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-run-events-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         path = dir.appendingPathComponent("engine").path
         try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
@@ -58,7 +58,7 @@ private final class FakeProcess: @unchecked Sendable {
             },
             // The process ends at its first exit, so a later one never happens.
             exit: { code in self.lock.withLock { if self.exitCode == nil { self.exitCode = code } } },
-            configPath: "/nonexistent/vo-run-events/config.json"
+            configPath: "/nonexistent/escuta-run-events/config.json"
         )
     }
 

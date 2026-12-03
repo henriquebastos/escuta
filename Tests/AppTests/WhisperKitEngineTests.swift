@@ -193,7 +193,7 @@ struct WhisperKitEngineTests {
     }
 
     @Test func modelFolderIsCompleteOnlyWithAllThreeModels() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vo-whisper-\(UUID().uuidString)")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-whisper-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         for name in ["MelSpectrogram", "AudioEncoder", "TextDecoder"] {
             for file in ["coremldata.bin", "model.mil", "weights/weight.bin"] {

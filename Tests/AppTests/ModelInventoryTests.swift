@@ -6,7 +6,7 @@ import Testing
 
 /// A scratch folder laid out like a FluidAudio repository cache.
 private struct CacheFolder {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("vo-models-\(UUID().uuidString)")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("escuta-models-\(UUID().uuidString)")
 
     func write(_ relativePath: String, bytes: Int) throws {
         let file = url.appendingPathComponent(relativePath)

@@ -33,7 +33,7 @@ private struct SampleFiles {
 
     init(samples: [Int16]) throws {
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vo-stdin-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("escuta-stdin-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         wav = dir.appendingPathComponent("input.wav")
         raw = dir.appendingPathComponent("input.raw")
