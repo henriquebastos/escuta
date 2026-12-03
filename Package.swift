@@ -7,7 +7,7 @@ let package = Package(
         .macOS("26.0")
     ],
     products: [
-        .executable(name: "vo", targets: ["vo"])
+        .executable(name: "vo", targets: ["App"])
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
@@ -27,19 +27,19 @@ let package = Package(
             path: "Sources/VoObjC"
         ),
         .executableTarget(
-            name: "vo",
+            name: "App",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "WhisperKit"),
                 "VoObjC"
             ],
-            path: "Sources/vo"
+            path: "Sources/App"
         ),
         .testTarget(
-            name: "voTests",
-            dependencies: ["vo", "VoObjC"],
-            path: "Tests/voTests"
+            name: "AppTests",
+            dependencies: ["App", "VoObjC"],
+            path: "Tests/AppTests"
         )
     ]
 )
