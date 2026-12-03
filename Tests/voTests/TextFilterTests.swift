@@ -836,6 +836,8 @@ struct TextFilterPipelineTests {
                     // cancel and only catches that hang. The shell's start is not in it.
                     let returned: Void? = try await withDeadline(seconds: 30) { await pipeline.cancel() }
                     let state = returned == nil ? "cancel() did not return" : processIsGone(pid) ? "stopped" : "still running"
+                    // The filter ignores SIGTERM, so a failed test stops it here.
+                    if state != "stopped" { killpg(pid, SIGKILL) }
                     outcome.yield(state)
                 } catch {
                     outcome.yield("no pid: \(error)")
