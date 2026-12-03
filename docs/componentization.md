@@ -1,5 +1,7 @@
 # Componentization of the vo pipeline
 
+> Escuta was named vo when this document was written. Section 7.2.7, the event contract, uses the current names. The other sections are records and keep the old names. In them, `vo` is now `escuta`, `VO_*` is `ESCUTA_*`, `vo trace` is `escuta trace`, `VoError` is `AppError`, and `Sources/vo` is `Sources/App`.
+
 Status: revision 5. Henrique approved option C on 2026-12-01, and phase 1 is implemented (section 7.1), with the dependencies resolved before anything else (section 7.1.1). Phases 2 to 4 are not started. Branch `componentization`, from `main` at `f3ce6b1`.
 
 ## 1 Summary
@@ -565,7 +567,7 @@ This closes question 3 of section 10. Henrique approved the contract on 2026-12-
 - Every record has `timestamp`, a local ISO 8601 time as on a segment, and `channel` when the event belongs to one channel (`mic`, `speaker` or `file`).
 - A segment keeps all its fields (`seq`, `engine`, `channel`, `timestamp`, `audio`, `src`, `dst`) and gets `v` and `type:"segment"`. Its `timestamp` is the segment's own, as before.
 - The `--transcript` file (and the temporary transcript) keeps segments only. Each line is the segment record of stdout, with `v` and `type`.
-- In JSONL mode, stdout always ends with an `end` record. This is true at the end of the input, after the Ctrl-C or SIGTERM drain, after a second Ctrl-C, and after an error that comes after the arguments are parsed (`error`, then `end`). A stdout without `end` means that vo crashed or was killed with SIGKILL. An argument that ArgumentParser rejects (an unknown flag, a bad `--events` list) stops vo before any record.
+- In JSONL mode, stdout always ends with an `end` record. This is true at the end of the input, after the Ctrl-C or SIGTERM drain, after a second Ctrl-C, and after an error that comes after the arguments are parsed (`error`, then `end`). A stdout without `end` means that Escuta crashed or was killed with SIGKILL. An argument that ArgumentParser rejects (an unknown flag, a bad `--events` list) stops Escuta before any record.
 - The keys of a record are sorted, so the same run gives the same bytes. A reader must not depend on the key order.
 
 ##### Selection
@@ -599,9 +601,9 @@ Opt-in types:
 | `partial` | An `apple` volatile preview. | `channel`, `text`. |
 | `utterance` | The per-utterance trace of the VAD engines. | `channel`, `cut`, `start`, `speech_end`, `decided`, `silence_wait`, `asr`, `est_live`, `text` (empty for an utterance without text). |
 | `vad` | Every 32 ms window that a segmenter scores. | `channel`, `start`, `p`, `rms`. |
-| `latency` | With `VO_TRACE_REALTIME=1`, per segment. | `channel`, `end`, `latency`, `eof`, `text`. |
+| `latency` | With `ESCUTA_TRACE_REALTIME=1`, per segment. | `channel`, `end`, `latency`, `eof`, `text`. |
 | `log` | A line that a child process wrote to stderr. | `source` (`engine` or `text-filter`), `channel` (engine only), `line`. |
-| `trace` | The other `VO_TRACE` timings. | `name`, then the fields of that trace. They are `engine-ready` (`seconds`, file mode), `speaker-app-update-failed` (`status`), `speaker-app-first-buffer` (`seconds`, `since_change`), `speaker-silence-overlap` (`dropped`), `text-filter` (`id`, `channel`, `seconds`, `dropped`). |
+| `trace` | The other `ESCUTA_TRACE` timings. | `name`, then the fields of that trace. They are `engine-ready` (`seconds`, file mode), `speaker-app-update-failed` (`status`), `speaker-app-first-buffer` (`seconds`, `since_change`), `speaker-silence-overlap` (`dropped`), `text-filter` (`id`, `channel`, `seconds`, `dropped`). |
 
 ##### Order and flushing
 
@@ -615,9 +617,9 @@ Opt-in types:
 
 - One reporter makes each event once. stdout renders it when it is selected, stderr renders it as one human line, and the transcript file keeps the segments. No report goes only to stderr. A test reads the sources and allows a direct stderr write only in the reporter, the device picker, the save and overwrite question, and the re-exec launcher.
 - stderr stays on in JSONL mode. It is the human view.
-- A notice is `vo: <level>: <message> [<code>]`, with level `error`, `warning` or `info`. The prefix `vo` is one constant (`toolName`), because item B renames vo to escuta.
-- A trace keeps its `vo trace` line byte for byte, and the `VO_TRACE*` variables select which traces stderr shows. `VO_TRACE=1` shows `prepared`, `ready`, `utterance`, `trace` and the drain line of `end`. `VO_TRACE_VAD=1` shows `vad`, `VO_TRACE_LEVEL=1` shows `level`, and `VO_TRACE_REALTIME=1` shows `latency`. The bench scripts and vo-dictate still read these lines.
-- A child's stderr line keeps its prefix, `[engine <channel>] <line>` or `[text-filter] <line>`, because it is the child's text and not a vo notice.
+- A notice is `escuta: <level>: <message> [<code>]`, with level `error`, `warning` or `info`. The prefix `escuta` is one constant (`toolName`).
+- A trace keeps its `escuta trace` line byte for byte, and the `ESCUTA_TRACE*` variables select which traces stderr shows. `ESCUTA_TRACE=1` shows `prepared`, `ready`, `utterance`, `trace` and the drain line of `end`. `ESCUTA_TRACE_VAD=1` shows `vad`, `ESCUTA_TRACE_LEVEL=1` shows `level`, and `ESCUTA_TRACE_REALTIME=1` shows `latency`. The bench scripts and vo-dictate still read these lines.
+- A child's stderr line keeps its prefix, `[engine <channel>] <line>` or `[text-filter] <line>`, because it is the child's text and not an Escuta notice.
 - Only humans use the device picker of `--select-device` and the save and overwrite prompts. They stay outside the events. In JSONL mode the overwrite question goes to stderr, also when stdout is a terminal (`--json`), because stdout carries the records.
 - The re-exec launcher is a thin parent. Its child owns stdout and writes every record. The parent forwards SIGINT, SIGTERM and SIGQUIT to the child, so a SIGINT or SIGTERM to either process drains. A terminal Ctrl-C or a group kill then reaches the child twice within a few milliseconds, so the child ignores a signal that comes less than 300 ms after the last accepted one of the same number (`InterruptFilter`). A rejected signal does not restart the 300 ms. If the parent loses track of its child, it says so on stderr only. That is the one notice that is not an event, because the child may still write to stdout.
 
@@ -631,54 +633,54 @@ Each `warning` and `error` record has a stable code, and each stderr notice ends
 
 | Code | Level | Cause | Fix |
 |---|---|---|---|
-| `invalid-arguments` | error | A flag value or a combination of flags is not valid. | Read the message, and run `vo --help`. |
-| `invalid-config-file` | error | The config file has malformed JSON, an unknown engine or key, or a value of the wrong type or out of range. | Correct the file that the message names. `vo --doctor` lists the options. |
-| `unsupported-speech-locale` | error | `--engine apple` does not support a `--src` locale. | Use one of the regional variants in the message, or one that `vo --doctor` lists. |
+| `invalid-arguments` | error | A flag value or a combination of flags is not valid. | Read the message, and run `escuta --help`. |
+| `invalid-config-file` | error | The config file has malformed JSON, an unknown engine or key, or a value of the wrong type or out of range. | Correct the file that the message names. `escuta --doctor` lists the options. |
+| `unsupported-speech-locale` | error | `--engine apple` does not support a `--src` locale. | Use one of the regional variants in the message, or one that `escuta --doctor` lists. |
 | `translation-model-not-installed` | error | The translation model for the pair is not installed, and a CLI cannot download it. | Install it in System Settings > General > Language & Region > Translation Languages. |
-| `unsupported-translation-pair` | error | The device cannot translate between the two languages. | Pick a pair that `vo --doctor` lists. |
-| `dependency-unreachable` | error | A model download failed on the network. | Run vo once online. Later runs need no network. |
+| `unsupported-translation-pair` | error | The device cannot translate between the two languages. | Pick a pair that `escuta --doctor` lists. |
+| `dependency-unreachable` | error | A model download failed on the network. | Run Escuta once online. Later runs need no network. |
 | `dependency-unavailable` | error | A model download failed for another reason. | Read the reason, and run again. |
 | `no-compatible-audio-format` | error | The engine and the device have no common audio format. | Use another device or engine. |
 | `audio-device-not-ready` | error | The device reports an unusable format, often while a Bluetooth headset changes profile. | Run again in a moment. |
-| `audio-tap-install-failed` | error | vo could not start the capture of a device. | Read the reason. Check the device and the permissions. |
+| `audio-tap-install-failed` | error | Escuta could not start the capture of a device. | Read the reason. Check the device and the permissions. |
 | `core-audio-failed` | error | A Core Audio call failed (the speaker tap, its device). | Read the status in the message. Check the Audio Recording permission. |
-| `input-file-open-failed` | error | `--input` names a file that vo cannot open or decode. | Check the path and the format. |
+| `input-file-open-failed` | error | `--input` names a file that Escuta cannot open or decode. | Check the path and the format. |
 | `input-file-read-failed` | error | The input file became unreadable during the run. | Check the file and its volume. |
 | `stdin-read-failed` | error | Reading the raw PCM of `--input -` failed. | Check the program that writes to stdin. |
-| `stdin-setup-failed` | error | vo could not prepare to read stdin. | Run again. |
+| `stdin-setup-failed` | error | Escuta could not prepare to read stdin. | Run again. |
 | `external-engine-not-found` | error | The command of `external:` does not exist or is not in `PATH`. | Give its path. |
 | `external-engine-not-executable` | error | The command of `external:` is not executable. | `chmod +x` it. |
-| `external-engine-start-failed` | error | vo could not start the command. | Read the reason. |
+| `external-engine-start-failed` | error | Escuta could not start the command. | Read the reason. |
 | `external-engine-failed` | error | The command crashed, exited early, or broke the contract. | Read its last stderr lines in `stderr`. |
 | `text-filter-not-found` | error | The `--text-filter` command does not exist or is not in `PATH`. | Give its path. |
 | `text-filter-not-executable` | error | The `--text-filter` command is not executable. | `chmod +x` it. |
 | `text-filter-failed` | error | The filter crashed, exited early, or gave a bad answer. | Read its last stderr lines in `stderr`. |
 | `transcript-path-is-directory` | error | `--transcript` names a directory. | Give a file path. |
-| `transcript-create-failed` | error | vo could not create the `--transcript` file. | Check that its folder exists and is writable. |
+| `transcript-create-failed` | error | Escuta could not create the `--transcript` file. | Check that its folder exists and is writable. |
 | `transcript-exists` | error | The `--transcript` file exists, and the answer to the overwrite question was no. | Answer y, or give another path. |
 | `audio-recording-failed` | error | `--record-audio` could not create its folder or a file. | Check the folder and its permissions. |
 | `foundation-model-unavailable` | error | `--summary` needs Apple Intelligence, and it is not available. | Turn it on in System Settings > Apple Intelligence & Siri. |
-| `summarization-failed` | error | Apple Intelligence failed to write the summary. vo reports it as `summary-failed`. | Read the reason. |
+| `summarization-failed` | error | Apple Intelligence failed to write the summary. Escuta reports it as `summary-failed`. | Read the reason. |
 | `unexpected-error` | error | Any other error. | Read the message. |
-| `reexec-failed` | warning | vo could not re-exec itself as its own TCC responsible process. | None needed. The grants attach to the terminal app instead. |
+| `reexec-failed` | warning | Escuta could not re-exec itself as its own TCC responsible process. | None needed. The grants attach to the terminal app instead. |
 | `speaker-app-lookup-unavailable` | warning | This macOS cannot tell which app a helper process belongs to. | None. Only processes with the app's own bundle ID are tapped. |
-| `speaker-app-not-installed` | warning | A `--speaker-app` value names no installed app. | Check the name or bundle ID. vo still follows matching processes. |
+| `speaker-app-not-installed` | warning | A `--speaker-app` value names no installed app. | Check the name or bundle ID. Escuta still follows matching processes. |
 | `voice-processing-unavailable` | warning | `--voice-processing` could not be turned on. | None. The mic runs without echo cancellation. |
-| `tap-exclude-pid-unknown` | warning | A pid in `VO_TAP_EXCLUDE_PIDS` has no audio process yet. | Start the player before vo. |
+| `tap-exclude-pid-unknown` | warning | A pid in `ESCUTA_TAP_EXCLUDE_PIDS` has no audio process yet. | Start the player before Escuta. |
 | `recording-stopped` | warning | A `--record-audio` file reached the 4 GB WAV limit, or a write failed. The transcription goes on. | Free disk space, or record a shorter run. |
 | `stdin-partial-sample` | warning | stdin ended inside a 16-bit sample. | Send whole s16le samples. |
-| `translation-stalled` | warning | The translation made no progress, so vo restarts its session. | None, unless it repeats. |
+| `translation-stalled` | warning | The translation made no progress, so Escuta restarts its session. | None, unless it repeats. |
 | `summary-chunk-failed` | warning | Apple Intelligence failed on a part of the summary, so that part is skipped. | None. |
 | `summary-failed` | warning | The final summary failed. | Read the reason. The transcript is not affected. |
 | `engine-line-skipped` | warning | An external engine wrote a stdout line that is not a segment. | Fix the engine's output. |
-| `engine-answer-unreadable` | warning | An external engine in utterance mode wrote an answer vo cannot read. That utterance has no segment. | Fix the engine's output. |
+| `engine-answer-unreadable` | warning | An external engine in utterance mode wrote an answer Escuta cannot read. That utterance has no segment. | Fix the engine's output. |
 
 These codes appear only in the human stderr line of other types:
 
 | Code | Level | Type and state |
 |---|---|---|
 | `download` | info | `download` `start` |
-| `capture-reopening` | warning | `capture` `reopening` at attempt 2, after the first attempt failed. vo retries for about ten minutes. |
+| `capture-reopening` | warning | `capture` `reopening` at attempt 2, after the first attempt failed. Escuta retries for about ten minutes. |
 | `capture-reopened` | info | `capture` `opened` after a reopen |
 | `capture-lost` | warning | `capture` `lost`. The channel stops, and only a restart brings it back. |
 | `speaker-app-waiting` | info | `speaker-app` `waiting` |
@@ -692,9 +694,9 @@ These codes appear only in the human stderr line of other types:
 
 ##### How it is built
 
-- `Events.swift` holds the contract. `Vo.run` installs one `EventReporter` as `Events.current`, and `runListen` also passes it to the renderer, the pipeline, the text filter and the summary. A component that has no reporter of its own reports to `Events.current`, and its tests pass a closure that keeps the events.
+- `Events.swift` holds the contract. `CLI.run` installs one `EventReporter` as `Events.current`, and `runListen` also passes it to the renderer, the pipeline, the text filter and the summary. A component that has no reporter of its own reports to `Events.current`, and its tests pass a closure that keeps the events.
 - The renderer reports segments in commit order through the same reporter, and the transcript file gets the same line. The renderer never waits for the run's reporter, so a slow reader cannot hold the actor.
-- stdout gets `F_SETNOSIGPIPE`, so a reader that closed it makes the write fail and the drain still ends. Blocking SIGPIPE in the writer thread did not help, because macOS sends it to the process. The flag is on the open file description, so it stays set for the other processes that share vo's stdout, as in `{ vo --json; cmd; } | head`.
+- stdout gets `F_SETNOSIGPIPE`, so a reader that closed it makes the write fail and the drain still ends. Blocking SIGPIPE in the writer thread did not help, because macOS sends it to the process. The flag is on the open file description, so it stays set for the other processes that share Escuta's stdout, as in `{ escuta --json; cmd; } | head`.
 - `UtteranceSegmenter` keeps the utterances it opens, and the utterance session yields `EngineEvent.speech` with each cut, in the order the segmenter decided. The pipeline makes `speech` records of them, and they start neither the translation nor the pacer.
 - A file channel is `ready` when its input opens, so its `ready` comes before its `level` records. The engine's warm-up line of file mode is the `engine-ready` trace.
 - `RunHooks` holds the signal handler, the exit and the config path, so tests run `runListen` end to end, interrupt it without a signal and read its exit status.
