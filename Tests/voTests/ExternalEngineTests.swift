@@ -143,14 +143,6 @@ private final class Consumer: @unchecked Sendable {
         lock.withLock { events.contains { if case .ready = $0 { true } else { false } } }
     }
 
-    func waitForReady(seconds: Double = 30) async throws {
-        let deadline = ContinuousClock.now + .seconds(seconds)
-        while !sawReady {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
     /// Wait for `.ready` while the stream runs. A loaded machine can take many seconds
     /// to start a shell, so a running stream gets no time limit. The wait fails once
     /// the stream has ended without `.ready`.
@@ -567,8 +559,9 @@ struct ExternalEngineProcessTests {
         let input = PCMInput(capacity: nil)
         send([[1, 2, 3]], to: input, finish: false)
         let consumer = Consumer(engine.transcribe(channel: .mic, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
         let grandchild = try #require(pid_t(try await script.waitFor("grandchild").trimmingCharacters(in: .newlines)))
 
         let started = ContinuousClock.now
@@ -622,8 +615,9 @@ struct ExternalEngineProcessTests {
         let engine = ExternalEngine(command: script.path, language: "und", log: { _ in })
         let input = PCMInput(capacity: nil)
         let consumer = Consumer(engine.transcribe(channel: .speaker, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
 
         consumer.task.cancel()
         #expect(try await waitUntilGone(pid, seconds: 3))
