@@ -2,7 +2,7 @@ import ArgumentParser
 import Foundation
 
 @main
-struct Vo: AsyncParsableCommand {
+struct CLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "vo",
         abstract: "On-device live transcription and translation for macOS 26+",

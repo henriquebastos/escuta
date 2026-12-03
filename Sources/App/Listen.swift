@@ -168,7 +168,7 @@ func runListen(
     // we want the user to find.
     // With the .keep policy the run's transcript is kept on this path too, since a
     // failed `--input -` run with no terminal would otherwise lose it without a word.
-    // The `end` record that Vo.run writes after an error names the kept transcript.
+    // The `end` record that CLI.run writes after an error names the kept transcript.
     defer {
         if let sessionLog, let status = releaseUnresolvedSessionLog(sessionLog, keep: savePolicy == .keep) {
             FailedRunTranscript.set(TranscriptOutcome(path: sessionLog.finalPath, notice: status))
@@ -482,7 +482,7 @@ func sessionEvent(
         }))
     }
     let fields: [String: EventValue] = [
-        "version": .string(Vo.configuration.version),
+        "version": .string(CLI.configuration.version),
         "engine": .string(engine),
         "engine_source": .string(engineSource.rawValue),
         "options": .object(optionFields),
@@ -656,7 +656,7 @@ private func printBanner(
         .compactMap { $0 }
         .joined(separator: " + ")
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
-    let version = Vo.configuration.version
+    let version = CLI.configuration.version
     print("vo \(version) — listening on \(channels) (\(langs))")
 
     // Show which device each active channel is capturing from at startup. The channel
@@ -688,7 +688,7 @@ private func printFileBanner(
     recording: AudioRecording?
 ) {
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
-    let version = Vo.configuration.version
+    let version = CLI.configuration.version
     print("vo \(version) — transcribing \(display) (\(langs))")
     if let recording { print("  \(ansi256(244, recording.bannerLine))") }
     print("")

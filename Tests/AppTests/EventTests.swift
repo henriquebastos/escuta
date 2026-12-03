@@ -116,9 +116,9 @@ struct EventTests {
     }
 
     @Test func theFlagIsCheckedWhenTheArgumentsAreParsed() throws {
-        #expect(try Vo.parse(["--events", "default,level"]).events == "default,level")
-        #expect(try Vo.parse([]).events == nil)
-        #expect(throws: (any Error).self) { try Vo.parse(["--events", "segments"]) }
+        #expect(try CLI.parse(["--events", "default,level"]).events == "default,level")
+        #expect(try CLI.parse([]).events == nil)
+        #expect(throws: (any Error).self) { try CLI.parse(["--events", "segments"]) }
     }
 
     // MARK: Stderr

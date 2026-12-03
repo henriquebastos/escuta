@@ -135,23 +135,23 @@ struct SourceLanguagesTests {
 
     // MARK: CLI
 
-    /// Vo keeps --src and --engine nil when they are not given, so the rules can tell
+    /// CLI keeps --src and --engine nil when they are not given, so the rules can tell
     /// an explicit --src from the default and the config file can choose the engine.
     @Test func srcIsNilUnlessGiven() throws {
-        #expect(try Vo.parse([]).src == nil)
-        #expect(try Vo.parse(["--src", "pt-BR"]).src == "pt-BR")
-        #expect(try Vo.parse([]).engine == nil)
-        #expect(try Vo.parse(["--engine", "parakeet"]).engine == .parakeet)
-        #expect(try Vo.parse(["--engine", "whisperkit"]).engine == .whisperkit)
+        #expect(try CLI.parse([]).src == nil)
+        #expect(try CLI.parse(["--src", "pt-BR"]).src == "pt-BR")
+        #expect(try CLI.parse([]).engine == nil)
+        #expect(try CLI.parse(["--engine", "parakeet"]).engine == .parakeet)
+        #expect(try CLI.parse(["--engine", "whisperkit"]).engine == .whisperkit)
     }
 
     /// external:<cmd> keeps the command as typed. A bare external, or one with no
     /// command, is refused by the parser.
     @Test func externalEngineTakesItsCommandAfterTheColon() throws {
-        #expect(try Vo.parse(["--engine", "external:~/bin/engine-rs"]).engine == .external(command: "~/bin/engine-rs"))
-        #expect(try Vo.parse(["--engine", "external:engine-rs"]).engine?.kind == .external)
-        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external"]) }
-        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "external:"]) }
-        #expect(throws: (any Error).self) { try Vo.parse(["--engine", "whisper"]) }
+        #expect(try CLI.parse(["--engine", "external:~/bin/engine-rs"]).engine == .external(command: "~/bin/engine-rs"))
+        #expect(try CLI.parse(["--engine", "external:engine-rs"]).engine?.kind == .external)
+        #expect(throws: (any Error).self) { try CLI.parse(["--engine", "external"]) }
+        #expect(throws: (any Error).self) { try CLI.parse(["--engine", "external:"]) }
+        #expect(throws: (any Error).self) { try CLI.parse(["--engine", "whisper"]) }
     }
 }

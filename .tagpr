@@ -2,5 +2,5 @@
 	vPrefix = true
 	releaseBranch = main
 	release = draft
-	versionFile = Sources/App/Vo.swift
+	versionFile = Sources/App/CLI.swift
 	command = "./scripts/sync-version.sh"
