@@ -43,7 +43,7 @@ final class WindowAnalysis {
 }
 
 /// Reports the `vad` record of each window. Its stderr line, shown with
-/// `ESCUTA_TRACE_VAD=1`, is the `escuta trace vad:` line that vo-dictate reads for its level
+/// `ESCUTA_TRACE_VAD=1`, is the `escuta trace vad:` line that Prosa reads for its level
 /// meter, about 31 lines a second per channel.
 struct VADTraceAnalyzer: WindowAnalyzer {
     let engine: String

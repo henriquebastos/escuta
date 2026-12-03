@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import App
 
-/// The bench scripts and vo-dictate parse these lines, so each one is pinned byte for
+/// The bench scripts and Prosa parse these lines, so each one is pinned byte for
 /// byte as main writes it.
 @Suite("Trace lines")
 struct TraceLineTests {

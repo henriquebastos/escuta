@@ -165,7 +165,7 @@ enum StderrLine: Sendable, Equatable {
     /// `escuta: <level>: <message> [<code>]`.
     case notice(NoticeLevel, String, code: String)
     /// An `escuta trace` line, shown only when its variable is set. Kept byte for byte,
-    /// because the bench scripts and vo-dictate parse it.
+    /// because the bench scripts and Prosa parse it.
     case trace(TraceGate, String)
     /// A child process's own stderr line with its prefix.
     case child(String)
