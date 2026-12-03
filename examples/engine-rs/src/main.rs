@@ -5,6 +5,7 @@ mod model;
 mod output;
 mod parakeet;
 mod segmenter;
+mod utterance;
 mod whisper;
 
 use std::io::{self, ErrorKind, Read, Write};
@@ -12,7 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use cli::{Command, Options};
+use cli::{Command, Mode, Options};
 use model::Asr;
 use parakeet::ParakeetRecognizer;
 use segmenter::{BoxError, Cut, Recognizer, Segmenter, SegmenterConfig, Utterance};
@@ -86,7 +87,11 @@ fn main() -> ExitCode {
         (started.elapsed() - loaded).as_millis()
     );
 
-    match run(channel, recognizer.as_mut()) {
+    let result = match options.mode {
+        Mode::Stream => run(channel, recognizer.as_mut()),
+        Mode::Utterance => run_utterances(channel, recognizer.as_mut()),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         // The reader of stdout is gone, so there is nobody left to tell.
         Err(Failure::StdoutClosed) => ExitCode::SUCCESS,
@@ -197,6 +202,35 @@ fn compile_encoder(path: &Path) -> Result<(), BoxError> {
 enum Failure {
     StdoutClosed,
     Fatal(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure::Fatal(message)
+    }
+}
+
+/// vo cuts the utterances (`--mode utterance`), so the energy VAD does not run
+/// and each record is recognized whole.
+fn run_utterances(channel: &str, recognizer: &mut dyn Recognizer) -> Result<(), Failure> {
+    let mut stdout = io::stdout().lock();
+    write_line(&mut stdout, output::READY_LINE)?;
+    utterance::run(
+        io::stdin().lock(),
+        recognizer,
+        |line| write_line(&mut stdout, line),
+        |answered| {
+            log!(
+                channel,
+                "utterance audio={:.3}-{:.3} samples={} heard={} asr_ms={:.0}",
+                answered.record_start,
+                answered.record_end,
+                answered.samples,
+                answered.segment.is_some(),
+                answered.recognize_time.as_secs_f64() * 1000.0
+            );
+        },
+    )
 }
 
 fn run(channel: &str, recognizer: &mut dyn Recognizer) -> Result<(), Failure> {

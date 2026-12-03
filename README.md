@@ -345,11 +345,11 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 
 [docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
 
-`external` accepts any key and passes it to its command (see External engines).
+`external` accepts any key and passes it to its command (see External engines). The one exception is `segmenter`, which selects utterance mode, and with it the endpointing keys above, which `vo` then reads itself.
 
 #### Segmenters
 
-`parakeet` and `whisperkit` cut the input into utterances before they transcribe it. The `segmenter` option picks what scores each 32 ms window. The endpointing options above apply to both segmenters.
+`parakeet` and `whisperkit` cut the input into utterances before they transcribe it, and so does `external:<cmd>` in utterance mode. The `segmenter` option picks what scores each 32 ms window. The endpointing options above apply to both segmenters.
 
 - **`silero`** (the default) uses the Silero VAD model, which tells speech from noise.
 - **`energy`** compares the level of the window with `energy-threshold`. It needs no model, so vo does not download or load Silero. It cannot tell speech from other sound of the same level, and the right threshold depends on the input gain. On the project's corpus it cut more sentences in the middle, and the word error rate of `parakeet` went from 1.4% to 2.1% ([docs/bench/segmenters.md](docs/bench/segmenters.md)).
@@ -378,6 +378,21 @@ To find a threshold for your input, run vo with `VO_TRACE_LEVEL=1` and read the 
 - When the input ends (the end of an `--input` file, or Ctrl-C), `vo` closes stdin. The command should finalize what it holds, write its last lines, and exit 0. A non-zero exit, or any exit before `vo` closed stdin, ends the run with an error showing the exit status and the last stderr lines. A command still running when `vo` stops gets SIGTERM, then SIGKILL 2 s later.
 
 The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend on where the command is installed. The full contract is in [CLAUDE.md](CLAUDE.md#external-engine-contract).
+
+##### Utterance mode
+
+With `--engine-option segmenter=silero` or `segmenter=energy`, `vo` cuts the audio with that segmenter, as for `parakeet` (see Segmenters), and the command only recognizes each utterance. `vo` starts it with `--mode utterance` added. The endpointing options in the table above and `energy-threshold` then apply, and `vo` does not pass them to the command. `max-utterance` takes up to 29 s, with a default of 14 s.
+
+- stdin carries one record per utterance. A record is a JSON header line, such as `{"start":1.5,"end":4.2,"samples":43200}`, then exactly that many samples of 16 kHz mono s16le. The times are seconds on the session timeline.
+- stdout carries exactly one JSON line per utterance, in order, such as `{"text":"Hello.","start":1.6,"end":3.9}`. `lang`, `confidence`, `start` and `end` are optional. Without times, the segment gets the header's span. `{"text":""}` gives no segment.
+- A missing or extra answer ends the run with an error. `vo` reports an extra answer before it sends the next utterance, so no later utterance gets the wrong text. A command that stops reading or answering but keeps running is stopped after 2 s.
+- With `segmenter` in the config file, there is no `--engine-option` that turns utterance mode off. Use `VO_CONFIG` to point to another config file for a stream-mode run.
+
+```console
+$ vo --engine external:/path/to/engine-rs/target/release/engine-rs --engine-option segmenter=silero --src en-US
+```
+
+On the project's corpus, engine-rs with Parakeet had a word error rate of 2.7% in utterance mode and 4.4% in stream mode ([docs/bench/external-utterance.md](docs/bench/external-utterance.md)).
 
 [examples/engine-rs](examples/engine-rs) is a reference engine in Rust. It runs Parakeet TDT 0.6b v3 (int8 ONNX) on the CPU through transcribe-rs, or, with `--engine-option asr=whisper`, Whisper through whisper.cpp on the Neural Engine and the GPU. Its README covers the build and the model download.
 
@@ -408,7 +423,7 @@ $ vo --text-filter /bin/cat   # answers every segment unchanged
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--engine` | `parakeet` | Transcription engine, `apple`, `parakeet`, `whisperkit`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
-| `--engine-option <key=value>` | (none) | Set an option of the selected engine, such as `segmenter=energy`. Repeatable, overrides the config file (see Engine options) |
+| `--engine-option <key=value>` | (none) | Set an option of the selected engine, such as `segmenter=energy`. Repeatable, overrides the config file (see Engine options). With `external:<cmd>`, `segmenter` selects utterance mode (see Utterance mode) |
 | `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet`, `whisperkit` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |
@@ -436,7 +451,7 @@ $ vo --text-filter /bin/cat   # answers every segment unchanged
 - TCC permissions: Microphone, Speech Recognition (`apple` engine only), and Audio Recording (speaker capture is on by default; disable it with `--no-speaker`)
 - `--engine parakeet` (the default): about 470 MB of disk for its models, and network access on the first run (see Models)
 - `--engine whisperkit`: 140 MB to 1.5 GB of disk for the chosen Whisper model (464 MB for the default `small`), and network access on the first run (see Models)
-- `--engine external:<cmd>`: whatever the command needs
+- `--engine external:<cmd>`: whatever the command needs. With `--engine-option segmenter=silero`, also Silero VAD (about 2 MB) and network access on the first run (see Models)
 
 ### Permissions attach to vo, not your terminal
 
@@ -453,6 +468,7 @@ This relies on a private macOS API and only applies to the released / `scripts/b
 
 - **Speech model** (`--engine apple` only, per `--src`): downloaded automatically on first run. `vo` prints `Downloading speech model <locale>…` to stderr and blocks until it finishes, so the first launch takes a few extra seconds.
 - **Parakeet models** (`--engine parakeet`, the default): Parakeet TDT 0.6b v3 and Silero VAD, about 470 MB, downloaded from Hugging Face on first use. `vo` prints `Downloading Silero VAD and Parakeet TDT v3…` to stderr and caches them in `~/Library/Application Support/FluidAudio/Models`. Both are pinned to fixed Hugging Face commits, so an upstream change cannot alter the transcription. A cache left by an earlier `vo` or another FluidAudio app needs one online run to be checked against those commits. Offline, that run exits with a message saying so. After it, runs make no network request. The cache is shared with other FluidAudio apps, and one that does not pin the same commits may replace the files, after which `vo` needs another online run. The first run of each new `vo` build also compiles the models for the Neural Engine, which takes about 16 s on an M3 Pro.
+- **Silero VAD for external engines** (`--engine external:<cmd>` with `segmenter=silero` only): the Parakeet engine's Silero VAD file, from the same cache and at the same pinned commit. `vo` downloads it on first use and prints `Downloading Silero VAD…` to stderr. A cache from before the pin needs one online run. The command's own model is up to the command.
 - **Whisper models** (`--engine whisperkit` only): the chosen Whisper model, its tokenizer from `openai/whisper-<size>`, and Silero VAD, downloaded from Hugging Face on first use. `vo` prints `Downloading Whisper <model> and Whisper tokenizer openai/whisper-<size>…` to stderr, with `Silero VAD` first when it is missing too. It keeps the Whisper model and the tokenizer in the standard Hugging Face Hub cache (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`), in the layout the `huggingface_hub` Python library uses, so other tools that ask for the same repository and commit share one copy. Every file is pinned to a fixed commit and checked against its published checksum when it is downloaded. Silero VAD is the Parakeet engine's file, in the FluidAudio cache. Once the files are cached, runs make no network request. `HF_HUB_OFFLINE=1` forbids downloads, and `HF_ENDPOINT` selects a mirror. The first run of each new `vo` build also compiles the model for the Neural Engine, which takes about 22 s for `small` and about 190 s for a large-v3 turbo model on an M3 Pro.
 - **Translation model** (`--src` → `--dst`): cannot be downloaded by `vo`. macOS only installs translation languages through a system UI, so install the pair yourself via **System Settings > General > Language & Region > Translation Languages**, then re-run. If the pair is missing, `vo` exits at startup with instructions instead of failing on every line.
 
@@ -480,6 +496,8 @@ Run `vo --doctor` first. It reports the macOS version, which speech models are i
 **`--engine parakeet` exits saying it could not reach Hugging Face.** The Parakeet models are not cached yet, or the cache has not been checked against the pinned commits (see Models). Run `vo --engine parakeet` once with network access. Later runs work offline.
 
 **`--engine whisperkit` exits saying it could not reach Hugging Face.** The Whisper model is not cached yet, or the Silero VAD cache has not been checked against the pinned commit (see Models). Run `vo --engine whisperkit` once with network access. Later runs work offline.
+
+**`--engine external:<cmd>` with `segmenter=silero` exits saying it could not reach Hugging Face.** Silero VAD is not cached yet, or its cache has not been checked against the pinned commit (see Models). Run the same command once with network access. Later runs work offline.
 
 **Translation is missing or shows `[translation failed]`.** A missing or unsupported `--src → --dst` model is caught at startup, where `vo` exits with install instructions rather than running. Install the pair via System Settings > General > Language & Region > Translation Languages (see Models), then re-run. A `[translation failed: <error>]` line is a different case. It is a runtime failure of that one chunk's translation, with the cause in the message, while the rest of the session keeps going. Transcription itself works without `--dst`.
 

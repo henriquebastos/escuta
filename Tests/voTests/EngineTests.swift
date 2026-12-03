@@ -634,6 +634,90 @@ struct EngineTests {
         #expect(total < Int(seconds * 16000 * 2) / 2)
     }
 
+    /// An external engine in utterance mode gets vo's utterances in file mode, and an
+    /// answer without a span takes its utterance's span on the file timeline.
+    @Test func externalUtteranceModeInFileMode() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-ext-utterance-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("fake-engine").path
+        try #"""
+        #!/bin/sh
+        DIR="$(dirname "$0")"
+        echo '{"ready":true}'
+        n=0
+        while IFS= read -r header; do
+          n=$((n + 1))
+          samples=$(printf '%s' "$header" | sed 's/.*"samples":\([0-9]*\).*/\1/')
+          dd bs=1 count=$((samples * 2)) of=/dev/null 2>/dev/null
+          echo "{\"text\":\"u$n\"}"
+        done
+        """#.write(toFile: script, atomically: true, encoding: .utf8)
+        chmod(script, 0o755)
+
+        let engine = ExternalUtteranceEngine(
+            segmenter: FixedWindowSegmenter(),
+            recognizer: ExternalUtteranceRecognizer(command: script, language: "und", log: { _ in }))
+        let (lines, error) = try await runFileMode(engine: engine, seconds: 2.5)
+        #expect(error == nil)
+        #expect(lines.map { src($0)?["text"] as? String } == ["u1", "u2", "u3"])
+        #expect(lines.map { $0["engine"] as? String } == Array(repeating: "external:fake-engine", count: 3))
+        #expect(lines.map { audio($0)?["start"] as? Double } == [0, 1, 2])
+        #expect(lines.map { audio($0)?["end"] as? Double } == [1, 2, 2.5])
+    }
+
+    /// The Ctrl-C drain ends an utterance-mode session midway through the file: the
+    /// open utterance is sent and answered, then stdin closes and the command exits.
+    @Test func drainClosesAnExternalUtteranceEngineStdin() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vo-ext-utterance-drain-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("fake-engine").path
+        try #"""
+        #!/bin/sh
+        DIR="$(dirname "$0")"
+        n=0
+        while IFS= read -r header; do
+          n=$((n + 1))
+          samples=$(printf '%s' "$header" | sed 's/.*"samples":\([0-9]*\).*/\1/')
+          dd bs=1 count=$((samples * 2)) of=/dev/null 2>/dev/null
+          echo "$n" > "$DIR/progress"
+          sleep 0.1
+          echo "{\"text\":\"u$n\"}"
+        done
+        echo "$n" > "$DIR/total"
+        """#.write(toFile: script, atomically: true, encoding: .utf8)
+        chmod(script, 0o755)
+
+        let engine = ExternalUtteranceEngine(
+            segmenter: FixedWindowSegmenter(windowSamples: 4000),
+            recognizer: ExternalUtteranceRecognizer(command: script, language: "und", log: { _ in }))
+        let drained = DrainResult()
+        let progress = dir.appendingPathComponent("progress")
+        let outcome = try await withDeadline(seconds: 20) {
+            let (lines, error) = try await runFileMode(engine: engine, seconds: 30, duringRun: { pipeline in
+                while !FileManager.default.fileExists(atPath: progress.path) {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                let started = ContinuousClock.now
+                let complete = await pipeline.drain(timeout: .seconds(3))
+                await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
+            })
+            return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
+        }
+        let finished = try #require(outcome, "run() did not return after the drain")
+        #expect(finished.error == nil)
+        let result = try #require(await drained.value)
+        #expect(result.complete)
+        let total = try #require(Int(try String(contentsOf: dir.appendingPathComponent("total"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(total >= 1)
+        #expect(total < 120)
+        #expect(finished.texts == (1...total).map { "u\($0)" })
+    }
+
     /// File mode feeds the engine through a bounded input, which is what keeps memory
     /// flat however long the file is.
     @Test func fileInputIsBounded() async throws {
