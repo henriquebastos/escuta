@@ -688,6 +688,7 @@ These codes appear only in the human stderr line of other types:
 | `summary-finalizing` | info | `summary` `finalizing`, without a TTY |
 | `summary-saved` | info | `summary` `done` with a path, without a TTY |
 | `transcript` | info | `end`, when the transcript was kept or saved and the TTY view does not show it |
+| `launcher-lost-child` | warning | None. The re-exec launcher lost its child, so the exit status is unknown. stderr only. |
 
 ## 8 What ffmpeg can replace
 

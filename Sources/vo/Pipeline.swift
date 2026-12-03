@@ -1236,20 +1236,6 @@ func singleLine(_ text: String) -> String {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
-/// Write a one-line status to stderr. Stays off stdout so it never corrupts the
-/// JSONL stream a downstream reader may be consuming.
-func emitProgress(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
-}
-
-/// `VO_TRACE=1` writes startup and per-utterance timing to stderr. File mode runs
-/// faster than real time, so these lines are how its latency is broken down.
-let traceEnabled = ProcessInfo.processInfo.environment["VO_TRACE"] == "1"
-
-func emitTrace(_ line: String) {
-    if traceEnabled { emitProgress(line) }
-}
-
 /// `VO_TRACE_REALTIME=1` feeds `--input` at real time and traces, per segment, the
 /// wall-clock time from end of speech to the finalized line. This is the same live
 /// latency for every engine, which the faster-than-real-time file mode cannot show.
