@@ -254,7 +254,7 @@ final class SpeakerCapture: @unchecked Sendable {
         let outputUID = try outputDeviceUID ?? defaultOutputDeviceUID()
         let aggregateUID = UUID().uuidString
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: speakerApps == nil ? "vo-system-tap" : "vo-app-tap",
+            kAudioAggregateDeviceNameKey: aggregateDeviceName(appTap: speakerApps != nil),
             kAudioAggregateDeviceUIDKey: aggregateUID,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -671,6 +671,11 @@ final class FileSource: @unchecked Sendable {
         stopped = true
         lock.unlock()
     }
+}
+
+/// The name Audio MIDI Setup shows for the private aggregate device of the speaker tap.
+func aggregateDeviceName(appTap: Bool) -> String {
+    appTap ? "escuta-app-tap" : "escuta-system-tap"
 }
 
 /// The pids in `ESCUTA_TAP_EXCLUDE_PIDS`.

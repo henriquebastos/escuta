@@ -139,3 +139,22 @@ struct OverwriteQuestionTests {
         #expect(asked.questions == ["\(path) already exists. Overwrite? [y/N]: "])
     }
 }
+
+@Suite("Names of the files and devices a run makes")
+struct RunArtifactNameTests {
+    @Test func theTempTranscriptAndItsSuggestionAreNamedEscuta() throws {
+        let log = try SessionLog.open(explicitPath: nil)
+        defer { log.discard() }
+        let name = (log.path as NSString).lastPathComponent
+        #expect(name.hasPrefix("escuta-"))
+        #expect(name.hasSuffix(".jsonl"))
+        #expect(log.suggestedPath.hasPrefix("./escuta-"))
+    }
+
+    @Test func theAggregateDevicesAreNamedEscuta() {
+        let system: String = "escuta-system-tap"
+        let app: String = "escuta-app-tap"
+        #expect(aggregateDeviceName(appTap: false) == system)
+        #expect(aggregateDeviceName(appTap: true) == app)
+    }
+}

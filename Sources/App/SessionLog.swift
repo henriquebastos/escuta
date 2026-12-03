@@ -79,7 +79,7 @@ final class SessionLog: @unchecked Sendable {
 
         let tmpDir = NSTemporaryDirectory()
         let pid = ProcessInfo.processInfo.processIdentifier
-        let tempPath = (tmpDir as NSString).appendingPathComponent("vo-\(stamp)-\(pid).jsonl")
+        let tempPath = (tmpDir as NSString).appendingPathComponent("escuta-\(stamp)-\(pid).jsonl")
         guard FileManager.default.createFile(atPath: tempPath, contents: nil) else {
             throw SessionLogError.createFailed(path: tempPath)
         }
@@ -87,7 +87,7 @@ final class SessionLog: @unchecked Sendable {
         try? handle.truncate(atOffset: 0)
         return SessionLog(
             path: tempPath,
-            suggestedPath: "./vo-\(stamp).jsonl",
+            suggestedPath: "./escuta-\(stamp).jsonl",
             isExplicit: false,
             fileHandle: handle
         )
