@@ -10,7 +10,7 @@
 #                    engines that cut with Silero VAD (parakeet, whisperkit), so they
 #                    read 0 for another engine, which gets WER, segments and latency.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
-# Env: VO (binary, default .build/debug/vo), VO_CORPUS (the audio, default
+# Env: VO (binary, default .build/debug/escuta), VO_CORPUS (the audio, default
 #      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
 #
 # Each clip runs once unpaced under VO_TRACE=1, for the text and the cuts, and once
@@ -24,7 +24,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/vo}"
+VO="${VO:-$ROOT/.build/debug/escuta}"
 CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
 WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
 MANIFEST="$ROOT/docs/bench/corpus.json"

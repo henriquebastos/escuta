@@ -4,7 +4,7 @@ import Foundation
 @main
 struct CLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "vo",
+        commandName: "escuta",
         abstract: "On-device live transcription and translation for macOS 26+",
         version: "0.15.0"
     )

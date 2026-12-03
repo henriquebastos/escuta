@@ -51,11 +51,11 @@ jobs:
         run: |
           TAG="${{ needs.tagpr.outputs.tagpr-tag }}"
           VERSION="${TAG#v}"
-          BIN="$(swift build -c release --arch arm64 --show-bin-path)/vo"
+          BIN="$(swift build -c release --arch arm64 --show-bin-path)/escuta"
           STAGE="$(mktemp -d)"
-          cp "$BIN" "$STAGE/vo"
+          cp "$BIN" "$STAGE/escuta"
           cp LICENSE README.md "$STAGE/"
-          ARCHIVE="vo_v${VERSION}_darwin_arm64.tar.gz"
+          ARCHIVE="escuta_v${VERSION}_darwin_arm64.tar.gz"
           tar -C "$STAGE" -czf "$ARCHIVE" .
           echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
 

@@ -657,7 +657,7 @@ private func printBanner(
         .joined(separator: " + ")
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
     let version = CLI.configuration.version
-    print("vo \(version) — listening on \(channels) (\(langs))")
+    print("escuta \(version) — listening on \(channels) (\(langs))")
 
     // Show which device each active channel is capturing from at startup. The channel
     // label uses the channel's tint (matching the live output); the pinned/default note
@@ -689,7 +689,7 @@ private func printFileBanner(
 ) {
     let langs = bannerLanguagePair(sourceLocales: sourceLocales, targetLocales: targetLocales)
     let version = CLI.configuration.version
-    print("vo \(version) — transcribing \(display) (\(langs))")
+    print("escuta \(version) — transcribing \(display) (\(langs))")
     if let recording { print("  \(ansi256(244, recording.bannerLine))") }
     print("")
 }

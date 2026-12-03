@@ -5,9 +5,9 @@
     <key>CFBundleIdentifier</key>
     <string>io.github.henriquebastos.vo</string>
     <key>CFBundleName</key>
-    <string>vo</string>
+    <string>escuta</string>
     <key>CFBundleExecutable</key>
-    <string>vo</string>
+    <string>escuta</string>
     <key>CFBundleVersion</key>
     <string>0.15.0</string>
     <key>CFBundleShortVersionString</key>

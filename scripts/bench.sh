@@ -12,14 +12,14 @@
 #                    per value of KEY and language, and print one table row per run.
 #                    It reuses the WAVs already in the work dir and makes them only
 #                    when they are missing.
-# Env: VO (binary, default .build/debug/vo), VO_BENCH_DIR (work dir, default
+# Env: VO (binary, default .build/debug/escuta), VO_BENCH_DIR (work dir, default
 #      /tmp/vo-bench), VO_BENCH_RUNS (unpaced runs per pair, default 3).
 # The WAVs stay in the work dir; nothing is written to the repository. VO_CONFIG
 # points at a file that does not exist, so a user config never changes the numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/vo}"
+VO="${VO:-$ROOT/.build/debug/escuta}"
 WORK="${VO_BENCH_DIR:-/tmp/vo-bench}"
 RUNS="${VO_BENCH_RUNS:-3}"
 COLD=0

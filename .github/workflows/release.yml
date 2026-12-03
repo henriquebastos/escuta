@@ -71,8 +71,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
-          BIN="$(swift build -c release --arch arm64 --show-bin-path)/vo"
-          STAGE="$(mktemp -d "$RUNNER_TEMP/vo-release.XXXXXX")"
+          BIN="$(swift build -c release --arch arm64 --show-bin-path)/escuta"
+          STAGE="$(mktemp -d "$RUNNER_TEMP/escuta-release.XXXXXX")"
           export VO_CONFIG="$STAGE/missing-config.json"
           test "$("$BIN" --version)" = "$VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)" = "$VERSION"
@@ -82,18 +82,18 @@ jobs:
           "$BIN" --help
           "$BIN" --doctor
           mkdir "$STAGE/package" "$STAGE/extracted"
-          cp "$BIN" "$STAGE/package/vo"
+          cp "$BIN" "$STAGE/package/escuta"
           cp LICENSE README.md "$STAGE/package/"
-          ARCHIVE="vo_v${VERSION}_darwin_arm64.tar.gz"
+          ARCHIVE="escuta_v${VERSION}_darwin_arm64.tar.gz"
           cd "$STAGE"
-          tar -C package -czf "$ARCHIVE" vo LICENSE README.md
+          tar -C package -czf "$ARCHIVE" escuta LICENSE README.md
           shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
           shasum -a 256 -c "$ARCHIVE.sha256"
           tar -xzf "$ARCHIVE" -C extracted
-          cmp package/vo extracted/vo
-          test "$(extracted/vo --version)" = "$VERSION"
-          test "$(lipo -archs extracted/vo)" = arm64
-          codesign --verify --strict extracted/vo
+          cmp package/escuta extracted/escuta
+          test "$(extracted/escuta --version)" = "$VERSION"
+          test "$(lipo -archs extracted/escuta)" = arm64
+          codesign --verify --strict extracted/escuta
           echo "archive=$STAGE/$ARCHIVE" >> "$GITHUB_OUTPUT"
 
       - name: Upload draft assets and publish

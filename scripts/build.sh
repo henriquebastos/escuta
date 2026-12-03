@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build vo in release mode, codesign with entitlements + Info.plist embed.
+# Build escuta in release mode, codesign with entitlements + Info.plist embed.
 # Signs ad-hoc by default; set VO_CODESIGN_IDENTITY for a stable signature.
 # Requires: macOS 26, Xcode 26 toolchain, Apple Silicon.
 set -euo pipefail
@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-ENTITLEMENTS="$ROOT/Resources/vo.entitlements"
+ENTITLEMENTS="$ROOT/Resources/escuta.entitlements"
 INFO_PLIST="$ROOT/Resources/Info.plist"
 
 # 1. Build with Info.plist embedded into __TEXT,__info_plist (required for TCC on bare binary).
@@ -15,7 +15,7 @@ echo ">> swift build -c release (with embedded Info.plist)"
 swift build -c release --arch arm64 \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$INFO_PLIST"
 
-BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/vo"
+BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/escuta"
 
 # 2. Sign with entitlements + hardened runtime. Defaults to ad-hoc; set
 # VO_CODESIGN_IDENTITY to a stable identity (Developer ID, or a self-signed

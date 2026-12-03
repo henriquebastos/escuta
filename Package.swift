@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "vo",
+    name: "escuta",
     platforms: [
         .macOS("26.0")
     ],
     products: [
-        .executable(name: "vo", targets: ["App"])
+        .executable(name: "escuta", targets: ["App"])
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
