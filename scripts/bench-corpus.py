@@ -166,7 +166,10 @@ def clip_metrics(run_dir, clip, reference, lang):
     jsonl = os.path.join(run_dir, clip + ".jsonl")
     if not os.path.exists(jsonl):
         return None
-    lines = [json.loads(l) for l in open(jsonl) if l.strip()]
+    # stdout carries typed records. Only the segments count, and a run from before the
+    # types has no type at all.
+    records = [json.loads(l) for l in open(jsonl) if l.strip()]
+    lines = [r for r in records if r.get("type", "segment") == "segment"]
     traces = []
     for line in open(os.path.join(run_dir, clip + ".err")):
         match = TRACE.search(line.rstrip("\n"))
