@@ -117,18 +117,11 @@ func runListen(
     // After the re-exec, so the notices are printed once.
     var speakerApps: SpeakerApps?
     if !speakerAppTargets.isEmpty {
-        if !responsibleProcessLookupAvailable {
-            events.report(.warning(
-                "speaker-app-lookup-unavailable",
-                "This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it.",
-                hint: "Helpers such as Safari's WebKit processes are missed."))
-        }
-        for target in speakerAppTargets where target.name == nil && !isInstalledApp(bundleID: target.bundleID) {
-            events.report(.warning(
-                "speaker-app-not-installed",
-                "No installed app has the name or bundle ID \(target.bundleID). vo still follows the processes whose bundle ID matches it.",
-                hint: "Check the name or bundle ID. vo --doctor lists the processes that play audio."))
-        }
+        let warnings = speakerAppStartupWarnings(
+            speakerAppTargets,
+            lookupAvailable: responsibleProcessLookupAvailable,
+            isInstalled: isInstalledApp(bundleID:))
+        for warning in warnings { events.report(warning) }
         speakerApps = SpeakerApps(targets: speakerAppTargets)
     }
 

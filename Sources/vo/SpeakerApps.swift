@@ -472,3 +472,25 @@ final class SpeakerAppProcessListener: @unchecked Sendable {
         self.block = nil
     }
 }
+
+/// The warnings of a `--speaker-app` run before its tap starts. A warning's stderr line
+/// shows only its message, so what the user loses stays in the message.
+func speakerAppStartupWarnings(
+    _ targets: [SpeakerAppTarget],
+    lookupAvailable: Bool,
+    isInstalled: (String) -> Bool
+) -> [Event] {
+    var warnings: [Event] = []
+    if !lookupAvailable {
+        warnings.append(.warning(
+            "speaker-app-lookup-unavailable",
+            "This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed."))
+    }
+    for target in targets where target.name == nil && !isInstalled(target.bundleID) {
+        warnings.append(.warning(
+            "speaker-app-not-installed",
+            "No installed app has the name or bundle ID \(target.bundleID). \(toolName) still follows the processes whose bundle ID matches it.",
+            hint: "Check the name or bundle ID. \(toolName) --doctor lists the processes that play audio."))
+    }
+    return warnings
+}

@@ -307,6 +307,23 @@ struct SpeakerAppEventTests {
         #expect(all[5].fields["name"] == "speaker-app-first-buffer")
         #expect(all[5].stderr == [.trace(.trace, "vo trace: speaker-app first-buffer=0.500 since-change=0.250")])
     }
+
+    /// A warning's stderr line is its message only, so the message keeps every
+    /// consequence the user needs.
+    @Test func theStartupWarningsKeepTheirWholeText() {
+        let targets = [
+            SpeakerAppTarget(bundleID: "com.example.gone", name: nil),
+            SpeakerAppTarget(bundleID: "com.apple.Safari", name: "Safari"),
+        ]
+        let warnings = speakerAppStartupWarnings(targets, lookupAvailable: false, isInstalled: { _ in false })
+        #expect(warnings.compactMap { $0.stderr.first?.rendered(gates: .none) } == [
+            "vo: warning: This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed. [speaker-app-lookup-unavailable]",
+            "vo: warning: No installed app has the name or bundle ID com.example.gone. vo still follows the processes whose bundle ID matches it. [speaker-app-not-installed]",
+        ])
+        #expect(warnings[0].fields["hint"] == nil)
+        #expect(warnings[1].fields["hint"] == "Check the name or bundle ID. vo --doctor lists the processes that play audio.")
+        #expect(speakerAppStartupWarnings(targets, lookupAvailable: true, isInstalled: { _ in true }).isEmpty)
+    }
 }
 
 private final class Lines: @unchecked Sendable {
