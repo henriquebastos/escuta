@@ -396,7 +396,7 @@ struct TextFilterProcessTests {
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
-        _ = try await script.waitFor("in")
+        _ = try await script.waitFor("in", while: filter)
         filter.closeInput()
         let error = await thrownError { try await waiting.value }
         #expect(failureReason(error) == "exited with status 0 before it answered segment id 0")
