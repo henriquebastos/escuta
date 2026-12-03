@@ -418,7 +418,9 @@ struct AudioRecordingTests {
     /// Floats scale by 32768 and clip at full scale, a non-finite value is silence, and
     /// 16-bit input passes through.
     @Test func samplesBecome16Bit() throws {
-        #expect([1.0, -1.0, 2.0, -2.0, 0.5, .nan, .infinity].map(int16Sample) == [32767, -32768, 32767, -32768, 16384, 0, 0])
+        let floats: [Float] = [1.0, -1.0, 2.0, -2.0, 0.5, .nan, .infinity]
+        let expected: [Int16] = [32767, -32768, 32767, -32768, 16384, 0, 0]
+        #expect(floats.map(int16Sample) == expected)
         let int16Format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: int16Format, frameCapacity: 3))
         buffer.frameLength = 3

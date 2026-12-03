@@ -349,7 +349,8 @@ struct ExternalUtteranceRecordTests {
         #expect(header["end"] as? Double == 24007.0 / 16000)
         #expect(header["samples"] as? Int == 7)
         let expected: [Int16] = [0, 16384, -16384, 32767, -32768, 32767, 0]
-        #expect(Data(record[record.index(after: newline)...]) == expected.withUnsafeBufferPointer { Data(buffer: $0) })
+        let expectedBytes: Data = expected.withUnsafeBufferPointer { Data(buffer: $0) }
+        #expect(Data(record[record.index(after: newline)...]) == expectedBytes)
     }
 
     /// An answer's span is absolute, a bound it leaves out is the header's, and its one
