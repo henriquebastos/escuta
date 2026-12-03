@@ -71,15 +71,29 @@ private struct FilterEndedWithoutFile: Error {
     let name: String
 }
 
-/// Wait until `run()` has started `filter`. The run starts it after in-process checks
-/// only, so the deadline only catches a run that never starts it.
+/// Wait until `run()` has started `filter`, which may also have ended by then. The run
+/// starts it after in-process checks only, so the deadline only catches a run that
+/// never starts it.
 private func waitForStart(of filter: TextFilter, seconds: Double = 30) async throws {
+    let ended = Flag()
+    Task {
+        _ = await thrownError { try await filter.waitUntilEnded() }
+        ended.set()
+    }
     let deadline = ContinuousClock.now + .seconds(seconds)
-    // waitForEnd is true before the start and false while the filter runs.
-    while await filter.waitForEnd(timeout: .zero) {
+    // waitForEnd is true before the start and after the end, which the flag tells
+    // apart, and false while the filter runs.
+    while await filter.waitForEnd(timeout: .zero), !ended.isSet {
         guard ContinuousClock.now < deadline else { throw CancellationError() }
         try await Task.sleep(for: .milliseconds(10))
     }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }
 
 /// A sed filter that answers every line at once. It keeps the id and the text, turns
@@ -714,9 +728,14 @@ struct TextFilterPipelineTests {
         defer { script.remove() }
         let engine = ScriptedEngine(holdsStreamOpen: true)
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
-        let outcome = try await withDeadline(seconds: 10) {
+        let running = Task {
             failureReason(try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5).error)
         }
+        try await waitForStart(of: filter)
+        // The shell decides when the filter dies, and a loaded machine can take more
+        // than 10 s to start it, so the deadline on run() starts at the death.
+        _ = await thrownError { try await filter.waitUntilEnded() }
+        let outcome = try await withDeadline(seconds: 10) { try await running.value }
         let reason = try #require(outcome, "run() did not return after the filter died")
         #expect(reason == "exited with status 1")
     }
