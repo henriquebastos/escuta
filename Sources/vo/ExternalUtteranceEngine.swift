@@ -196,6 +196,9 @@ private final class ExternalSessionState: @unchecked Sendable {
     private var onReady: (@Sendable () -> Void)?
     private var stdinClosed = false
     private var stdoutEndedEarly = false
+    private var sent = 0
+    private var received = 0
+    private var strayAnswer = false
 
     /// The command wrote `{"ready":true}`.
     func readyLine() {
@@ -234,6 +237,31 @@ private final class ExternalSessionState: @unchecked Sendable {
 
     /// stdout ended before vo closed stdin.
     var endedBeforeStdinClosed: Bool { lock.withLock { stdoutEndedEarly } }
+
+    /// vo is about to send the next utterance. Returns its number from 1.
+    func willSend() -> Int {
+        lock.withLock {
+            sent += 1
+            return sent
+        }
+    }
+
+    /// An answer line arrived. One that arrives while no utterance waits for its answer
+    /// would shift every later text onto the wrong utterance.
+    func answerArrived() {
+        lock.withLock {
+            if received >= sent { strayAnswer = true }
+            received += 1
+        }
+    }
+
+    /// The answers and the utterances so far.
+    var counts: (answers: Int, utterances: Int) { lock.withLock { (received, sent) } }
+
+    /// The counts, once an answer arrived that no utterance waited for.
+    var strayCounts: (answers: Int, utterances: Int)? {
+        lock.withLock { strayAnswer ? (received, sent) : nil }
+    }
 }
 
 /// One channel's command. Each utterance goes to stdin as a JSON header line,
@@ -249,10 +277,8 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
     private let stderrTail: LineTail
     private let stdoutPump: Task<Void, Never>
     private let stderrPump: Task<Void, Never>
-    // The session task alone reads the answers and counts.
+    // The session task alone reads the answers.
     private var answers: AsyncStream<ExternalAnswer>.Iterator
-    private var sent = 0
-    private var answered = 0
 
     init(
         process: ExternalEngineProcess,
@@ -288,12 +314,15 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
                 case .ready:
                     state.readyLine()
                 case .segment(let segment):
+                    state.answerArrived()
                     continuation.yield(.answer(segment))
                 case .empty:
+                    state.answerArrived()
                     continuation.yield(.answer(nil))
                 case .malformed(let reason):
                     // Counted as the answer it was meant to be, so the answers after it
                     // stay with their utterances.
+                    state.answerArrived()
                     log("vo: \(engineName) on the \(channel.rawValue) channel wrote an answer vo cannot read, \(reason), so its utterance has no segment: \(linePreview(line))")
                     continuation.yield(.answer(nil))
                 }
@@ -324,14 +353,17 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
             do {
                 try await body()
             } catch is ExternalEngineStopped {
+                await process.closeStdin()
                 return
             } catch {
                 stop()
+                await process.closeStdin()
                 throw error
             }
             // A cancelled session has lost its consumer.
             if Task.isCancelled {
                 stop()
+                await process.closeStdin()
                 return
             }
             try await finish()
@@ -344,14 +376,20 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
     }
 
     func recognize(_ utterance: Utterance) async throws -> RecognizedUtterance {
-        sent += 1
+        // With one utterance in flight, a stray answer is seen before the next record
+        // goes out, so no later utterance gets the wrong text. One that arrives after
+        // that record is caught only by the count at exit.
+        if let counts = state.strayCounts {
+            throw VoError.externalEngineFailed(
+                engine: engineName, channel: channel, reason: tooManyAnswers(counts), stderrTail: stderrTail.lines)
+        }
+        let number = state.willSend()
         guard await process.write(utteranceRecord(utterance)) else {
-            throw await failure(reason: "before it read utterance \(sent)")
+            throw await failure(reason: "before it read utterance \(number)", closedPipe: "stdin")
         }
         guard case .answer(let segment)? = await answers.next() else {
-            throw await failure(reason: "before it answered utterance \(sent)")
+            throw await failure(reason: "before it answered utterance \(number)", closedPipe: "stdout")
         }
-        answered += 1
         return recognizedUtterance(answer: segment, for: utterance)
     }
 
@@ -361,17 +399,18 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         let endedEarly = state.closeStdin()
         await process.closeStdin()
         await stdoutPump.value
+        let (status, stoppedHere) = await reap()
         await stderrPump.value
-        let status = await process.waitForExit()
-        if process.terminationRequested { return }
-        var extra = 0
-        while await answers.next() != nil { extra += 1 }
+        if process.terminationRequested && !stoppedHere { return }
+        let counts = state.counts
 
         var reason: String?
-        if status != 0 || endedEarly {
+        if stoppedHere {
+            reason = "kept running with its stdout closed " + (endedEarly ? "before its input ended" : "after its input ended")
+        } else if status != 0 || endedEarly {
             reason = describeWaitStatus(status) + (endedEarly ? " before its input ended" : "")
-        } else if extra > 0 {
-            reason = "wrote \(counted(answered + extra, "answer")) for \(counted(sent, "utterance"))"
+        } else if counts.answers > counts.utterances {
+            reason = tooManyAnswers(counts)
         }
         if let reason {
             throw VoError.externalEngineFailed(
@@ -379,16 +418,37 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         }
     }
 
-    /// Why the command could not take or answer an utterance. It has stopped, so its
-    /// pipes are drained and its exit is reported.
-    private func failure(reason: String) async -> Error {
+    /// Why the command could not take or answer an utterance, after it closed
+    /// `closedPipe`. Its exit is reported, and its pipes are drained.
+    private func failure(reason: String, closedPipe: String) async -> Error {
+        let (status, stoppedHere) = await reap()
         await stdoutPump.value
         await stderrPump.value
-        let status = await process.waitForExit()
-        if process.terminationRequested { return ExternalEngineStopped() }
+        if process.terminationRequested && !stoppedHere { return ExternalEngineStopped() }
+        let why = stoppedHere ? "kept running with its \(closedPipe) closed" : describeWaitStatus(status)
         return VoError.externalEngineFailed(
-            engine: engineName, channel: channel, reason: "\(describeWaitStatus(status)) \(reason)",
-            stderrTail: stderrTail.lines)
+            engine: engineName, channel: channel, reason: "\(why) \(reason)", stderrTail: stderrTail.lines)
+    }
+
+    /// Wait for the command to exit once it has stopped reading or answering. One that
+    /// keeps running is stopped after `terminationGrace`, as `TextFilter` does, so the
+    /// session does not wait for it forever. `stoppedHere` is true when vo stopped it
+    /// here, which is still a failure of the command.
+    private func reap() async -> (status: Int32, stoppedHere: Bool) {
+        let deadline = ContinuousClock.now + ExternalEngine.terminationGrace
+        while !process.hasExited, !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        var stoppedHere = false
+        if !process.hasExited {
+            stoppedHere = !process.terminationRequested
+            await process.terminate(grace: ExternalEngine.terminationGrace)
+        }
+        return (await process.waitForExit(), stoppedHere)
+    }
+
+    private func tooManyAnswers(_ counts: (answers: Int, utterances: Int)) -> String {
+        "wrote \(counted(counts.answers, "answer")) for \(counted(counts.utterances, "utterance"))"
     }
 
     private func stop() {

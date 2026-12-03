@@ -145,6 +145,12 @@ private struct Outcome {
     }
 }
 
+/// Wait for `session`, and cancel it when the test is cancelled by its time limit, so a
+/// hang fails the test instead of blocking the run.
+private func waitForOutcome(of session: Task<Outcome, Never>) async -> Outcome {
+    await withTaskCancellationHandler { await session.value } onCancel: { session.cancel() }
+}
+
 private func collect(_ stream: AsyncThrowingStream<EngineEvent, Error>) async -> Outcome {
     var outcome = Outcome()
     do {
@@ -261,6 +267,21 @@ struct ExternalUtteranceOptionsTests {
 
         #expect(throws: VoError.self) {
             _ = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","vad-threshold":2}}}"#, [])
+        }
+    }
+
+    /// The config file's `external` section is read as text, so a number given as a
+    /// string is accepted, and `mode` beside `segmenter` there is a config error.
+    @Test func theConfigFileIsCheckedAsText() throws {
+        let quoted = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","min-silence":"0.4"}}}"#, [])
+        #expect(quoted.double(EndpointingOptionKey.minSilence) == 0.4)
+
+        do {
+            _ = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","mode":"stream"}}}"#, [])
+            Issue.record("mode beside segmenter in the config file was accepted")
+        } catch VoError.invalidConfigFile(let path, let reason) {
+            #expect(path == "/tmp/vo-test-config.json")
+            #expect(reason.hasPrefix("engine external: vo sets --mode itself when segmenter is set."))
         }
     }
 
@@ -439,6 +460,84 @@ struct ExternalUtteranceProcessTests {
         #expect(outcome.failureReason == "wrote 2 answers for 1 utterance")
     }
 
+    /// An answer that arrives while no utterance waits for one fails the session before
+    /// the next record goes out, so no later utterance gets the wrong text.
+    @Test func aStrayAnswerFailsTheNextUtterance() async throws {
+        let script = try Script(recordLoop(#"""
+          echo "{\"text\":\"u$n\"}"
+          if [ $n -eq 1 ]; then echo '{"text":"stray"}'; echo done > "$DIR/answered"; fi
+        """#))
+        defer { script.remove() }
+        let input = PCMInput(capacity: 8)
+        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
+        _ = try await script.waitFor("answered")
+        // Lets the stdout pump read the stray line before the next utterance.
+        try await Task.sleep(for: .milliseconds(200))
+        await input.send(floatChunk([Float](repeating: 0.1, count: 32000)))
+        await input.finish()
+        let outcome = await waitForOutcome(of: session)
+        #expect(outcome.texts == ["u1"])
+        #expect(outcome.failureReason == "wrote 2 answers for 1 utterance")
+    }
+
+    /// A session that fails closes the command's stdin, so a command that ignores
+    /// SIGTERM sees the end of its input before the SIGKILL.
+    @Test func aFailedSessionClosesStdin() async throws {
+        let script = try Script("trap '' TERM\n" + recordLoop(#"""
+          echo '{"text":"a"}'; echo '{"text":"b"}'; echo done > "$DIR/answered"
+        """#) + "\necho eof > \"$DIR/eof\"")
+        defer { script.remove() }
+        let input = PCMInput(capacity: nil)
+        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
+        _ = try await script.waitFor("answered")
+        try await Task.sleep(for: .milliseconds(200))
+        await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
+        await input.finish()
+        let outcome = await waitForOutcome(of: session)
+        #expect(outcome.failureReason == "wrote 2 answers for 1 utterance")
+        #expect(try await script.waitFor("eof", seconds: 1.5) == "eof\n")
+    }
+
+    /// A record larger than a pipe buffer (64 KB) reaches the command whole.
+    @Test func aLongRecordReachesTheChildWhole() async throws {
+        let script = try Script(recordLoop(#"echo "{\"text\":\"u$n\"}""#))
+        defer { script.remove() }
+        let input = PCMInput(capacity: 8)
+        let samples: [Float] = (0..<48000).map { Float($0 % 200 - 100) / 128 }
+        send([samples], to: input)
+        let outcome = await collect(engine(script, windowSamples: 48000).transcribe(channel: .file, input: input))
+        #expect(outcome.error == nil)
+        #expect(outcome.texts == ["u1"])
+        let pcm = samples.map { Int16(($0 * 32768).rounded()) }
+        #expect(try script.data("stdin.raw") == pcm.withUnsafeBufferPointer { Data(buffer: $0) })
+    }
+
+    /// A command that closes its stdin fails the next record write, and one that then
+    /// keeps running is stopped after the grace period instead of holding the session.
+    @Test func aClosedStdinFailsTheNextRecord() async throws {
+        let script = try Script("exec 0<&-\necho closed > \"$DIR/closed\"\nwhile :; do sleep 0.1; done")
+        defer { script.remove() }
+        let input = PCMInput(capacity: 8)
+        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        // A record written before the close would only fill the pipe buffer.
+        _ = try await script.waitFor("closed")
+        await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
+        let outcome = await waitForOutcome(of: session)
+        #expect(outcome.failureReason == "kept running with its stdin closed before it read utterance 1")
+    }
+
+    /// A command that closes its stdout but keeps running is stopped after the grace
+    /// period, so the session ends.
+    @Test func aCommandThatKeepsRunningWithoutStdoutIsStopped() async throws {
+        let script = try Script("exec 1>&-\nwhile :; do sleep 0.1; done")
+        defer { script.remove() }
+        let input = PCMInput(capacity: nil)
+        let outcome = await collect(engine(script).transcribe(channel: .mic, input: input))
+        #expect(outcome.failureReason == "kept running with its stdout closed before its input ended")
+    }
+
     /// A crash while recognizing reports the status.
     @Test func aCrashReportsItsStatus() async throws {
         let script = try Script(recordLoop(#"echo boom >&2; exit 3"#))
@@ -493,7 +592,7 @@ struct ExternalUtteranceProcessTests {
 
         await utteranceEngine.shutdown()
         #expect(processIsGone(pid))
-        let outcome = await session.value
+        let outcome = await waitForOutcome(of: session)
         #expect(outcome.error == nil)
     }
 
