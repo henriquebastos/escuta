@@ -202,7 +202,7 @@ final class SpeakerCapture: @unchecked Sendable {
     private let speakerApps: SpeakerApps?
     // Runs the IOProc off Core Audio's real-time IO thread: the block deep-copies
     // and yields into an AsyncStream, neither of which is safe on the RT thread.
-    private let ioQueue = DispatchQueue(label: "vo.spk.audio")
+    private let ioQueue = DispatchQueue(label: "speaker.audio")
 
     init(outputDeviceUID: String? = nil, speakerApps: SpeakerApps? = nil) {
         self.outputDeviceUID = outputDeviceUID

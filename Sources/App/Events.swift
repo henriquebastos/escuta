@@ -490,7 +490,7 @@ private final class StdoutWriter: @unchecked Sendable {
         // The thread holds the writer, not the reporter, so the reporter can go away
         // and close it.
         let thread = Thread { [self] in writeLoop(output) }
-        thread.name = "vo.events"
+        thread.name = "events"
         thread.start()
     }
 

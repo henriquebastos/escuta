@@ -361,7 +361,7 @@ final class ExternalEngineProcess: @unchecked Sendable {
     private let stdinFD: Int32
     /// Serializes stdin writes and the close, off the cooperative pool, since a write
     /// blocks while the pipe is full.
-    private let stdinQueue = DispatchQueue(label: "vo.external-engine.stdin")
+    private let stdinQueue = DispatchQueue(label: "external-engine.stdin")
     private var stdinOpen = true
 
     private let lock = NSLock()

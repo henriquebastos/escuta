@@ -38,7 +38,7 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
     private let chunkFrames: Int
     private let notice: @Sendable (String) -> Void
     private let readBytes: ReadFunction
-    private let queue = DispatchQueue(label: "vo.raw-pcm-input")
+    private let queue = DispatchQueue(label: "raw-pcm-input")
     private let wakeRead: Int32
     private let wakeWrite: Int32
     private let lock = NSLock()

@@ -125,7 +125,7 @@ actor WAVRecorder {
         self.descriptor = descriptor
         self.maxDataBytes = min(maxDataBytes, Self.maxDataBytes)
         self.notice = notice
-        self.queue = DispatchSerialQueue(label: "vo.record-audio.\(url.lastPathComponent)")
+        self.queue = DispatchSerialQueue(label: "record-audio.\(url.lastPathComponent)")
     }
 
     /// Write the header once the engine input format is known. A file closed before

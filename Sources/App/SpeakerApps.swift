@@ -438,7 +438,7 @@ func isInstalledApp(bundleID: String) -> Bool {
 final class SpeakerAppProcessListener: @unchecked Sendable {
     private let check: @Sendable () -> SpeakerAppsAddition?
     private let onChange: @Sendable (SpeakerAppsAddition) -> Bool
-    private let queue = DispatchQueue(label: "vo.spk.processes")
+    private let queue = DispatchQueue(label: "speaker.processes")
     private var block: AudioObjectPropertyListenerBlock?
     private var done = false
 
