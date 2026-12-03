@@ -337,16 +337,12 @@ final class EventReporter: @unchecked Sendable {
 
     private let stderr: @Sendable (String) -> Void
     private let observer: (@Sendable (Event) -> Void)?
-    private let levelCapacity: Int
-    private let condition = NSCondition()
-    // Guarded by `condition`.
-    private var queue: [(line: String, isLevel: Bool)] = []
-    private var queuedLevels = 0
-    private var writing = false
+    private let writer: StdoutWriter?
+    private let lock = NSLock()
+    // Guarded by `lock`.
     private var held: [Event] = []
     private var open: Bool
     private var ended = false
-    private var droppedLevels = 0
 
     /// `output` nil reports on stderr only (the TTY view, `--doctor`, tests). With
     /// `holdsUntilSession`, records before `session` or a startup `error` wait, so
@@ -365,15 +361,13 @@ final class EventReporter: @unchecked Sendable {
         self.gates = gates
         self.writesStdout = output != nil
         self.stderr = stderr
-        self.levelCapacity = max(1, levelCapacity)
         // Only a selected `session` can open the queue, so without one nothing waits.
         self.open = !holdsUntilSession || !self.selection.contains(.session)
-        if let output {
-            // The thread holds the reporter, which lives for the run.
-            let thread = Thread { self.writeLoop(output) }
-            thread.name = "vo.events"
-            thread.start()
-        }
+        self.writer = output.map { StdoutWriter(output: $0, levelCapacity: levelCapacity) }
+    }
+
+    deinit {
+        writer?.close()
     }
 
     /// True when stdout takes records of `type`.
@@ -386,45 +380,102 @@ final class EventReporter: @unchecked Sendable {
     }
 
     /// Level records dropped so far because the reader was behind.
-    var levelsDropped: Int { condition.withLock { droppedLevels } }
+    var levelsDropped: Int { writer?.droppedLevels ?? 0 }
+
+    /// True once the writer thread has ended, after `end` or when the reporter is gone.
+    var writerEnded: Bool { writer?.threadEnded ?? true }
 
     func report(_ event: Event) {
         observer?(event)
         for line in event.stderr {
             if let rendered = line.rendered(gates: gates) { stderr(rendered) }
         }
-        guard selects(event.type) else { return }
-        condition.lock()
-        defer { condition.unlock() }
+        guard let writer, selects(event.type) else { return }
+        lock.lock()
+        defer { lock.unlock() }
         // A record after `end` would break the rule that `end` is last.
         if ended { return }
         if !open {
             switch event.type {
             case .session:
                 open = true
-                enqueue(event)
-                held.forEach(enqueue)
+                writer.push(event)
+                held.forEach(writer.push)
                 held = []
             case .error, .end:
                 open = true
-                held.forEach(enqueue)
+                held.forEach(writer.push)
                 held = []
-                enqueue(event)
+                writer.push(event)
             default:
                 held.append(event)
             }
         } else {
-            enqueue(event)
+            writer.push(event)
         }
-        if event.type == .end { ended = true }
-        condition.broadcast()
+        if event.type == .end {
+            ended = true
+            // Nothing follows `end`, so the thread can stop once it has written it.
+            writer.close()
+        }
     }
 
     /// Waits until the writer has written every queued record. False when `timeout`
     /// passed first. Returns at once without stdout.
     @discardableResult
     func finish(timeout: Duration? = nil) -> Bool {
-        guard writesStdout else { return true }
+        writer?.finish(timeout: timeout) ?? true
+    }
+}
+
+/// The stdout queue and its thread. The thread ends once it is closed and empty.
+private final class StdoutWriter: @unchecked Sendable {
+    private let levelCapacity: Int
+    private let condition = NSCondition()
+    // Guarded by `condition`.
+    private var queue: [(line: String, isLevel: Bool)] = []
+    private var queuedLevels = 0
+    private var writing = false
+    private var closed = false
+    private var ended = false
+    private var dropped = 0
+
+    init(output: EventOutput, levelCapacity: Int) {
+        self.levelCapacity = max(1, levelCapacity)
+        // The thread holds the writer, not the reporter, so the reporter can go away
+        // and close it.
+        let thread = Thread { [self] in writeLoop(output) }
+        thread.name = "vo.events"
+        thread.start()
+    }
+
+    var droppedLevels: Int { condition.withLock { dropped } }
+    var threadEnded: Bool { condition.withLock { ended } }
+
+    func push(_ event: Event) {
+        let isLevel = event.type == .level
+        let line = event.jsonLine
+        condition.lock()
+        defer { condition.unlock() }
+        if isLevel, queuedLevels >= levelCapacity,
+           let oldest = queue.firstIndex(where: { $0.isLevel }) {
+            queue.remove(at: oldest)
+            queuedLevels -= 1
+            dropped += 1
+        }
+        queue.append((line, isLevel))
+        if isLevel { queuedLevels += 1 }
+        condition.broadcast()
+    }
+
+    func close() {
+        condition.lock()
+        closed = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func finish(timeout: Duration?) -> Bool {
         let deadline = timeout.map { Date(timeIntervalSinceNow: $0 / .seconds(1)) }
         condition.lock()
         defer { condition.unlock() }
@@ -438,24 +489,17 @@ final class EventReporter: @unchecked Sendable {
         return true
     }
 
-    // Called with `condition` held.
-    private func enqueue(_ event: Event) {
-        let isLevel = event.type == .level
-        if isLevel, queuedLevels >= levelCapacity,
-           let oldest = queue.firstIndex(where: { $0.isLevel }) {
-            queue.remove(at: oldest)
-            queuedLevels -= 1
-            droppedLevels += 1
-        }
-        queue.append((event.jsonLine, isLevel))
-        if isLevel { queuedLevels += 1 }
-    }
-
     private func writeLoop(_ output: EventOutput) {
         var readerGone = false
         while true {
             condition.lock()
-            while queue.isEmpty { condition.wait() }
+            while queue.isEmpty && !closed { condition.wait() }
+            if queue.isEmpty {
+                ended = true
+                condition.broadcast()
+                condition.unlock()
+                return
+            }
             let entry = queue.removeFirst()
             if entry.isLevel { queuedLevels -= 1 }
             writing = true
