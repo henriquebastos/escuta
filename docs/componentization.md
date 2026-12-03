@@ -319,7 +319,7 @@ What changed for the user:
 
 - `--engine external:<cmd> --engine-option segmenter=silero` selects utterance mode. vo cuts the input with its Silero segmenter and starts `<cmd> --channel C --lang L --mode utterance [--key value]...` once per channel. Without `segmenter`, `external:` is the stream engine as before.
 - In utterance mode, `segmenter` and the nine endpointing keys are vo's options. vo checks their ranges and does not pass them on. `max-utterance` takes 1 to 29 s, default 14. `mode` is reserved. `--doctor` lists vo's options apart from the ones that pass through.
-- stdin carries one record per utterance: a header line `{"start":S,"end":E,"samples":N}`, then N samples of 16 kHz mono s16le. stdout carries one answer line per utterance, in order. An answer without `start` and `end` gets the utterance's span, and an empty text gives no segment. A missing or extra answer is `VoError.externalEngineFailed`.
+- stdin carries one record per utterance, a header line `{"start":S,"end":E,"samples":N}` and then N samples of 16 kHz mono s16le. stdout carries one answer line per utterance, in order. An answer without `start` and `end` gets the utterance's span, and an empty text gives no segment. A missing or extra answer is `VoError.externalEngineFailed`.
 - `examples/engine-rs` answers with `--mode utterance`. It skips its energy VAD and recognizes each record whole with the selected `asr`. Stream mode stays its default.
 
 Structure:
@@ -331,13 +331,17 @@ Structure:
 
 Decisions made while building it:
 
-- **One utterance in flight.** vo sends an utterance only after the previous one has its answer. The contract allows more, and engine-rs reads in order, so vo can pipeline later without a contract change. The session loop already waits for each recognition, as for the built-in engines, and the pipe adds about 10 ms.
+- **One utterance in flight.** vo sends an utterance only after the previous one has its answer. The contract allows more, and engine-rs reads in order, so vo can pipeline later without a contract change. The session loop already waits for each recognition, as for the built-in engines, and the pipe adds about 10 ms. Pipelining stays a possible later step. It is not done now, because the gain is near zero. With one utterance in flight, vo also sees a stray answer before it sends the next record.
 - **`.ready` comes from the command.** A preset that yields `.ready` at once would start the translation warm-up and the paced bench clock while the command still loads its model.
 - **A line vo cannot read is an answer.** It gives no segment and one warning, so the answers after it stay with their utterances. A blank line and a second ready line are not answers.
+- **An extra answer fails the session at the next utterance.** vo counts the records and the answers. An answer that arrives while no utterance waits for one is reported before the next record goes out, so no later utterance gets the text of the one before it. An extra answer that arrives after that record is caught only by the count at exit.
+- **Every end closes stdin.** The normal end, an error, a stop and a cancel all close the command's stdin, as stream mode does.
+- **A command that keeps running is stopped.** When a write fails, an answer is missing, or stdout ends, vo waits `terminationGrace` (2 s) for the exit, as `TextFilter` does. A command still running then gets SIGTERM and SIGKILL, and the error says that it kept running with its stdin or stdout closed. A command that keeps stdout open and never answers still holds the session, as in stream mode, since vo sets no time limit on a recognition.
 - **A stopped command ends the live session at once.** When stdout ends before vo closed stdin, vo ends the input. Otherwise a command that dies during silence would be reported only at the next utterance.
 - **A child stopped by vo ends its stream.** On `shutdown()` the session ends without an error and the stream finishes. Stream mode leaves its stream open. The SIGINT handler owns finalization in both cases.
 - **`max-utterance` up to 29 s.** vo does not know the model behind the command. 29 s is the `whisperkit` limit, inside Whisper's 30 s window, and the default 14 s is Parakeet's.
 - **Config values are text first.** The config file's `external` section is read as passthrough text, then vo's keys are parsed from that text. So `"min-silence": "0.4"` is accepted as well as `0.4`.
+- **No CLI switch back to stream mode.** When the config file sets `segmenter`, no `--engine-option` turns utterance mode off. The README says to point `VO_CONFIG` at another file. A `segmenter=none` value would cost a reserved value for one case.
 - **Option names of engine-rs.** engine-rs takes `channel`, `lang`, `mode`, `asr`, `whisper-model` and `model`. None of them collides with `segmenter` or an endpointing key.
 
 Checks:
