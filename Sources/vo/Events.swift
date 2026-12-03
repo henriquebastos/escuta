@@ -1,0 +1,407 @@
+import ArgumentParser
+import Foundation
+
+/// The name before every stderr notice. Item B renames vo to escuta, and this is the
+/// one place that has to change for the notices.
+let toolName = "vo"
+
+/// Version of the stdout record shape. A reader checks it before it reads a record.
+let eventSchemaVersion = 1
+
+// MARK: - Types and selection
+
+/// The type of a stdout record (`docs/componentization.md`, 7.2.7).
+enum EventType: String, CaseIterable, Sendable {
+    case session
+    case download
+    case prepared
+    case ready
+    case capture
+    case speakerApp = "speaker-app"
+    case speech
+    case segment
+    case summary
+    case warning
+    case error
+    case end
+    case level
+    case partial
+    case utterance
+    case vad
+    case latency
+    case log
+    case trace
+
+    /// What stdout carries without `--events`.
+    static let defaultSelection: Set<EventType> = [
+        .session, .download, .prepared, .ready, .capture, .speakerApp, .speech,
+        .segment, .summary, .warning, .error, .end,
+    ]
+
+    /// Every name `--events` takes, the types and the two group names.
+    static var selectionNames: [String] { ["default", "all"] + allCases.map(\.rawValue) }
+
+    /// Parse an `--events` value. The list replaces the default. `default` and `all`
+    /// name groups. `end` is always written, so it is in every selection.
+    static func parseSelection(_ list: String) throws -> Set<EventType> {
+        var selection: Set<EventType> = [.end]
+        let names = list.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        for name in names {
+            switch name {
+            case "default": selection.formUnion(defaultSelection)
+            case "all": selection.formUnion(allCases)
+            default:
+                guard let type = EventType(rawValue: name) else {
+                    let shown = name.isEmpty ? "an empty name" : "\"\(name)\""
+                    throw ValidationError("--events has \(shown). Valid names: \(selectionNames.joined(separator: ", ")).")
+                }
+                selection.insert(type)
+            }
+        }
+        return selection
+    }
+}
+
+// MARK: - Record values
+
+/// A value of a stdout record. Sendable, so an event can cross to the writer thread.
+indirect enum EventValue: Sendable, Equatable {
+    case string(String)
+    case int(Int)
+    /// Rounded to `places` decimals, so 0.948 is not written as 0.94799999999999995.
+    /// A value that is not finite is written as null.
+    case number(Double, places: Int)
+    case bool(Bool)
+    case null
+    case array([EventValue])
+    case object([String: EventValue])
+
+    /// Seconds and offsets, in milliseconds as the segment's `audio`.
+    static func seconds(_ value: Double) -> EventValue { .number(value, places: 3) }
+
+    static func optional(_ value: String?) -> EventValue { value.map { .string($0) } ?? .null }
+
+    var jsonObject: Any {
+        switch self {
+        case .string(let value): return value
+        case .int(let value): return value
+        case .number(let value, let places):
+            guard value.isFinite else { return NSNull() }
+            let scaled = (value * pow(10, Double(places))).rounded()
+            // Int(_:) traps beyond its range, and no time or level gets near it.
+            guard abs(scaled) < 9e15 else { return NSDecimalNumber(string: String(value)) }
+            return Decimal(Int(scaled)) / pow(Decimal(10), places)
+        case .bool(let value): return value
+        case .null: return NSNull()
+        case .array(let values): return values.map(\.jsonObject)
+        case .object(let fields): return fields.mapValues(\.jsonObject)
+        }
+    }
+}
+
+// MARK: - Event
+
+/// The level of a stderr notice.
+enum NoticeLevel: String, Sendable {
+    case error
+    case warning
+    case info
+}
+
+/// The variable that makes stderr show a trace.
+enum TraceGate: Sendable {
+    /// `VO_TRACE=1`
+    case trace
+    /// `VO_TRACE_VAD=1`
+    case vad
+    /// `VO_TRACE_LEVEL=1`
+    case level
+    /// `VO_TRACE_REALTIME=1`
+    case realtime
+}
+
+/// Which traces stderr shows.
+struct TraceGates: Sendable, Equatable {
+    var trace = false
+    var vad = false
+    var level = false
+    var realtime = false
+
+    static let none = TraceGates()
+
+    static var environment: TraceGates {
+        let environment = ProcessInfo.processInfo.environment
+        return TraceGates(
+            trace: environment["VO_TRACE"] == "1",
+            vad: environment["VO_TRACE_VAD"] == "1",
+            level: environment["VO_TRACE_LEVEL"] == "1",
+            realtime: environment["VO_TRACE_REALTIME"] == "1"
+        )
+    }
+
+    func shows(_ gate: TraceGate) -> Bool {
+        switch gate {
+        case .trace: trace
+        case .vad: vad
+        case .level: level
+        case .realtime: realtime
+        }
+    }
+}
+
+/// One stderr line of an event.
+enum StderrLine: Sendable, Equatable {
+    /// `vo: <level>: <message> [<code>]`.
+    case notice(NoticeLevel, String, code: String)
+    /// A `vo trace` line, shown only when its variable is set. Kept byte for byte,
+    /// because the bench scripts and vo-dictate parse it.
+    case trace(TraceGate, String)
+    /// A child process's own stderr line with its prefix.
+    case child(String)
+
+    func rendered(gates: TraceGates) -> String? {
+        switch self {
+        case .notice(let level, let message, let code):
+            return "\(toolName): \(level.rawValue): \(singleLine(message)) [\(code)]"
+        case .trace(let gate, let line):
+            return gates.shows(gate) ? line : nil
+        case .child(let line):
+            return line
+        }
+    }
+}
+
+/// One report. stdout writes it as a record when its type is selected, and stderr
+/// writes its lines.
+struct Event: Sendable {
+    let type: EventType
+    var timestamp: Date = Date()
+    var channel: AudioChannel? = nil
+    var fields: [String: EventValue] = [:]
+    var stderr: [StderrLine] = []
+
+    /// The stdout record. The keys are sorted, so a run gives the same bytes each time.
+    var jsonLine: String {
+        var object = fields.mapValues(\.jsonObject)
+        object["v"] = eventSchemaVersion
+        object["type"] = type.rawValue
+        object["timestamp"] = formatEventTimestamp(timestamp)
+        if let channel { object["channel"] = channel.rawValue }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let line = String(data: data, encoding: .utf8)
+        else {
+            // Every value comes from EventValue, which JSONSerialization always takes.
+            preconditionFailure("event \(type.rawValue) has a value JSON cannot hold")
+        }
+        return line
+    }
+}
+
+nonisolated(unsafe) private let eventTimestampFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    formatter.timeZone = .current
+    return formatter
+}()
+
+/// Local time with its offset, as the segments have it, so TTY and JSONL show the same
+/// wall clock. `ISO8601DateFormatter.string(from:)` is thread-safe.
+func formatEventTimestamp(_ date: Date) -> String {
+    eventTimestampFormatter.string(from: date)
+}
+
+// MARK: - Common events
+
+extension Event {
+    static func warning(_ code: String, _ message: String, hint: String? = nil, channel: AudioChannel? = nil) -> Event {
+        var fields: [String: EventValue] = ["code": .string(code), "message": .string(message)]
+        if let hint { fields["hint"] = .string(hint) }
+        return Event(type: .warning, channel: channel, fields: fields, stderr: [.notice(.warning, message, code: code)])
+    }
+}
+
+// MARK: - Output
+
+/// Where the stdout records go. `write` may block, and it runs on the writer thread.
+protocol EventOutput: Sendable {
+    /// Writes one line and its newline. False when the reader is gone, after which no
+    /// more lines are written.
+    func write(_ line: String) -> Bool
+}
+
+/// Writes to a file descriptor, by default stdout.
+struct FileDescriptorEventOutput: EventOutput {
+    var descriptor: Int32 = STDOUT_FILENO
+
+    func write(_ line: String) -> Bool {
+        var bytes = Array((line + "\n").utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeMutableBytes { buffer in
+                Darwin.write(descriptor, buffer.baseAddress! + offset, buffer.count - offset)
+            }
+            if written < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            offset += written
+        }
+        return true
+    }
+}
+
+func writeStandardError(_ line: String) {
+    FileHandle.standardError.write(Data((line + "\n").utf8))
+}
+
+// MARK: - Reporter
+
+/// The one place that writes events. Each report reaches stdout when its type is
+/// selected and stderr as its human lines, so no report goes only to stderr.
+///
+/// stdout has one queue for every record, so a segment keeps its commit order relative
+/// to the events, and one writer thread empties it. A slow reader then delays no
+/// caller. The queue keeps at most `levelCapacity` level records and drops the oldest,
+/// so a stalled reader cannot hold the level without bound, while it still gets every
+/// other record.
+final class EventReporter: @unchecked Sendable {
+    let selection: Set<EventType>
+    let gates: TraceGates
+    let writesStdout: Bool
+
+    private let stderr: @Sendable (String) -> Void
+    private let levelCapacity: Int
+    private let condition = NSCondition()
+    // Guarded by `condition`.
+    private var queue: [(line: String, isLevel: Bool)] = []
+    private var queuedLevels = 0
+    private var writing = false
+    private var held: [Event] = []
+    private var open: Bool
+    private var ended = false
+    private var droppedLevels = 0
+
+    /// `output` nil reports on stderr only (the TTY view, `--doctor`, tests). With
+    /// `holdsUntilSession`, records before `session` or a startup `error` wait, so
+    /// `session` is the first record.
+    init(
+        output: EventOutput?,
+        selection: Set<EventType> = EventType.defaultSelection,
+        gates: TraceGates = .environment,
+        holdsUntilSession: Bool = true,
+        levelCapacity: Int = 64,
+        stderr: @escaping @Sendable (String) -> Void = writeStandardError
+    ) {
+        self.selection = selection.union([.end])
+        self.gates = gates
+        self.writesStdout = output != nil
+        self.stderr = stderr
+        self.levelCapacity = max(1, levelCapacity)
+        self.open = !holdsUntilSession
+        if let output {
+            // The thread holds the reporter, which lives for the run.
+            let thread = Thread { self.writeLoop(output) }
+            thread.name = "vo.events"
+            thread.start()
+        }
+    }
+
+    /// True when stdout takes records of `type`.
+    func selects(_ type: EventType) -> Bool { writesStdout && selection.contains(type) }
+
+    /// True when anyone reads an event of `type` whose stderr line is the trace behind
+    /// `gate`, so a caller can skip the work of building it.
+    func wants(_ type: EventType, trace gate: TraceGate) -> Bool {
+        selects(type) || gates.shows(gate)
+    }
+
+    /// Level records dropped so far because the reader was behind.
+    var levelsDropped: Int { condition.withLock { droppedLevels } }
+
+    func report(_ event: Event) {
+        for line in event.stderr {
+            if let rendered = line.rendered(gates: gates) { stderr(rendered) }
+        }
+        guard selects(event.type) else { return }
+        condition.lock()
+        defer { condition.unlock() }
+        // A record after `end` would break the rule that `end` is last.
+        if ended { return }
+        if !open {
+            switch event.type {
+            case .session:
+                open = true
+                enqueue(event)
+                held.forEach(enqueue)
+                held = []
+            case .error, .end:
+                open = true
+                held.forEach(enqueue)
+                held = []
+                enqueue(event)
+            default:
+                held.append(event)
+            }
+        } else {
+            enqueue(event)
+        }
+        if event.type == .end { ended = true }
+        condition.broadcast()
+    }
+
+    /// Waits until the writer has written every queued record. False when `timeout`
+    /// passed first. Returns at once without stdout.
+    @discardableResult
+    func finish(timeout: Duration? = nil) -> Bool {
+        guard writesStdout else { return true }
+        let deadline = timeout.map { Date(timeIntervalSinceNow: $0 / .seconds(1)) }
+        condition.lock()
+        defer { condition.unlock() }
+        while !queue.isEmpty || writing {
+            if let deadline {
+                if !condition.wait(until: deadline) { return queue.isEmpty && !writing }
+            } else {
+                condition.wait()
+            }
+        }
+        return true
+    }
+
+    // Called with `condition` held.
+    private func enqueue(_ event: Event) {
+        let isLevel = event.type == .level
+        if isLevel, queuedLevels >= levelCapacity,
+           let oldest = queue.firstIndex(where: { $0.isLevel }) {
+            queue.remove(at: oldest)
+            queuedLevels -= 1
+            droppedLevels += 1
+        }
+        queue.append((event.jsonLine, isLevel))
+        if isLevel { queuedLevels += 1 }
+    }
+
+    private func writeLoop(_ output: EventOutput) {
+        var readerGone = false
+        while true {
+            condition.lock()
+            while queue.isEmpty { condition.wait() }
+            let entry = queue.removeFirst()
+            if entry.isLevel { queuedLevels -= 1 }
+            writing = true
+            condition.unlock()
+            // A reader that closed stdout gets nothing more, and finish() still returns.
+            if !readerGone { readerGone = !output.write(entry.line) }
+            condition.lock()
+            writing = false
+            condition.broadcast()
+            condition.unlock()
+        }
+    }
+}
+
+extension EventValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral {
+    init(stringLiteral value: String) { self = .string(value) }
+    init(integerLiteral value: Int) { self = .int(value) }
+    init(booleanLiteral value: Bool) { self = .bool(value) }
+}
