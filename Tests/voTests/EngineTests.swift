@@ -614,6 +614,8 @@ struct EngineTests {
         let seconds = 30.0
         let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
         let running = Task {
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
             let (lines, error) = try await runFileMode(engine: engine, seconds: seconds, duringRun: { pipeline in
                 // A loaded machine can take many seconds to start the shell, so its
                 // first read gets no time limit. A run that fails cancels the wait.
@@ -705,6 +707,8 @@ struct EngineTests {
         let progress = dir.appendingPathComponent("progress")
         let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
         let running = Task {
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
             let (lines, error) = try await runFileMode(engine: engine, seconds: 30, duringRun: { pipeline in
                 // A loaded machine can take many seconds to start the shell, so its
                 // first answer gets no time limit. A run that fails cancels the wait.

@@ -784,7 +784,9 @@ struct TextFilterPipelineTests {
         let drained = DrainOutcome()
         let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
         let running = Task {
-            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
+            return try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
                 while await engine.consumed.seconds < 1.0, !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
@@ -824,7 +826,9 @@ struct TextFilterPipelineTests {
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let (outcomes, outcome) = AsyncStream<String>.makeStream()
         let run = Task {
-            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { outcome.finish() }
+            return try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
                 do {
                     try await waitForStart(of: filter)
                     let pid = try await script.pid(of: filter)
