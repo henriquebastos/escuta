@@ -67,12 +67,17 @@ struct TranslationWorker: Sendable {
     var maxBatch: Int = maxTranslationBatch
     var maxStallAttempts: Int = maxTranslationStallAttempts
     var clock: any DeadlineClock = ContinuousDeadlineClock()
+    /// Tells tests what the worker did that no result shows. Production leaves it nil.
+    var probe: (@Sendable (TranslationWorkerProbe) -> Void)? = nil
 
     func run(chunks: AsyncStream<TranslationItem>) async {
         let queue = TranslationQueue()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
-                for await item in chunks { await queue.push(item) }
+                for await item in chunks {
+                    await queue.push(item)
+                    probe?(.queued(seq: item.seq))
+                }
                 await queue.finish()
             }
             group.addTask { await self.loop(queue: queue) }
@@ -231,7 +236,10 @@ struct TranslationWorker: Sendable {
                 // id) are dropped so a chunk is never committed twice.
                 // They also leave the deadline alone, so a backend emitting only
                 // strays is still caught as a stall.
-                guard let i = remaining.firstIndex(where: { $0.seq == result.seq }) else { continue }
+                guard let i = remaining.firstIndex(where: { $0.seq == result.seq }) else {
+                    probe?(.dropped(seq: result.seq))
+                    continue
+                }
                 remaining.remove(at: i)
                 await progress.bump()
                 await onResult(result)
@@ -250,6 +258,14 @@ struct TranslationWorker: Sendable {
     }
 
     private func seconds(_ d: Duration) -> Int64 { d.components.seconds }
+}
+
+/// What `TranslationWorker.probe` reports.
+enum TranslationWorkerProbe: Sendable {
+    /// The chunk is in the queue, so the next call can take it.
+    case queued(seq: Int)
+    /// A result that answered no chunk of the batch was dropped.
+    case dropped(seq: Int)
 }
 
 enum TranslationWorkerError: Error, LocalizedError {

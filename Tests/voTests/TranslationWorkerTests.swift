@@ -33,7 +33,8 @@ private final class Recorder: Sendable {
         var gateOpen = false
         var released = 0
         var prepares = 0
-        var strays = 0
+        var queued = 0
+        var dropped = 0
         var resultTimes: [Int: ContinuousClock.Instant] = [:]
         var workerDone = false
         var inFlight: [Int: Int] = [:]
@@ -53,7 +54,8 @@ private final class Recorder: Sendable {
 
     var released: Int { state.withLock { $0.released } }
     var prepares: Int { state.withLock { $0.prepares } }
-    var strays: Int { state.withLock { $0.strays } }
+    var queued: Int { state.withLock { $0.queued } }
+    var dropped: Int { state.withLock { $0.dropped } }
     var resultTimes: [Int: ContinuousClock.Instant] { state.withLock { $0.resultTimes } }
 
     func openGate() { state.withLock { $0.gateOpen = true } }
@@ -137,7 +139,6 @@ private struct FakeBackend: TranslationBackend {
                     // the stream being torn down instead.
                     while true {
                         if case .terminated = cont.yield(TranslationItem(seq: -1, text: "stray")) { return }
-                        recorder.state.withLock { $0.strays += 1 }
                         try? await Task.sleep(for: interval)
                     }
                 }
@@ -189,7 +190,15 @@ private func runWorker(
         stallTimeout: stallTimeout,
         maxBatch: maxBatch,
         maxStallAttempts: maxStallAttempts,
-        clock: recorder.clock
+        clock: recorder.clock,
+        probe: { probe in
+            recorder.state.withLock { s in
+                switch probe {
+                case .queued: s.queued += 1
+                case .dropped: s.dropped += 1
+                }
+            }
+        }
     )
     let (chunks, cont) = AsyncStream<TranslationItem>.makeStream()
     let task = Task {
@@ -222,7 +231,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...4 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 5 }
             #expect(recorder.calls.count == 1)
             recorder.openGate()
             await waitUntil { recorder.results.count == 5 }
@@ -239,7 +248,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...5 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 6 }
             recorder.openGate()
             await waitUntil { recorder.results.count == 6 }
         }
@@ -255,7 +264,7 @@ struct TranslationWorkerTests {
             await waitUntil { recorder.calls.count == 1 }
             cont.yield(item(1))
             cont.yield(item(2))
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 3 }
             recorder.clock.advance(by: stallTimeout)
             await waitUntil { recorder.results.count == 3 }
         }
@@ -288,10 +297,10 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             // A stray that moved the deadline after the first step would put it past
-            // the second one.
+            // the second one, and the worker drops one before the second step.
             recorder.clock.advance(by: stallTimeout * 0.6)
-            let seen = recorder.strays
-            await waitUntil { recorder.strays >= seen + 2 }
+            let seen = recorder.dropped
+            await waitUntil { recorder.dropped > seen }
             recorder.clock.advance(by: stallTimeout * 0.6)
             await waitUntil { recorder.results.count == 1 }
         }
@@ -307,10 +316,16 @@ struct TranslationWorkerTests {
         let recorder = await runWorker(script: { _, seqs in seqs.contains(0) ? .hang : .answer }) { cont, recorder in
             cont.yield(item(0))
             cont.yield(item(1))
-            // Each step stalls the call that holds chunk 0, until it is given up on.
+            // Each step stalls a new call that holds chunk 0, until it is given up on.
+            // A call without chunk 0 answers, and the clock does not move under it.
+            var stalledCalls = 0
             await waitUntil {
                 if recorder.results.count == 2 { return true }
-                recorder.clock.advance(by: stallTimeout)
+                let calls = recorder.calls
+                if calls.count > stalledCalls, calls.last?.seqs.contains(0) == true {
+                    stalledCalls = calls.count
+                    recorder.clock.advance(by: stallTimeout)
+                }
                 return false
             }
         }
@@ -327,7 +342,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...5 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 6 }
             recorder.openGate()
             await waitUntil { recorder.calls.count == 2 }
             for n in 1...5 {
@@ -359,7 +374,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...3 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 4 }
             recorder.openGate()
             await waitUntil { recorder.results.count == 4 }
         }
