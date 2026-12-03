@@ -584,7 +584,7 @@ struct EngineTests {
     /// An external engine is drained through its normal end of input: its stdin closes
     /// midway through the file, and the line it writes after that arrives. The fake
     /// reads at about ten times real time, so the whole file would take seconds.
-    @Test func drainClosesAnExternalEngineStdin() async throws {
+    @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vo-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -676,7 +676,7 @@ struct EngineTests {
 
     /// The Ctrl-C drain ends an utterance-mode session midway through the file: the
     /// open utterance is sent and answered, then stdin closes and the command exits.
-    @Test func drainClosesAnExternalUtteranceEngineStdin() async throws {
+    @Test(.timeLimit(.minutes(1))) func drainClosesAnExternalUtteranceEngineStdin() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vo-ext-utterance-drain-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

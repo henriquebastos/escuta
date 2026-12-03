@@ -255,7 +255,7 @@ struct TextFilterLineTests {
 
 // MARK: - Process
 
-@Suite("Text filter process")
+@Suite("Text filter process", .timeLimit(.minutes(1)))
 struct TextFilterProcessTests {
     /// Each segment goes out as one line with a run-wide id, the answer's text is
     /// committed, an empty answer commits nothing, and every segment has a trace line.
@@ -664,7 +664,7 @@ private func runFiltered(
     )
 }
 
-@Suite("Text filter through Pipeline file mode")
+@Suite("Text filter through Pipeline file mode", .timeLimit(.minutes(1)))
 struct TextFilterPipelineTests {
     /// A fix reaches the JSONL, the translation and the transcript sink, and a dropped
     /// segment leaves no gap in seq.
@@ -719,8 +719,14 @@ struct TextFilterPipelineTests {
         }
         try await waitForStart(of: filter)
         // The shell decides when the filter dies, and a loaded machine can take more
-        // than 10 s to start it, so the deadline on run() starts at the death.
-        _ = await thrownError { try await filter.waitUntilEnded() }
+        // than 10 s to start it, so the deadline on run() starts at the death. The wait
+        // goes through a stream, so the time limit can cancel it.
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        Task {
+            _ = await thrownError { try await filter.waitUntilEnded() }
+            end.finish()
+        }
+        for await _ in ends {}
         let outcome = try await withDeadline(seconds: 10) { try await running.value }
         let reason = try #require(outcome, "run() did not return after the filter died")
         #expect(reason == "exited with status 1")
