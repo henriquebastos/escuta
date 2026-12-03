@@ -690,6 +690,31 @@ These codes appear only in the human stderr line of other types:
 | `transcript` | info | `end`, when the transcript was kept or saved and the TTY view does not show it |
 | `launcher-lost-child` | warning | None. The re-exec launcher lost its child, so the exit status is unknown. stderr only. |
 
+##### How it is built
+
+- `Events.swift` holds the contract. `Vo.run` installs one `EventReporter` as `Events.current`, and `runListen` also passes it to the renderer, the pipeline, the text filter and the summary. A component that has no reporter of its own reports to `Events.current`, and its tests pass a closure that keeps the events.
+- The renderer reports segments in commit order through the same reporter, and the transcript file gets the same line. The renderer never waits for the run's reporter, so a slow reader cannot hold the actor.
+- stdout gets `F_SETNOSIGPIPE`, so a reader that closed it makes the write fail and the drain still ends. Blocking SIGPIPE in the writer thread did not help, because macOS sends it to the process.
+- `UtteranceSegmenter` keeps the utterances it opens, and the utterance session yields `EngineEvent.speech` with each cut, in the order the segmenter decided. The pipeline makes `speech` records of them, and they start neither the translation nor the pacer.
+- A file channel is `ready` when its input opens, so its `ready` comes before its `level` records. The engine's warm-up line of file mode is the `engine-ready` trace.
+- `RunHooks` holds the signal handler, the exit and the config path, so tests run `runListen` end to end, interrupt it without a signal and read its exit status.
+
+##### Checks
+
+- The test suite: 551 tests. The new ones cover the records and the selection, the hold until `session` (and no hold when `session` is not selected), nothing after `end`, the level cap with a stalled reader, the writer thread, a closed stdout, the error codes and hints, the warnings, the lifecycle, speaker-app, speech and trace records, the echo filter, the overwrite question, and `runListen` end to end with `/bin/sh` engines (`session` first, `ready` before the channel's records, `end` last after the end of the input, an error, SIGINT, SIGTERM and a second interrupt). A scan of the sources allows no other stderr writer and no undocumented code.
+- Each fix and invariant was broken on purpose once, and its test failed. The list is in the report of the branch.
+- `parakeet` on `en-dialogue` with `VO_TRACE=1 VO_TRACE_VAD=1 VO_TRACE_LEVEL=1`. The 727 `vo trace vad:` and 727 `vo trace level:` lines are byte for byte those of `main`, the `vo trace:` lines differ only in their timings, and the segments are those of `main` as JSON objects, with `v` and `type` added.
+- `scripts/bench-corpus.sh --no-paced` on two clips and `scripts/bench.sh --sweep min-silence=0.5` ran with the new output and counted the segments only.
+- The release build (`scripts/build.sh`) with the re-exec, on `--input` with `VO_TRACE_REALTIME=1`. SIGTERM and SIGINT to the launcher, and SIGTERM to the process group, each drained in about 0.15 s and ended with `end`, reason `interrupted`, `drained` true, and exit 0. `vo --json | head -c 50` exits 0 instead of dying of SIGPIPE.
+
+##### Not checked
+
+- Live capture with a real mic or speaker, and so the `capture` and `speaker-app` records of a real device change or app. Their tests use fakes.
+- The `apple` engine and its `partial` records end to end. The renderer test covers the record.
+- The `latency` record with `VO_TRACE_REALTIME=1` in a test, because the variable is read once per process. The bench run above covers its stderr line.
+- `--summary` end to end, because it needs Apple Intelligence. A test feeds `finalizeSession` a summarizer with a scripted responder.
+- `--doctor` is out of scope and still prints its own report.
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
