@@ -4,8 +4,8 @@
 Usage: scripts/bench-corpus.py MANIFEST RUN_DIR...
 
 Each RUN_DIR holds one config's outputs, <clip>.jsonl and <clip>.err from an unpaced
-run under VO_TRACE=1, and optionally <clip>.paced.err from a run under VO_TRACE=1
-VO_TRACE_REALTIME=1. The directory name is the config's label. Prints Markdown, a
+run under ESCUTA_TRACE=1, and optionally <clip>.paced.err from a run under ESCUTA_TRACE=1
+ESCUTA_TRACE_REALTIME=1. The directory name is the config's label. Prints Markdown, a
 summary per config and then one row per clip and config.
 
 Metrics:
@@ -158,7 +158,7 @@ def align(ref, hyp):
     return cost[-1][-1], mapping
 
 
-TRACE = re.compile(r"vo trace: .* cut=(\w+) .* text=(\".*\")$")
+TRACE = re.compile(r"escuta trace: .* cut=(\w+) .* text=(\".*\")$")
 REALTIME = re.compile(r"realtime end=\S+ latency=(\S+) eof=(\w+)")
 
 

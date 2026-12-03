@@ -1,5 +1,7 @@
 # Brief: pluggable transcription engines for vo
 
+> Escuta was named vo when this brief was written. The external engine contract below uses the current name. The other sections are records and keep the old name.
+
 Fork of [k1LoW/vo](https://github.com/k1LoW/vo) at `ea12481` (v0.11.0). Owner: Henrique Bastos. macOS only, Apple Silicon only.
 
 ## Why
@@ -23,26 +25,26 @@ Keep the output format of the current `vo` unchanged: same JSONL (`seq`, `channe
 
 ## External engine contract (first version)
 
-One child process per channel, spawned by `vo` with the command from `--engine external:<cmd>` plus `--channel mic|speaker|file` (`file` in `--input` mode) and `--lang <bcp47>` (`und` without `--src`). `<cmd>` is an executable path (`~` expanded) or a name looked up in `PATH`, checked before capture starts. Each `--engine-option key=value`, and each key of the config file's `engines.external` section, follows as `--key value`, config keys first in key order, then CLI keys.
+One child process per channel, spawned by Escuta with the command from `--engine external:<cmd>` plus `--channel mic|speaker|file` (`file` in `--input` mode) and `--lang <bcp47>` (`und` without `--src`). `<cmd>` is an executable path (`~` expanded) or a name looked up in `PATH`, checked before capture starts. Each `--engine-option key=value`, and each key of the config file's `engines.external` section, follows as `--key value`, config keys first in key order, then CLI keys.
 
-- stdin: raw PCM, 16 kHz, mono, little-endian Int16, continuous. `vo` converts with AVAudioConverter.
+- stdin: raw PCM, 16 kHz, mono, little-endian Int16, continuous. Escuta converts with AVAudioConverter.
 - stdout: one JSON object per line, finalized segments only: `{"start": s, "end": s, "text": "...", "lang": "pt-BR", "confidence": 0.0-1.0}` (`lang` and `confidence` optional). Times are seconds from the first sample written.
-- The engine may print `{"ready":true}` once its model is loaded, an optional and backward compatible handshake. `vo` starts its translation warm-up then. An engine that never prints it still works.
-- stderr: logs. `vo` forwards each line to its own stderr as `[engine <channel>] <line>`, never to stdout.
-- Exit non-zero on fatal error; `vo` ends that channel with an error naming the status and the last stderr lines, which ends the run. An exit before `vo` closed stdin is reported the same way, even with status 0.
-- `vo` closes stdin at the end of an `--input` file and reads stdout to the end. On Ctrl-C it sends SIGTERM to each child's process group and SIGKILL after 2 s.
+- The engine may print `{"ready":true}` once its model is loaded, an optional and backward compatible handshake. Escuta starts its translation warm-up then. An engine that never prints it still works.
+- stderr: logs. Escuta forwards each line to its own stderr as `[engine <channel>] <line>`, never to stdout.
+- Exit non-zero on fatal error; Escuta ends that channel with an error naming the status and the last stderr lines, which ends the run. An exit before Escuta closed stdin is reported the same way, even with status 0.
+- Escuta closes stdin at the end of an `--input` file and reads stdout to the end. On Ctrl-C it sends SIGTERM to each child's process group and SIGKILL after 2 s.
 
-`vo` skips a stdout line that is not a JSON object with a string `text`, with one warning on stderr. It takes `lang` only when the engine reports it, normalized to BCP-47, and a `confidence` scalar becomes both `src.confidence.mean` and `.min`. Missing times omit `audio`. The JSONL `engine` field is `external:<basename of cmd>`.
+Escuta skips a stdout line that is not a JSON object with a string `text`, with one warning on stderr. It takes `lang` only when the engine reports it, normalized to BCP-47, and a `confidence` scalar becomes both `src.confidence.mean` and `.min`. Missing times omit `audio`. The JSONL `engine` field is `external:<basename of cmd>`.
 
 ### Utterance mode
 
-`--engine-option segmenter=silero` selects utterance mode. `vo` then cuts the input with its own segmenter and the command only recognizes. Without `segmenter`, the command is a stream engine as above, so the change is backward compatible.
+`--engine-option segmenter=silero` selects utterance mode. Escuta then cuts the input with its own segmenter and the command only recognizes. Without `segmenter`, the command is a stream engine as above, so the change is backward compatible.
 
-- Options. `segmenter` is reserved and never passed on. With it, the endpointing keys (`min-silence`, `max-utterance` and the others of the built-in engines) are also `vo`'s. `vo` checks their ranges and does not pass them on. `max-utterance` takes 1 to 29 s, default 14. `mode` is reserved, because `vo` sets it. Without `segmenter`, every key passes through as before.
+- Options. `segmenter` is reserved and never passed on. With it, the endpointing keys (`min-silence`, `max-utterance` and the others of the built-in engines) are also Escuta's. Escuta checks their ranges and does not pass them on. `max-utterance` takes 1 to 29 s, default 14. `mode` is reserved, because Escuta sets it. Without `segmenter`, every key passes through as before.
 - The command line is `<cmd> --channel C --lang L --mode utterance [--key value]...`.
 - On stdin, each utterance is one JSON header line `{"start":S,"end":E,"samples":N}`, then exactly N samples of 16 kHz mono s16le (2N bytes). S and E are seconds on the input timeline, as `audio.start` and `audio.end`. stdin closes at the end of the input and on the drain.
-- On stdout, `{"ready":true}` stays optional. Then comes exactly one JSON line per utterance, in order. Each line is `{"text":...}`, with optional `lang`, `confidence`, `start` and `end` (absolute seconds on the same timeline). Without `start` and `end`, `vo` uses the header's span. An empty text gives no segment. A line that is not such an object is that utterance's answer, with no segment and one warning.
-- `vo` may send the next utterance before the answer to the previous one comes. A missing or extra answer is an error that names the exit status or the answer count, and the last stderr lines. A command that stops reading or answering but keeps running is stopped after 2 s.
+- On stdout, `{"ready":true}` stays optional. Then comes exactly one JSON line per utterance, in order. Each line is `{"text":...}`, with optional `lang`, `confidence`, `start` and `end` (absolute seconds on the same timeline). Without `start` and `end`, Escuta uses the header's span. An empty text gives no segment. A line that is not such an object is that utterance's answer, with no segment and one warning.
+- Escuta may send the next utterance before the answer to the previous one comes. A missing or extra answer is an error that names the exit status or the answer count, and the last stderr lines. A command that stops reading or answering but keeps running is stopped after 2 s.
 
 Keep it this simple until a second external engine needs more.
 

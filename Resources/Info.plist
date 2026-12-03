@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>io.github.henriquebastos.vo</string>
+    <string>io.github.henriquebastos.escuta</string>
     <key>CFBundleName</key>
-    <string>vo</string>
+    <string>escuta</string>
     <key>CFBundleExecutable</key>
-    <string>vo</string>
+    <string>escuta</string>
     <key>CFBundleVersion</key>
     <string>0.15.0</string>
     <key>CFBundleShortVersionString</key>
@@ -17,10 +17,10 @@
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>vo はマイク入力から文字起こしと翻訳を行うためにマイクを使用します。</string>
+    <string>Escuta はマイク入力から文字起こしと翻訳を行うためにマイクを使用します。</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>vo はオンデバイスの音声認識でマイク入力を文字起こしします。すべての処理は端末上で完結します。</string>
+    <string>Escuta はオンデバイスの音声認識でマイク入力を文字起こしします。すべての処理は端末上で完結します。</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>vo は他アプリの音声 (会議の相手の声など) を文字起こしするために、システム音声を取得します。画面の映像は取得しません。</string>
+    <string>Escuta は他アプリの音声 (会議の相手の声など) を文字起こしするために、システム音声を取得します。画面の映像は取得しません。</string>
 </dict>
 </plist>

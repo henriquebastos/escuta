@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bench vo's engines on the same generated speech, per engine and language:
+# Bench Escuta's engines on the same generated speech, per engine and language:
 # text per sentence, whole-file wall time, start-up times (prepare + ready), and
-# live latency from a run paced at real time (VO_TRACE_REALTIME).
+# live latency from a run paced at real time (ESCUTA_TRACE_REALTIME).
 #
 # Usage: scripts/bench.sh [--cold] [--engine-option KEY=VALUE]... [--sweep KEY=V1,V2,...]
-#   --cold           remove the debug binary's CoreML compile cache first, so the
+#   --cold           remove the binary's CoreML compile cache first, so the
 #                    first parakeet run pays the on-device model compile again.
 #   --engine-option  pass KEY=VALUE to every parakeet run. Repeatable. apple has no
 #                    options, so it never gets one.
@@ -12,16 +12,16 @@
 #                    per value of KEY and language, and print one table row per run.
 #                    It reuses the WAVs already in the work dir and makes them only
 #                    when they are missing.
-# Env: VO (binary, default .build/debug/vo), VO_BENCH_DIR (work dir, default
-#      /tmp/vo-bench), VO_BENCH_RUNS (unpaced runs per pair, default 3).
-# The WAVs stay in the work dir; nothing is written to the repository. VO_CONFIG
+# Env: BENCH_BIN (binary, default .build/debug/escuta), BENCH_DIR (work dir, default
+#      /tmp/escuta-bench), BENCH_RUNS (unpaced runs per pair, default 3).
+# The WAVs stay in the work dir; nothing is written to the repository. ESCUTA_CONFIG
 # points at a file that does not exist, so a user config never changes the numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/vo}"
-WORK="${VO_BENCH_DIR:-/tmp/vo-bench}"
-RUNS="${VO_BENCH_RUNS:-3}"
+BENCH_BIN="${BENCH_BIN:-$ROOT/.build/debug/escuta}"
+WORK="${BENCH_DIR:-/tmp/escuta-bench}"
+RUNS="${BENCH_RUNS:-3}"
 COLD=0
 PARAKEET_OPTS=()
 SWEEP=""
@@ -35,11 +35,11 @@ while [ $# -gt 0 ]; do
     shift
 done
 mkdir -p "$WORK"
-export VO_CONFIG="$WORK/no-config.json"
+export ESCUTA_CONFIG="$WORK/no-config.json"
 # stdout carries typed records. Only the segments count, and a record from before the
 # types has none.
 SEGMENTS='select((.type // "segment") == "segment")'
-rm -f "$VO_CONFIG"
+rm -f "$ESCUTA_CONFIG"
 
 # Sentences per WAV. A run that finalizes more segments split a sentence, and one
 # that finalizes fewer merged two.
@@ -48,7 +48,7 @@ SENTENCES=5
 PAUSE="[[slnc 1500]]"
 
 # Numbers are mixed on purpose: spelled out ("twenty five") and digits ("1999"),
-# to show what each engine's output does with them. vo ships no text normalizer.
+# to show what each engine's output does with them. Escuta ships no text normalizer.
 # The last sentence pauses mid-sentence (commas and a 350 ms gap) to show whether
 # the VAD splits it.
 EN_TEXT="Good morning everyone, and thank you for joining the quarterly review today. $PAUSE \
@@ -86,7 +86,16 @@ if [ -z "$SWEEP" ] || [ ! -f "$WORK/en-US.wav" ] || [ ! -f "$WORK/pt-BR.wav" ]; 
 fi
 
 if [ "$COLD" = 1 ]; then
-    rm -rf "$HOME/Library/Caches/vo/com.apple.e5rt.e5bundlecache"
+    # Core ML keeps the compiled models under the bundle id of a binary with an
+    # embedded Info.plist (scripts/build.sh), else under the executable name. grep
+    # reads all of otool's output, because grep -q would exit early and, under
+    # pipefail, otool's SIGPIPE would pick the wrong folder.
+    if otool -l "$BENCH_BIN" | grep __info_plist >/dev/null; then
+        CACHE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$ROOT/Resources/Info.plist")"
+    else
+        CACHE_NAME="$(basename "$BENCH_BIN")"
+    fi
+    rm -rf "$HOME/Library/Caches/$CACHE_NAME/com.apple.e5rt.e5bundlecache"
 fi
 
 # Prints "min median max" of the numbers on stdin, or "n/a".
@@ -100,11 +109,11 @@ stats() {
 
 field() { sed -n "s/.* $1=\([0-9.]*\).*/\1/p"; }
 
-echo "# vo bench $(date '+%Y-%m-%d %H:%M')"
+echo "# Escuta bench $(date '+%Y-%m-%d %H:%M')"
 echo
 echo "- machine: $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
 echo "- macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
-echo "- binary: $VO"
+echo "- binary: $BENCH_BIN"
 echo "- voices: en-US $EN_VOICE, pt-BR $PT_VOICE"
 for lang in en-US pt-BR; do
     echo "- $lang.wav: $(afinfo "$WORK/$lang.wav" | sed -n 's/estimated duration: \([0-9.]*\).*/\1/p') s"
@@ -123,7 +132,7 @@ if [ -n "$SWEEP" ]; then
     for lang in en-US pt-BR; do
         for value in $(echo "${SWEEP#*=}" | tr ',' ' '); do
             tag="sweep-$key-$value-$lang"
-            env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
+            env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine parakeet --src "$lang" \
                 ${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"} --engine-option "$key=$value" \
                 --input "$WORK/$lang.wav" --json > "$WORK/$tag.jsonl" 2> "$WORK/$tag.err"
             segments=$(jq -c "$SEGMENTS" "$WORK/$tag.jsonl" | wc -l | tr -d ' ')
@@ -162,7 +171,7 @@ for lang in en-US pt-BR; do
         opts=()
         [ "$engine" = parakeet ] && opts=(${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"})
         for run in $(seq 1 "$RUNS"); do
-            /usr/bin/time -p env VO_TRACE=1 "$VO" --engine "$engine" --src "$lang" \
+            /usr/bin/time -p env ESCUTA_TRACE=1 "$BENCH_BIN" --engine "$engine" --src "$lang" \
                 ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.$run.jsonl" 2> "$WORK/$tag.$run.err"
             wall=$(awk '/^real/ {print $2}' "$WORK/$tag.$run.err")
             prepare=$(grep 'prepare=' "$WORK/$tag.$run.err" | field prepare)
@@ -173,7 +182,7 @@ for lang in en-US pt-BR; do
         echo "- text:"
         jq -r "$SEGMENTS"' | "  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
 
-        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine "$engine" --src "$lang" \
             ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"
         latency=$(grep 'realtime' "$WORK/$tag.paced.err" | grep 'eof=false' | field latency | stats)
         eof=$(grep 'realtime' "$WORK/$tag.paced.err" | grep -c 'eof=true' || true)

@@ -10,23 +10,24 @@
 #                    engines that cut with Silero VAD (parakeet, whisperkit), so they
 #                    read 0 for another engine, which gets WER, segments and latency.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
-# Env: VO (binary, default .build/debug/vo), VO_CORPUS (the audio, default
-#      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
+# Env: BENCH_BIN (binary, default .build/debug/escuta), BENCH_CORPUS (the audio, default
+#      /tmp/escuta-corpus), BENCH_DIR (work dir, default /tmp/escuta-bench-corpus).
 #
-# Each clip runs once unpaced under VO_TRACE=1, for the text and the cuts, and once
-# under VO_TRACE=1 VO_TRACE_REALTIME=1, for latency. Outputs go to
-# $VO_BENCH_DIR/<label>/, never to the repository. The report covers this label. To
+# Each clip runs once unpaced under ESCUTA_TRACE=1, for the text and the cuts, and once
+# under ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1, for latency. Outputs go to
+# $BENCH_DIR/<label>/, never to the repository. The report covers this label. To
 # compare configs, pass several label directories to the helper:
-#   scripts/bench-corpus.py docs/bench/corpus.json /tmp/vo-bench-corpus/{a,b}
-# The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it.
-# VO_CONFIG points at a file that does not exist, so a user config never changes the
+#   scripts/bench-corpus.py docs/bench/corpus.json /tmp/escuta-bench-corpus/{a,b}
+# The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it
+# (it says VO_CORPUS, now BENCH_CORPUS).
+# ESCUTA_CONFIG points at a file that does not exist, so a user config never changes the
 # numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/vo}"
-CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
-WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
+BENCH_BIN="${BENCH_BIN:-$ROOT/.build/debug/escuta}"
+CORPUS="${BENCH_CORPUS:-/tmp/escuta-corpus}"
+WORK="${BENCH_DIR:-/tmp/escuta-bench-corpus}"
 MANIFEST="$ROOT/docs/bench/corpus.json"
 LABEL=default
 PACED=1
@@ -44,8 +45,8 @@ while [ $# -gt 0 ]; do
 done
 OUT="$WORK/$LABEL"
 mkdir -p "$OUT"
-export VO_CONFIG="$WORK/no-config.json"
-rm -f "$VO_CONFIG"
+export ESCUTA_CONFIG="$WORK/no-config.json"
+rm -f "$ESCUTA_CONFIG"
 
 # "<file id> <lang>" for every clip and every variant of a clip.
 clips() {
@@ -54,7 +55,17 @@ clips() {
         | $m.variants.applied_to[] as $id | $m.clips[] | select(.id == $id) | "\(.id).\($v) \(.lang)"' "$MANIFEST"
 }
 
-echo "- $LABEL: binary $VO, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
+# Without any clip the report would be empty, which reads like a run with no output.
+found=0
+while read -r clip _; do
+    if [ -f "$CORPUS/$clip.wav" ]; then found=1; fi
+done < <(clips)
+if [ "$found" = 0 ]; then
+    echo "bench-corpus: no clip of $MANIFEST is in $CORPUS. Set BENCH_CORPUS to the folder of the WAV files." >&2
+    exit 1
+fi
+
+echo "- $LABEL: binary $BENCH_BIN, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
 clips | while read -r clip lang; do
     wav="$CORPUS/$clip.wav"
     if [ ! -f "$wav" ]; then
@@ -63,10 +74,10 @@ clips | while read -r clip lang; do
     fi
     echo "  $clip" >&2
     # `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
-    env VO_TRACE=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+    env ESCUTA_TRACE=1 "$BENCH_BIN" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
         --input "$wav" --json > "$OUT/$clip.jsonl" 2> "$OUT/$clip.err" < /dev/null
     if [ "$PACED" = 1 ]; then
-        env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
             --input "$wav" --json > "$OUT/$clip.paced.jsonl" 2> "$OUT/$clip.paced.err" < /dev/null
     fi
 done

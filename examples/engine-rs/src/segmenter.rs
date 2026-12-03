@@ -98,7 +98,7 @@ pub struct SegmenterConfig {
 impl SegmenterConfig {
     /// 30 ms frames. Onset and hangover follow the crate's recommended values
     /// (60 ms and 450 ms). The 300 ms pre-roll keeps soft word onsets that
-    /// the energy threshold misses. The 14 s cap matches vo's built-in
+    /// the energy threshold misses. The 14 s cap matches Escuta's built-in
     /// parakeet engine.
     pub fn live() -> Self {
         SegmenterConfig {

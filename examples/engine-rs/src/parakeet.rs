@@ -40,7 +40,7 @@ impl Recognizer for ParakeetRecognizer {
         // space token ("at 9" becomes "at9"), and result.text removes every
         // space before a symbol ("reaching $3.5" becomes "reaching$3.5").
         // Joining the raw token pieces is plain SentencePiece decoding, the
-        // same as FluidAudio in vo's built-in parakeet engine, so each
+        // same as FluidAudio in Escuta's built-in parakeet engine, so each
         // utterance becomes one piece spanning its tokens.
         let tokens = result.segments.unwrap_or_default();
         let (Some(first), Some(last)) = (tokens.first(), tokens.last()) else {

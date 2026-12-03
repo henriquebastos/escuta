@@ -2,7 +2,7 @@
 name = "engine-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Example external transcription engine for vo (Parakeet TDT v3 over transcribe-rs, or Whisper over whisper.cpp)"
+description = "Example external transcription engine for Escuta (Parakeet TDT v3 over transcribe-rs, or Whisper over whisper.cpp)"
 license = "MIT"
 publish = false
 

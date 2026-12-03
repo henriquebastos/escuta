@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "vo",
+    name: "escuta",
     platforms: [
         .macOS("26.0")
     ],
     products: [
-        .executable(name: "vo", targets: ["vo"])
+        .executable(name: "escuta", targets: ["App"])
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         // No traits. The default TTS trait adds a SwiftPM resource bundle that a bare
-        // Mach-O cannot ship, NemoTextProcessing adds a Rust staticlib, and vo needs
+        // Mach-O cannot ship, NemoTextProcessing adds a Rust staticlib, and Escuta needs
         // only ASR and VAD. FluidAudio honours the opt-out from tools 6.2 on.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
         // Only the WhisperKit product is linked. It brings ArgmaxCore, which vendors its
@@ -21,25 +21,25 @@ let package = Package(
     ],
     targets: [
         // Objective-C only because Swift cannot catch an NSException, which AVFAudio
-        // raises on a tap format mismatch. See Sources/VoObjC/include/VoObjC.h.
+        // raises on a tap format mismatch. See Sources/ExceptionCatching/include/ExceptionCatching.h.
         .target(
-            name: "VoObjC",
-            path: "Sources/VoObjC"
+            name: "ExceptionCatching",
+            path: "Sources/ExceptionCatching"
         ),
         .executableTarget(
-            name: "vo",
+            name: "App",
             dependencies: [
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "WhisperKit"),
-                "VoObjC"
+                "ExceptionCatching"
             ],
-            path: "Sources/vo"
+            path: "Sources/App"
         ),
         .testTarget(
-            name: "voTests",
-            dependencies: ["vo", "VoObjC"],
-            path: "Tests/voTests"
+            name: "AppTests",
+            dependencies: ["App", "ExceptionCatching"],
+            path: "Tests/AppTests"
         )
     ]
 )
