@@ -270,6 +270,18 @@ extension Event {
         )
     }
 
+    /// The segmenter opened or closed an utterance.
+    static func speech(channel: AudioChannel, _ boundary: SpeechBoundary) -> Event {
+        switch boundary {
+        case .started(let start):
+            return Event(type: .speech, channel: channel, fields: ["state": "start", "start": .seconds(start)])
+        case .ended(let start, let end, let cut):
+            return Event(type: .speech, channel: channel, fields: [
+                "state": "end", "start": .seconds(start), "end": .seconds(end), "cut": .string("\(cut)"),
+            ])
+        }
+    }
+
     /// A line a child process wrote to stderr. stderr shows it with its prefix.
     static func childLine(source: String, channel: AudioChannel?, prefix: String, line: String) -> Event {
         Event(

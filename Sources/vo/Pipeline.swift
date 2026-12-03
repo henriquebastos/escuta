@@ -651,6 +651,12 @@ struct Pipeline {
 
         let sessionStarted = ContinuousClock.now
         for try await event in events {
+            // A speech boundary is only a record. It comes before the segment, so it
+            // must not start the translation or the pacer early.
+            if case .speech(let boundary) = event {
+                self.events(.speech(channel: channel, boundary))
+                continue
+            }
             // Translation warm-up waits for the engine's own warm-up, so the two do not
             // compete at startup. An engine that never says `.ready` still gets its
             // lanes before the first segment needs one.
@@ -669,6 +675,8 @@ struct Pipeline {
                         fields: ["seconds": .seconds(seconds)],
                         line: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, seconds)))
                 }
+                continue
+            case .speech:
                 continue
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))

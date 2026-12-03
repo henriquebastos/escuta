@@ -431,7 +431,10 @@ struct ExternalUtteranceProcessTests {
 
         #expect(outcome.error == nil)
         #expect(outcome.readyCount == 1)
-        if case .ready = outcome.events.first {} else { Issue.record("first event is not .ready") }
+        // A speech boundary is vo's own and may come first. Of the command's events,
+        // .ready is first.
+        let fromCommand = outcome.events.filter { if case .speech = $0 { false } else { true } }
+        if case .ready = fromCommand.first {} else { Issue.record("first event is not .ready") }
         #expect(outcome.texts == ["olá", "three"])
         let first = try #require(outcome.segments.first)
         #expect(first.start == 0.25)

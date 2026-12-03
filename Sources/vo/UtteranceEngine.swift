@@ -18,6 +18,13 @@ protocol ChannelSegmenter {
     mutating func append(_ samples: [Float]) async throws -> [Utterance]
     /// The input ended. Returns the utterance that was still open, if any.
     mutating func finish() async throws -> [Utterance]
+    /// The utterances opened since the last call, for the `speech` records.
+    mutating func takeOpenings() -> [UtteranceOpening]
+}
+
+extension ChannelSegmenter {
+    /// A segmenter that does not report its openings gives only the ends.
+    mutating func takeOpenings() -> [UtteranceOpening] { [] }
 }
 
 /// The segmenter kind. It holds what the channels share, such as a loaded VAD model,
@@ -64,6 +71,10 @@ struct DetectorSegmenter: ChannelSegmenter {
 
     mutating func finish() async throws -> [Utterance] {
         try await segmenter.finish(detect: detect)
+    }
+
+    mutating func takeOpenings() -> [UtteranceOpening] {
+        segmenter.takeOpenings()
     }
 }
 
@@ -258,8 +269,23 @@ func runUtteranceSession(
     if yieldsReady { events.yield(.ready) }
     var segmenter = segmenter
 
-    func emit(_ utterances: [Utterance]) async throws {
+    // An opening comes before the utterances the same input closed only when it was
+    // decided first. On a tie, the forced cut closed one utterance and opened the next.
+    func emit(_ utterances: [Utterance], after openings: [UtteranceOpening]) async throws {
+        var openings = openings[...]
         for utterance in utterances {
+            while let opening = openings.first, opening.decidedAtSample < utterance.decidedAtSample {
+                events.yield(.speech(.started(start: opening.start)))
+                openings = openings.dropFirst()
+            }
+            events.yield(.speech(.ended(start: utterance.start, end: utterance.end, cut: utterance.cut)))
+            try await transcribe(utterance)
+        }
+        for opening in openings { events.yield(.speech(.started(start: opening.start))) }
+    }
+
+    func transcribe(_ utterance: Utterance) async throws {
+        do {
             let started = ContinuousClock.now
             let recognized = try await recognize(utterance)
             let elapsed = ContinuousClock.now - started
@@ -281,7 +307,8 @@ func runUtteranceSession(
     try await withTaskCancellationHandler {
         for await chunk in input {
             if Task.isCancelled { break }
-            try await emit(segmenter.append(monoSamples(chunk.buffer)))
+            let closed = try await segmenter.append(monoSamples(chunk.buffer))
+            try await emit(closed, after: segmenter.takeOpenings())
         }
     } onCancel: {
         // Live input never ends on its own, so a cancelled session has to close it to
@@ -289,7 +316,8 @@ func runUtteranceSession(
         Task { await input.finish() }
     }
     if Task.isCancelled { return }
-    try await emit(segmenter.finish())
+    let closed = try await segmenter.finish()
+    try await emit(closed, after: segmenter.takeOpenings())
 }
 
 /// Map a recognized utterance onto the input timeline. Token timings give the span of

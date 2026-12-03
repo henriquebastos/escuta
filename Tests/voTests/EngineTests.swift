@@ -228,6 +228,7 @@ private func runFileMode(
     seconds: Double = 2.0,
     translateTo target: String? = nil,
     onTranslationLanesStarted: (@Sendable () -> Void)? = nil,
+    events: (@Sendable (Event) -> Void)? = nil,
     duringRun: (@Sendable (Pipeline) async -> Void)? = nil
 ) async throws -> (lines: [[String: Any]], error: Error?) {
     let url = try makeWAV(seconds: seconds)
@@ -243,7 +244,7 @@ private func runFileMode(
         showChannelLabel: false,
         out: pipe.fileHandleForWriting
     )
-    let pipeline = Pipeline(
+    var pipeline = Pipeline(
         engine: engine,
         sourceLocales: [Locale(identifier: "en-US")],
         targetLocales: target.map { [Locale(identifier: $0)] },
@@ -256,11 +257,13 @@ private func runFileMode(
         inputURL: url,
         onTranslationLanesStarted: onTranslationLanesStarted
     )
+    if let events { pipeline.events = events }
+    let configured = pipeline
 
-    let concurrent = duringRun.map { action in Task { await action(pipeline) } }
+    let concurrent = duringRun.map { action in Task { await action(configured) } }
     var thrown: Error?
     do {
-        try await pipeline.run()
+        try await configured.run()
         await concurrent?.value
     } catch {
         concurrent?.cancel()
@@ -724,6 +727,23 @@ struct EngineTests {
         let engine = FakeEngine()
         _ = try await runFileMode(engine: engine)
         #expect(await engine.observed.inputCapacity == .some(8))
+    }
+
+    /// A speech boundary becomes a `speech` record of the channel, and only that.
+    @Test func speechBoundariesBecomeSpeechRecords() async throws {
+        let engine = FakeEngine(steps: [
+            .init(afterSeconds: 0.5, events: [.speech(.started(start: 0.1))]),
+            .init(afterSeconds: 1.0, events: [.speech(.ended(start: 0.1, end: 0.9, cut: .silence)), segment("one", start: 0.2, end: 0.8)]),
+        ])
+        let events = EventList()
+        let (lines, error) = try await runFileMode(engine: engine, events: events.report)
+        #expect(error == nil)
+        #expect(lines.count == 1)
+        let records = events.all.filter { $0.type == .speech || $0.type == .ready }
+        #expect(records.map(\.type) == [.ready, .speech, .speech])
+        #expect(records.allSatisfy { $0.channel == .file })
+        #expect(records[1].fields == ["state": "start", "start": .seconds(0.1)])
+        #expect(records[2].fields == ["state": "end", "start": .seconds(0.1), "end": .seconds(0.9), "cut": "silence"])
     }
 
     /// Translation lanes are built once the engine says `.ready`, not alongside its
