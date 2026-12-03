@@ -612,17 +612,24 @@ struct EngineTests {
         let drained = DrainResult()
         let progress = dir.appendingPathComponent("progress")
         let seconds = 30.0
-        let outcome = try await withDeadline(seconds: 20) {
+        let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
+        let running = Task {
             let (lines, error) = try await runFileMode(engine: engine, seconds: seconds, duringRun: { pipeline in
-                while !FileManager.default.fileExists(atPath: progress.path) {
+                // A loaded machine can take many seconds to start the shell, so its
+                // first read gets no time limit. A run that fails cancels the wait.
+                while !FileManager.default.fileExists(atPath: progress.path), !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
+                drainStart.finish()
                 let started = ContinuousClock.now
                 let complete = await pipeline.drain(timeout: .seconds(3))
                 await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
             })
             return FileModeOutcome(texts: lines.map { src($0)?["text"] as? String }, error: error)
         }
+        // The deadline starts with the drain, so the shell's start is not in it.
+        for await _ in drainStarts {}
+        let outcome = try await withDeadline(seconds: 20) { try await running.value }
         let finished = try #require(outcome, "run() did not return after the drain")
         #expect(finished.error == nil)
         #expect(finished.texts == ["after stdin closed"])
