@@ -215,8 +215,8 @@ final class SpeakerApps: @unchecked Sendable {
                 return !announcedWaiting
             }
             if first {
-                progress(event("waiting", apps: [label], pids: [], notice: (
-                    "No audio process of \(label) is running yet. The speaker channel waits for one.", "speaker-app-waiting")))
+                progress(event("waiting", apps: [label], pids: [], code: "speaker-app-waiting",
+                    notice: "No audio process of \(label) is running yet. The speaker channel waits for one."))
             }
         }
         return pids
@@ -239,9 +239,9 @@ final class SpeakerApps: @unchecked Sendable {
         let what = "\(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
         if rebuilding {
             lock.withLock { changeSeenAt = hostTimeNowSeconds() }
-            progress(event("rebuilding", apps: addition.apps, pids: addition.pids, notice: ("\(what) Rebuilding the speaker tap.", "speaker-app-rebuilding")))
+            progress(event("rebuilding", apps: addition.apps, pids: addition.pids, code: "speaker-app-rebuilding", notice: "\(what) Rebuilding the speaker tap."))
         } else {
-            var update = event("tapped", apps: addition.apps, pids: addition.pids, notice: ("\(what) Added to the speaker tap.", "speaker-app-added"))
+            var update = event("tapped", apps: addition.apps, pids: addition.pids, code: "speaker-app-added", notice: "\(what) Added to the speaker tap.")
             if let seconds {
                 update.fields["seconds"] = .seconds(seconds)
                 update.fields["tapped"] = .array(tapped.map { .int(Int($0)) })
@@ -253,7 +253,7 @@ final class SpeakerApps: @unchecked Sendable {
 
     /// A new tap started with `pids`.
     func tapStarted(pids: [pid_t], seconds: Double) {
-        var start = event("tapped", apps: apps.map { labels[$0] ?? $0 }, pids: pids, notice: nil)
+        var start = event("tapped", apps: apps.map { labels[$0] ?? $0 }, pids: pids)
         start.fields["seconds"] = .seconds(seconds)
         start.fields["tapped"] = .array(pids.map { .int(Int($0)) })
         start.stderr = [.trace(.trace, String(format: "vo trace: speaker-app pids=%@ start=%.3f", pids.map(String.init).joined(separator: ","), seconds))]
@@ -278,12 +278,13 @@ final class SpeakerApps: @unchecked Sendable {
     /// True when a trace of the speaker apps has a reader.
     var traced: Bool { Events.current.wants(.trace, trace: .trace) }
 
-    private func event(_ state: String, apps: [String], pids: [pid_t], notice: (String, String)?) -> Event {
+    /// `code` and `notice` come together, and an event without them has no stderr line.
+    private func event(_ state: String, apps: [String], pids: [pid_t], code: String? = nil, notice: String? = nil) -> Event {
         Event(
             type: .speakerApp,
             channel: .speaker,
             fields: ["state": .string(state), "apps": .array(apps.map { .string($0) }), "pids": .array(pids.map { .int(Int($0)) })],
-            stderr: notice.map { [.notice(.info, $0.0, code: $0.1)] } ?? []
+            stderr: code.flatMap { code in notice.map { [.notice(.info, $0, code: code)] } } ?? []
         )
     }
 
