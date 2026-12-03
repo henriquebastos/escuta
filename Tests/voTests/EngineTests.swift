@@ -796,7 +796,8 @@ struct EngineTests {
         #expect(lines.map { src($0)?["lang"] as? String } == ["en-US", "en-US"])
         #expect(lines.map { $0["engine"] as? String } == ["parakeet", "parakeet"])
 
-        #expect(utterances.map(\.startSample) == [0, 23 * 512 + 1600, 42 * 512 + 1600])
+        let startSamples: [Int] = [0, 23 * 512 + 1600, 42 * 512 + 1600]
+        #expect(utterances.map(\.startSample) == startSamples)
         #expect(abs((audio(lines[0])?["start"] as? Double ?? 0) - 0.25) < 0.001)
         #expect(abs((audio(lines[0])?["end"] as? Double ?? 0) - 0.625) < 0.001)
         let confidence = src(lines[0])?["confidence"] as? [String: Any]
