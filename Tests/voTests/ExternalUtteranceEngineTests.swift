@@ -677,10 +677,12 @@ struct ExternalUtteranceProcessTests {
         defer { script.remove() }
         let input = PCMInput(capacity: nil)
         let stream = engine(script).transcribe(channel: .speaker, input: input)
+        let ended = EndFlag()
         let consumer = Task {
+            defer { ended.set() }
             for try await _ in stream {}
         }
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        let pid = try #require(pid_t(try await script.waitFor("pid", until: ended).trimmingCharacters(in: .newlines)))
         consumer.cancel()
         #expect(try await waitUntilGone(pid, seconds: 3))
     }
