@@ -619,7 +619,7 @@ Opt-in types:
 - A trace keeps its `vo trace` line byte for byte, and the `VO_TRACE*` variables select which traces stderr shows. `VO_TRACE=1` shows `prepared`, `ready`, `utterance`, `trace` and the drain line of `end`. `VO_TRACE_VAD=1` shows `vad`, `VO_TRACE_LEVEL=1` shows `level`, and `VO_TRACE_REALTIME=1` shows `latency`. The bench scripts and vo-dictate still read these lines.
 - A child's stderr line keeps its prefix, `[engine <channel>] <line>` or `[text-filter] <line>`, because it is the child's text and not a vo notice.
 - Only humans use the device picker of `--select-device` and the save and overwrite prompts. They stay outside the events. Without a TTY on stdout, the overwrite question goes to stderr, because stdout carries the records.
-- The re-exec launcher is a thin parent. Its child owns stdout and writes every record. The parent forwards SIGINT and SIGTERM to the child, so a signal to either process drains. If the parent loses track of its child, it says so on stderr only. That is the one notice that is not an event, because the child may still write to stdout.
+- The re-exec launcher is a thin parent. Its child owns stdout and writes every record. The parent forwards SIGINT and SIGTERM to the child, so a signal to either process drains. A terminal Ctrl-C or a group kill then reaches the child twice within a few milliseconds, so the child ignores a signal that comes less than 300 ms after the last accepted one of the same number (`InterruptFilter`). A rejected signal does not restart the 300 ms. If the parent loses track of its child, it says so on stderr only. That is the one notice that is not an event, because the child may still write to stdout.
 
 ##### Signals
 

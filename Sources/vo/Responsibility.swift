@@ -102,11 +102,10 @@ enum Responsibility {
         // a signal aimed at this pid still reach the capturing child, so `kill <pid>`
         // or a process manager drains it. SIGTERM/SIGQUIT are not delivered to the
         // process group by a terminal, and `kill -INT <pid>` reaches only this pid, so
-        // all three are forwarded. A terminal Ctrl-C reaches the child directly too,
-        // through the shared process group, so the child counts a SIGINT that comes
-        // within a few hundred milliseconds of the last one as the same press
-        // (`InterruptFilter` in Listen.swift) rather than as the second Ctrl-C that
-        // aborts.
+        // all three are forwarded. A terminal Ctrl-C or a group kill reaches the child
+        // directly too, so the child counts a signal that comes within a few hundred
+        // milliseconds of the last accepted one of the same number as the same one
+        // (`InterruptFilter` in Listen.swift) rather than as the second that aborts.
         //
         // The forwarders run through DispatchSource (handlers fire on a dispatch
         // queue, not in async-signal-unsafe handler context), mirroring how
