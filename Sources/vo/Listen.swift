@@ -403,7 +403,7 @@ func runListen(
     }
 }
 
-/// What a run does with the process: its signals, its exit and its config file. Tests
+/// What a run does with the process, which is its signals, its exit and its config file. Tests
 /// replace it to interrupt a run without a signal and to see its exit status.
 struct RunHooks: Sendable {
     /// Calls the handler with the signal number for every SIGINT and SIGTERM, and
@@ -451,7 +451,7 @@ final class InterruptFilter: @unchecked Sendable {
     }
 }
 
-/// The first record of a run: what it is set up to do. It has no timeline origin, since
+/// The first record of a run, with what it is set up to do. It has no timeline origin, since
 /// `sessionStart` is taken after the downloads, so each `ready` carries it.
 func sessionEvent(
     engine: String,
