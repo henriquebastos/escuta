@@ -112,30 +112,6 @@ final class Notices: @unchecked Sendable {
     var all: [String] { lock.withLock { lines } }
 }
 
-/// Run `operation`, or return nil when it has not finished within `seconds`, so a
-/// regression that hangs fails its test instead of stalling the suite.
-private func withDeadline<T: Sendable>(
-    seconds: Double,
-    _ operation: @escaping @Sendable () async throws -> T
-) async throws -> T? {
-    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
-    let work = Task {
-        do { sink.yield(.success(try await operation())) } catch { sink.yield(.failure(error)) }
-    }
-    let timer = Task {
-        try? await Task.sleep(for: .seconds(seconds))
-        sink.yield(nil)
-    }
-    var iterator = results.makeAsyncIterator()
-    let first = await iterator.next() ?? nil
-    timer.cancel()
-    guard let first else {
-        work.cancel()
-        return nil
-    }
-    return try first.get()
-}
-
 /// Wait until `condition` holds, or `seconds` pass. Returns whether it held.
 private func waitUntil(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + .seconds(seconds)

@@ -143,10 +143,15 @@ private final class Consumer: @unchecked Sendable {
         lock.withLock { events.contains { if case .ready = $0 { true } else { false } } }
     }
 
-    func waitForReady(seconds: Double = 30) async throws {
-        let deadline = ContinuousClock.now + .seconds(seconds)
-        while !sawReady {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
+    /// Wait for `.ready` while the stream runs. A loaded machine can take many seconds
+    /// to start a shell, so a running stream gets no time limit. The wait fails once
+    /// the stream has ended without `.ready`.
+    func waitForReadyWhileRunning() async throws {
+        while true {
+            // The check comes before the read, so a ready line written before the end counts.
+            let ended = hasEnded
+            if sawReady { return }
+            if ended { throw CancellationError() }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -549,13 +554,16 @@ struct ExternalEngineProcessTests {
         let input = PCMInput(capacity: nil)
         send([[1, 2, 3]], to: input, finish: false)
         let consumer = Consumer(engine.transcribe(channel: .mic, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
         let grandchild = try #require(pid_t(try await script.waitFor("grandchild").trimmingCharacters(in: .newlines)))
 
         let started = ContinuousClock.now
         await engine.shutdown()
-        #expect(ContinuousClock.now - started < .seconds(1.5))
+        // shutdown() sends SIGKILL only once the grace has passed, so a return before
+        // it shows that SIGTERM stopped the child.
+        #expect(ContinuousClock.now - started < ExternalEngine.terminationGrace)
         #expect(processIsGone(pid))
         #expect(try await waitUntilGone(grandchild, seconds: 2))
 
@@ -576,14 +584,18 @@ struct ExternalEngineProcessTests {
         let engine = ExternalEngine(command: script.path, language: "und", log: { _ in })
         let input = PCMInput(capacity: nil)
         let consumer = Consumer(engine.transcribe(channel: .mic, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
 
+        // The child ignores SIGTERM forever, so only SIGKILL lets shutdown() return.
+        // The deadline only catches that hang. A time limit would also count the reap,
+        // which a loaded machine delays.
         let started = ContinuousClock.now
-        await engine.shutdown()
-        let elapsed = ContinuousClock.now - started
-        #expect(elapsed >= .seconds(1.9))
-        #expect(elapsed < .seconds(5))
+        let returned: Void? = try await withDeadline(seconds: 30) { await engine.shutdown() }
+        try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")
+        // SIGTERM alone did not stop it, so vo waited the grace before the kill.
+        #expect(ContinuousClock.now - started >= .seconds(1.9))
         #expect(processIsGone(pid))
         consumer.task.cancel()
     }
@@ -600,8 +612,9 @@ struct ExternalEngineProcessTests {
         let engine = ExternalEngine(command: script.path, language: "und", log: { _ in })
         let input = PCMInput(capacity: nil)
         let consumer = Consumer(engine.transcribe(channel: .speaker, input: input))
-        try await consumer.waitForReady()
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        try await consumer.waitForReadyWhileRunning()
+        // The script writes its pid before its ready line.
+        let pid = try #require(pid_t(try script.read("pid").trimmingCharacters(in: .newlines)))
 
         consumer.task.cancel()
         #expect(try await waitUntilGone(pid, seconds: 3))

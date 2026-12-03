@@ -30,22 +30,48 @@ private struct FakeFilterScript {
         FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
     }
 
-    /// Wait for the script to leave `name` behind, ending in a newline.
-    func waitFor(_ name: String, seconds: Double = 10) async throws -> String {
-        let deadline = ContinuousClock.now + .seconds(seconds)
-        while ContinuousClock.now < deadline {
+    /// Wait for the script to leave `name` behind, ending in a newline, while `filter`
+    /// runs. A loaded machine can take more than 10 s to start a shell, so a running
+    /// filter gets no time limit. The wait fails once the filter has ended without the
+    /// file, or when it has not started.
+    func waitFor(_ name: String, while filter: TextFilter) async throws -> String {
+        while true {
+            // The check comes before the read, so a file written before the end counts.
+            let ended = await filter.waitForEnd(timeout: .zero)
             if let text = try? read(name), text.hasSuffix("\n") { return text }
+            if ended { throw FilterEndedWithoutFile(name: name) }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw CancellationError()
     }
 
-    func pid() async throws -> pid_t {
-        try #require(pid_t(try await waitFor("pid").trimmingCharacters(in: .newlines)))
+    func pid(of filter: TextFilter) async throws -> pid_t {
+        try #require(pid_t(try await waitFor("pid", while: filter).trimmingCharacters(in: .newlines)))
     }
 
     func remove() {
         try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+private struct FilterEndedWithoutFile: Error {
+    let name: String
+}
+
+/// Wait until `run()` has started `filter`, which may also have ended by then. The run
+/// starts it after in-process checks only, so the deadline only catches a run that
+/// never starts it.
+private func waitForStart(of filter: TextFilter, seconds: Double = 30) async throws {
+    let ended = EndFlag()
+    Task {
+        _ = await thrownError { try await filter.waitUntilEnded() }
+        ended.set()
+    }
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    // waitForEnd is true before the start and after the end, which the flag tells
+    // apart, and false while the filter runs.
+    while await filter.waitForEnd(timeout: .zero), !ended.isSet {
+        guard ContinuousClock.now < deadline else { throw CancellationError() }
+        try await Task.sleep(for: .milliseconds(10))
     }
 }
 
@@ -103,34 +129,6 @@ private func thrownError(_ operation: () async throws -> Void) async -> Error? {
     } catch {
         return error
     }
-}
-
-/// The result of `operation`, or nil when it has not finished within `seconds`, so a
-/// regression that hangs fails its test instead of stalling the suite.
-private func withDeadline<T: Sendable>(
-    seconds: Double,
-    _ operation: @escaping @Sendable () async throws -> T
-) async throws -> T? {
-    let (results, sink) = AsyncStream<Result<T, any Error>?>.makeStream()
-    let work = Task {
-        do {
-            sink.yield(.success(try await operation()))
-        } catch {
-            sink.yield(.failure(error))
-        }
-    }
-    let timer = Task {
-        try? await Task.sleep(for: .seconds(seconds))
-        sink.yield(nil)
-    }
-    var iterator = results.makeAsyncIterator()
-    let first = await iterator.next() ?? nil
-    timer.cancel()
-    guard let first else {
-        work.cancel()
-        return nil
-    }
-    return try first.get()
 }
 
 // MARK: - Lines
@@ -222,7 +220,7 @@ struct TextFilterLineTests {
 
 // MARK: - Process
 
-@Suite("Text filter process")
+@Suite("Text filter process", .timeLimit(.minutes(1)))
 struct TextFilterProcessTests {
     /// The filter's stderr lines are log records, and each answer is a text-filter trace.
     @Test func filterOutputBecomesLogAndTraceRecords() async throws {
@@ -385,7 +383,7 @@ struct TextFilterProcessTests {
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
-        _ = try await script.waitFor("in")
+        _ = try await script.waitFor("in", while: filter)
         filter.closeInput()
         let error = await thrownError { try await waiting.value }
         #expect(failureReason(error) == "exited with status 0 before it answered segment id 0")
@@ -408,7 +406,7 @@ struct TextFilterProcessTests {
         defer { script.remove() }
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
-        let pid = try await script.pid()
+        let pid = try await script.pid(of: filter)
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
 
         // The filter ignores SIGTERM forever, so only SIGKILL lets shutdown() return.
@@ -653,7 +651,7 @@ private func runFiltered(
     )
 }
 
-@Suite("Text filter through Pipeline file mode")
+@Suite("Text filter through Pipeline file mode", .timeLimit(.minutes(1)))
 struct TextFilterPipelineTests {
     /// A fix reaches the JSONL, the translation and the transcript sink, and a dropped
     /// segment leaves no gap in seq.
@@ -703,9 +701,20 @@ struct TextFilterPipelineTests {
         defer { script.remove() }
         let engine = ScriptedEngine(holdsStreamOpen: true)
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
-        let outcome = try await withDeadline(seconds: 10) {
+        let running = Task {
             failureReason(try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5).error)
         }
+        try await waitForStart(of: filter)
+        // The shell decides when the filter dies, and a loaded machine can take more
+        // than 10 s to start it, so the deadline on run() starts at the death. The wait
+        // goes through a stream, so the time limit can cancel it.
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        Task {
+            _ = await thrownError { try await filter.waitUntilEnded() }
+            end.finish()
+        }
+        for await _ in ends {}
+        let outcome = try await withDeadline(seconds: 10) { try await running.value }
         let reason = try #require(outcome, "run() did not return after the filter died")
         #expect(reason == "exited with status 1")
     }
@@ -760,15 +769,19 @@ struct TextFilterPipelineTests {
         )
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let drained = DrainOutcome()
-        let outcome = try await withDeadline(seconds: 20) {
-            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
-                while await engine.consumed.seconds < 1.0 {
+        let (drainStarts, drainStart) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { drainStart.finish() }
+            return try await runFiltered(engine: engine, filter: filter, script: script, seconds: 30, duringRun: { pipeline in
+                while await engine.consumed.seconds < 1.0, !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(5))
                 }
                 // A loaded machine can take seconds to start the shell, which would
                 // spend the drain timeout before the filter reads anything. The engine
                 // waits meanwhile, so the file cannot end before the drain.
-                _ = try? await script.pid()
+                _ = try? await script.pid(of: filter)
+                drainStart.finish()
                 async let complete = pipeline.drain(timeout: .seconds(3))
                 // The drain stops the file source at once, and the engine then reads
                 // what the input still holds.
@@ -778,39 +791,52 @@ struct TextFilterPipelineTests {
                 await pipeline.cancel()
             })
         }
+        // The deadline starts with the drain, so the shell's start is not in it.
+        for await _ in drainStarts {}
+        let outcome = try await withDeadline(seconds: 20) { try await running.value }
         let run = try #require(outcome, "run() did not return after the drain")
         #expect(run.error == nil)
         #expect(run.lines == [["src": "the held", "dst": "the held"]])
         #expect(await drained.complete == true)
         #expect(script.exists("closed"))
-        #expect(processIsGone(try await script.pid()))
+        #expect(processIsGone(try await script.pid(of: filter)))
         // The drain ended the input before the file did.
         #expect(await engine.consumed.seconds < 29)
     }
 
     /// Ctrl-C's cancel stops the filter with the engine.
     @Test func cancelStopsTheFilter() async throws {
-        let script = try FakeFilterScript("echo $$ > \"$DIR/pid\"\ntrap '' TERM\nwhile :; do sleep 0.1; done")
+        // The trap comes before the pid, so a filter that wrote its pid ignores SIGTERM.
+        let script = try FakeFilterScript("trap '' TERM\necho $$ > \"$DIR/pid\"\nwhile :; do sleep 0.1; done")
         defer { script.remove() }
         let engine = ScriptedEngine(holdsStreamOpen: true)
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
-        let stopped = DrainOutcome()
+        let (outcomes, outcome) = AsyncStream<String>.makeStream()
         let run = Task {
-            try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
-                guard let pid = try? await script.pid() else { return }
-                await pipeline.cancel()
-                await stopped.record(processIsGone(pid))
+            // A setup that throws never runs duringRun, and the test waits on this.
+            defer { outcome.finish() }
+            return try await runFiltered(engine: engine, filter: filter, script: script, seconds: 5, duringRun: { pipeline in
+                do {
+                    try await waitForStart(of: filter)
+                    let pid = try await script.pid(of: filter)
+                    // Only SIGKILL lets cancel() return, so the deadline starts with the
+                    // cancel and only catches that hang. The shell's start is not in it.
+                    let returned: Void? = try await withDeadline(seconds: 30) { await pipeline.cancel() }
+                    let state = returned == nil ? "cancel() did not return" : processIsGone(pid) ? "stopped" : "still running"
+                    // The filter ignores SIGTERM, so a failed test stops it here.
+                    if state != "stopped" { killpg(pid, SIGKILL) }
+                    outcome.yield(state)
+                } catch {
+                    outcome.yield("no pid: \(error)")
+                }
             })
         }
-        let outcome = try await withDeadline(seconds: 10) {
-            while await stopped.complete == nil {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            return await stopped.complete
-        }
+        var results = outcomes.makeAsyncIterator()
+        let result = await results.next()
         run.cancel()
-        _ = try? await run.value
-        #expect(outcome == true)
+        // A filter that cancel() did not stop also keeps run() from returning.
+        if result == "stopped" { _ = try? await run.value }
+        #expect(result == "stopped")
     }
 }
 
