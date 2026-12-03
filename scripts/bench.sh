@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bench vo's engines on the same generated speech, per engine and language:
+# Bench Escuta's engines on the same generated speech, per engine and language:
 # text per sentence, whole-file wall time, start-up times (prepare + ready), and
 # live latency from a run paced at real time (ESCUTA_TRACE_REALTIME).
 #
@@ -12,16 +12,16 @@
 #                    per value of KEY and language, and print one table row per run.
 #                    It reuses the WAVs already in the work dir and makes them only
 #                    when they are missing.
-# Env: VO (binary, default .build/debug/escuta), VO_BENCH_DIR (work dir, default
-#      /tmp/vo-bench), VO_BENCH_RUNS (unpaced runs per pair, default 3).
+# Env: BENCH_BIN (binary, default .build/debug/escuta), BENCH_DIR (work dir, default
+#      /tmp/escuta-bench), BENCH_RUNS (unpaced runs per pair, default 3).
 # The WAVs stay in the work dir; nothing is written to the repository. ESCUTA_CONFIG
 # points at a file that does not exist, so a user config never changes the numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/escuta}"
-WORK="${VO_BENCH_DIR:-/tmp/vo-bench}"
-RUNS="${VO_BENCH_RUNS:-3}"
+BENCH_BIN="${BENCH_BIN:-$ROOT/.build/debug/escuta}"
+WORK="${BENCH_DIR:-/tmp/escuta-bench}"
+RUNS="${BENCH_RUNS:-3}"
 COLD=0
 PARAKEET_OPTS=()
 SWEEP=""
@@ -48,7 +48,7 @@ SENTENCES=5
 PAUSE="[[slnc 1500]]"
 
 # Numbers are mixed on purpose: spelled out ("twenty five") and digits ("1999"),
-# to show what each engine's output does with them. vo ships no text normalizer.
+# to show what each engine's output does with them. Escuta ships no text normalizer.
 # The last sentence pauses mid-sentence (commas and a 350 ms gap) to show whether
 # the VAD splits it.
 EN_TEXT="Good morning everyone, and thank you for joining the quarterly review today. $PAUSE \
@@ -86,7 +86,7 @@ if [ -z "$SWEEP" ] || [ ! -f "$WORK/en-US.wav" ] || [ ! -f "$WORK/pt-BR.wav" ]; 
 fi
 
 if [ "$COLD" = 1 ]; then
-    rm -rf "$HOME/Library/Caches/vo/com.apple.e5rt.e5bundlecache"
+    rm -rf "$HOME/Library/Caches/io.github.henriquebastos.escuta/com.apple.e5rt.e5bundlecache"
 fi
 
 # Prints "min median max" of the numbers on stdin, or "n/a".
@@ -100,11 +100,11 @@ stats() {
 
 field() { sed -n "s/.* $1=\([0-9.]*\).*/\1/p"; }
 
-echo "# vo bench $(date '+%Y-%m-%d %H:%M')"
+echo "# Escuta bench $(date '+%Y-%m-%d %H:%M')"
 echo
 echo "- machine: $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
 echo "- macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
-echo "- binary: $VO"
+echo "- binary: $BENCH_BIN"
 echo "- voices: en-US $EN_VOICE, pt-BR $PT_VOICE"
 for lang in en-US pt-BR; do
     echo "- $lang.wav: $(afinfo "$WORK/$lang.wav" | sed -n 's/estimated duration: \([0-9.]*\).*/\1/p') s"
@@ -123,7 +123,7 @@ if [ -n "$SWEEP" ]; then
     for lang in en-US pt-BR; do
         for value in $(echo "${SWEEP#*=}" | tr ',' ' '); do
             tag="sweep-$key-$value-$lang"
-            env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
+            env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine parakeet --src "$lang" \
                 ${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"} --engine-option "$key=$value" \
                 --input "$WORK/$lang.wav" --json > "$WORK/$tag.jsonl" 2> "$WORK/$tag.err"
             segments=$(jq -c "$SEGMENTS" "$WORK/$tag.jsonl" | wc -l | tr -d ' ')
@@ -162,7 +162,7 @@ for lang in en-US pt-BR; do
         opts=()
         [ "$engine" = parakeet ] && opts=(${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"})
         for run in $(seq 1 "$RUNS"); do
-            /usr/bin/time -p env ESCUTA_TRACE=1 "$VO" --engine "$engine" --src "$lang" \
+            /usr/bin/time -p env ESCUTA_TRACE=1 "$BENCH_BIN" --engine "$engine" --src "$lang" \
                 ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.$run.jsonl" 2> "$WORK/$tag.$run.err"
             wall=$(awk '/^real/ {print $2}' "$WORK/$tag.$run.err")
             prepare=$(grep 'prepare=' "$WORK/$tag.$run.err" | field prepare)
@@ -173,7 +173,7 @@ for lang in en-US pt-BR; do
         echo "- text:"
         jq -r "$SEGMENTS"' | "  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
 
-        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine "$engine" --src "$lang" \
             ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"
         latency=$(grep 'realtime' "$WORK/$tag.paced.err" | grep 'eof=false' | field latency | stats)
         eof=$(grep 'realtime' "$WORK/$tag.paced.err" | grep -c 'eof=true' || true)

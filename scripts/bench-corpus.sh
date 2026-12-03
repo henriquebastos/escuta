@@ -10,23 +10,23 @@
 #                    engines that cut with Silero VAD (parakeet, whisperkit), so they
 #                    read 0 for another engine, which gets WER, segments and latency.
 #   --engine-option  pass KEY=VALUE to every run. Repeatable.
-# Env: VO (binary, default .build/debug/escuta), VO_CORPUS (the audio, default
-#      /tmp/vo-corpus), VO_BENCH_DIR (work dir, default /tmp/vo-bench-corpus).
+# Env: BENCH_BIN (binary, default .build/debug/escuta), BENCH_CORPUS (the audio, default
+#      /tmp/escuta-corpus), BENCH_DIR (work dir, default /tmp/escuta-bench-corpus).
 #
 # Each clip runs once unpaced under ESCUTA_TRACE=1, for the text and the cuts, and once
 # under ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1, for latency. Outputs go to
-# $VO_BENCH_DIR/<label>/, never to the repository. The report covers this label. To
+# $BENCH_DIR/<label>/, never to the repository. The report covers this label. To
 # compare configs, pass several label directories to the helper:
-#   scripts/bench-corpus.py docs/bench/corpus.json /tmp/vo-bench-corpus/{a,b}
+#   scripts/bench-corpus.py docs/bench/corpus.json /tmp/escuta-bench-corpus/{a,b}
 # The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it.
 # ESCUTA_CONFIG points at a file that does not exist, so a user config never changes the
 # numbers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VO="${VO:-$ROOT/.build/debug/escuta}"
-CORPUS="${VO_CORPUS:-/tmp/vo-corpus}"
-WORK="${VO_BENCH_DIR:-/tmp/vo-bench-corpus}"
+BENCH_BIN="${BENCH_BIN:-$ROOT/.build/debug/escuta}"
+CORPUS="${BENCH_CORPUS:-/tmp/escuta-corpus}"
+WORK="${BENCH_DIR:-/tmp/escuta-bench-corpus}"
 MANIFEST="$ROOT/docs/bench/corpus.json"
 LABEL=default
 PACED=1
@@ -54,7 +54,7 @@ clips() {
         | $m.variants.applied_to[] as $id | $m.clips[] | select(.id == $id) | "\(.id).\($v) \(.lang)"' "$MANIFEST"
 }
 
-echo "- $LABEL: binary $VO, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
+echo "- $LABEL: binary $BENCH_BIN, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
 clips | while read -r clip lang; do
     wav="$CORPUS/$clip.wav"
     if [ ! -f "$wav" ]; then
@@ -63,10 +63,10 @@ clips | while read -r clip lang; do
     fi
     echo "  $clip" >&2
     # `${a[@]+...}` because bash 3.2 treats an empty array as unbound under set -u.
-    env ESCUTA_TRACE=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+    env ESCUTA_TRACE=1 "$BENCH_BIN" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
         --input "$wav" --json > "$OUT/$clip.jsonl" 2> "$OUT/$clip.err" < /dev/null
     if [ "$PACED" = 1 ]; then
-        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$VO" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
+        env ESCUTA_TRACE=1 ESCUTA_TRACE_REALTIME=1 "$BENCH_BIN" --engine "$ENGINE" --src "$lang" ${OPTS[@]+"${OPTS[@]}"} \
             --input "$wav" --json > "$OUT/$clip.paced.jsonl" 2> "$OUT/$clip.paced.err" < /dev/null
     fi
 done
