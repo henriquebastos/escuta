@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import App
 
-private let configPath = "/tmp/vo-test/config.json"
+private let configPath = "/tmp/escuta-test/config.json"
 
 private func resolve(
     _ engine: EngineKind = .parakeet,

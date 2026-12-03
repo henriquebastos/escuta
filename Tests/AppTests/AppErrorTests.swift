@@ -61,7 +61,7 @@ struct AppErrorTests {
     /// A failure to open `--input` includes the supplied path and the underlying
     /// error message, so a user can tell from stderr which file was wrong.
     @Test func inputFileOpenFailedIncludesPathAndUnderlying() {
-        let url = URL(fileURLWithPath: "/tmp/vo-test-missing.wav")
+        let url = URL(fileURLWithPath: "/tmp/escuta-test-missing.wav")
         let underlying = NSError(
             domain: NSCocoaErrorDomain,
             code: NSFileReadNoSuchFileError,
@@ -71,7 +71,7 @@ struct AppErrorTests {
         let msg = err.description
 
         #expect(msg.contains("Could not open"))
-        #expect(msg.contains("/tmp/vo-test-missing.wav"))
+        #expect(msg.contains("/tmp/escuta-test-missing.wav"))
         #expect(msg.contains("No such file"))
     }
 
@@ -79,7 +79,7 @@ struct AppErrorTests {
     /// hints at the likely causes (corruption, disconnect) so a user does not
     /// confuse it with a missing-file case.
     @Test func inputFileReadFailedNamesCorruptionAndPath() {
-        let url = URL(fileURLWithPath: "/tmp/vo-test-truncated.wav")
+        let url = URL(fileURLWithPath: "/tmp/escuta-test-truncated.wav")
         let underlying = NSError(
             domain: NSOSStatusErrorDomain,
             code: -50,
@@ -89,7 +89,7 @@ struct AppErrorTests {
         let msg = err.description
 
         #expect(msg.contains("Read failure"))
-        #expect(msg.contains("/tmp/vo-test-truncated.wav"))
+        #expect(msg.contains("/tmp/escuta-test-truncated.wav"))
         #expect(msg.contains("corrupt"))
         #expect(msg.contains("I/O error"))
     }

@@ -4,7 +4,7 @@ import Testing
 import WhisperKit
 @testable import App
 
-private let configPath = "/tmp/vo-test/config.json"
+private let configPath = "/tmp/escuta-test/config.json"
 
 private func resolve(config json: String = "{}", cli assignments: [String] = []) throws -> EngineOptions {
     try resolveEngineOptions(

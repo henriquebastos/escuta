@@ -204,7 +204,7 @@ private func options(_ pairs: [(String, String)], source: EngineOptionSource = .
 }
 
 private func resolve(config: String? = nil, _ assignments: [String]) throws -> EngineOptions {
-    let file = try EngineConfigFile.parse(Data((config ?? "{}").utf8), path: "/tmp/vo-test-config.json")
+    let file = try EngineConfigFile.parse(Data((config ?? "{}").utf8), path: "/tmp/escuta-test-config.json")
     return try resolveEngineOptions(engine: .external, configFile: file, assignments: assignments)
 }
 
@@ -293,14 +293,14 @@ struct ExternalUtteranceOptionsTests {
             _ = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","mode":"stream"}}}"#, [])
             Issue.record("mode beside segmenter in the config file was accepted")
         } catch AppError.invalidConfigFile(let path, let reason) {
-            #expect(path == "/tmp/vo-test-config.json")
+            #expect(path == "/tmp/escuta-test-config.json")
             #expect(reason.hasPrefix("engine external: vo sets --mode itself when segmenter is set."))
         }
     }
 
     /// `--doctor` reports vo's options apart from the ones that pass through.
     @Test func doctorReportsBothKinds() throws {
-        let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/vo-test-config.json")
+        let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/escuta-test-config.json")
         let reports = engineOptionsReports(
             configFile: file, selected: .external, assignments: ["segmenter=silero", "beam=4"])
         let external = try #require(reports.first { $0.engine == .external })
@@ -330,7 +330,7 @@ struct ExternalUtteranceOptionsTests {
     /// `--doctor` lists the Silero cache under external only in utterance mode, and notes
     /// it as unused with the energy segmenter.
     @Test func doctorListsSileroInUtteranceModeOnly() throws {
-        let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/vo-test-config.json")
+        let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/escuta-test-config.json")
         func externalSilero(_ assignments: [String]) -> [ModelReport] {
             let reports = engineOptionsReports(configFile: file, selected: .external, assignments: assignments)
             return doctorExternalSegmenterModelReports(reports).map { doctorSegmenterModelReport($0, reports: reports) }

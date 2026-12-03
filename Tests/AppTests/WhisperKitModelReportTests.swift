@@ -111,7 +111,7 @@ struct WhisperKitModelReportTests {
     /// Doctor shows the model a run would load, from the config file or the flags.
     @Test func doctorShowsTheEffectiveModel() throws {
         let file = try EngineConfigFile.parse(
-            Data(#"{"engines": {"whisperkit": {"model": "base"}}}"#.utf8), path: "/tmp/vo-test/config.json")
+            Data(#"{"engines": {"whisperkit": {"model": "base"}}}"#.utf8), path: "/tmp/escuta-test/config.json")
         let configured = engineOptionsReports(configFile: file, selected: .parakeet, assignments: [])
         #expect(doctorWhisperKitModel(configured).id == "base")
         let flagged = engineOptionsReports(configFile: file, selected: .whisperkit, assignments: ["model=tiny"])

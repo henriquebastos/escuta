@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import App
 
-private let configPath = "/tmp/vo-test/config.json"
+private let configPath = "/tmp/escuta-test/config.json"
 
 private func configFile(_ json: String) throws -> EngineConfigFile {
     try EngineConfigFile.parse(Data(json.utf8), path: configPath)
