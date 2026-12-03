@@ -309,7 +309,7 @@ What vo-dictate has to change to use the line:
 4. Expect a burst at the start of a live run. The lines start after `prepare()`, and the audio captured during `prepare()` then comes at once, with earlier `start` values. A cold Core ML compile can make the burst 20 s long. The meter can skip the lines whose `start` is far behind the newest one.
 5. Update the comment on `VoRunner.onLevel` that says only `parakeet` reports a level.
 
-Section 10, question 3 stays open. The level is a stderr trace line, as the contract asks, and a JSONL stream of side events is still possible later.
+Section 10, question 3 was open here. Section 7.2.7 closes it, and the level is now also a `level` event on stdout.
 
 #### 7.2.2 Selectable segmenter
 
@@ -555,6 +555,136 @@ Not checked:
 - Ctrl-C on a real run. The drain and `cancel()` were tested through `Pipeline` in file mode.
 - `--summary` with a filter. The summary reads the same committed chunks as the transcript sink, which a test checks.
 
+#### 7.2.7 The event contract
+
+This closes question 3 of section 10. Henrique approved the contract on 2026-12-02 (item A). The side events become a JSONL stream on stdout, beside the segments. stderr stays the human view. `Events.swift` holds the event types, the selection and the one reporter that writes both streams.
+
+##### Stdout
+
+- In JSONL mode (`--json`, or a stdout that is not a TTY), every record on stdout is one JSON object on one line, with `"v":1` and a `"type"`. The TTY view does not change.
+- Every record has `timestamp`, a local ISO 8601 time as on a segment, and `channel` when the event belongs to one channel (`mic`, `speaker` or `file`).
+- A segment keeps all its fields (`seq`, `engine`, `channel`, `timestamp`, `audio`, `src`, `dst`) and gets `v` and `type:"segment"`. Its `timestamp` is the segment's own, as before.
+- The `--transcript` file (and the temporary transcript) keeps segments only. Each line is the segment record of stdout, with `v` and `type`.
+- In JSONL mode, stdout always ends with an `end` record. This is true at the end of the input, after the Ctrl-C or SIGTERM drain, after a second Ctrl-C, and after an error that comes after the arguments are parsed (`error`, then `end`). A stdout without `end` means that vo crashed or was killed with SIGKILL. An argument that ArgumentParser rejects (an unknown flag, a bad `--events` list) stops vo before any record.
+- The keys of a record are sorted, so the same run gives the same bytes. A reader must not depend on the key order.
+
+##### Selection
+
+`--events LIST` selects the types that stdout carries. `LIST` is a comma-separated list of type names, and it replaces the default list. `default` names the default types and `all` names every type, so `--events default,level` adds the level to the default. An unknown name is an argument error that lists the valid names. `end` is always written, whatever the list says. The selection does not change stderr or the transcript file.
+
+##### Types
+
+Default types:
+
+| Type | When | Fields |
+|---|---|---|
+| `session` | First record. | `version`, `engine`, `engine_source` (`default`, `config` or `cli`), `options` (each effective engine option as `{"value":V,"source":S}`, by key), `channels`, `src` (list of BCP-47), `dst` (list or null), `input` (a path, `-` or null), `devices` (live only, `{"mic":{"name":N,"pinned":B},...}`), `speaker_apps` (labels), `recording` (path by channel, or null), `transcript` (the `--transcript` path or null), `text_filter` (the command or null). |
+| `download` | A dependency fetch starts or ends. | `state` (`start` or `end`), `dependencies` (names), `seconds` (on `end`). A failed fetch gives no `end`, and an `error` follows. |
+| `prepared` | The engine's `prepare()` ended. | `engine`, `seconds`. |
+| `ready` | A channel can take speech. | `channel`, `seconds`, `session_start`. Live, it comes when the channel's first capture started, and `seconds` is the time to open it. In file mode, it comes when the engine yields `.ready`, and `seconds` is the time from the start of the session. |
+| `capture` | A live capture opened, is about to try a reopen, or is lost. A reopen gives one `reopening` per attempt. | `channel`, `state` (`opened`, `reopening` or `lost`), `change` (`device` or `speaker-app`, not on the first `opened`), `attempt` (from 1, on `reopening` and on an `opened` after a reopen), `reason` (on `lost`). |
+| `speaker-app` | The `--speaker-app` tap waits, takes processes, or is rebuilt. | `state` (`waiting`, `tapped` or `rebuilding`), `apps` (labels), `pids`, `seconds` (on a `tapped` at the start of a tap or after a live update). |
+| `speech` | The segmenter opened or ended an utterance (`parakeet`, `whisperkit`, and an external engine in utterance mode). | `channel`, `state` (`start` or `end`), `start` (the utterance start, pre-roll included), `end` and `cut` (`silence`, `maxLength` or `endOfInput`) on `end`. |
+| `segment` | A finalized segment, in commit order. | As above. |
+| `summary` | With `--summary`, before `end`. | `state` (`finalizing` or `done`), `content` (the Markdown, on `done` when no summary file is given), `path` (the summary file, on `done`). |
+| `warning` | A problem that does not stop the run. | `code`, `message`, `hint` (when there is advice), `channel` (when it applies). |
+| `error` | The run stops with an error. | `code`, `message`, `hint`, `stderr` (the last stderr lines of a child process that failed, when there are any). |
+| `end` | Always the last record. | `reason` (`input-ended`, `interrupted` or `error`), `drained` (true when every channel finalized what it held), `drain_seconds` (on `interrupted`, null after a second Ctrl-C), `transcript` (the path where the transcript was saved or kept, or null). |
+
+Opt-in types:
+
+| Type | When | Fields |
+|---|---|---|
+| `level` | Every 32 ms window of each channel's engine input. | `channel`, `start` (seconds on the engine input timeline, the axis of `audio.start`), `rms` (linear, 0 to 1). `p` is reserved for a speech probability, and no record has it now. |
+| `partial` | An `apple` volatile preview. | `channel`, `text`. |
+| `utterance` | The per-utterance trace of the VAD engines. | `channel`, `cut`, `start`, `speech_end`, `decided`, `silence_wait`, `asr`, `est_live`, `text` (empty for an utterance without text). |
+| `vad` | Every 32 ms window that a segmenter scores. | `channel`, `start`, `p`, `rms`. |
+| `latency` | With `VO_TRACE_REALTIME=1`, per segment. | `channel`, `end`, `latency`, `eof`, `text`. |
+| `log` | A line that a child process wrote to stderr. | `source` (`engine` or `text-filter`), `channel` (engine only), `line`. |
+| `trace` | The other `VO_TRACE` timings. | `name`, then the fields of that trace: `speaker-app-update-failed` (`status`), `speaker-app-first-buffer` (`seconds`, `since_change`), `speaker-silence-overlap` (`dropped`), `text-filter` (`id`, `channel`, `seconds`, `dropped`). |
+
+##### Order and flushing
+
+- One queue holds every stdout record, so a segment keeps the renderer's commit order relative to the events. One writer thread empties the queue.
+- `session` is first. It is written before the dependency check, so a cold run streams its `download` records. It has no timeline origin, because `sessionStart` is taken after the downloads. Each `ready` carries the origin as `session_start`, with the same value on every channel, and it comes before any `level`, `speech` or `segment` record of its channel. In file mode `session_start` is the file anchor, local 1970-01-01T00:00:00.
+- A `warning` that comes before `session` (a failed re-exec, a `--speaker-app` notice) waits in the queue until `session` or a startup `error` is written. stderr gets it at once.
+- `level` records are bounded. When the queue holds 64 of them, the oldest one is dropped. Other records are never dropped. So a slow reader cannot stall the capture or the drain with the level, and it still gets every segment.
+- The reporter is flushed on every exit path: the end of the input, the drain, a second Ctrl-C (exit 130), a startup error and the park path. The flush after a second Ctrl-C waits at most 1 s.
+
+##### Stderr
+
+- One reporter makes each event once. stdout renders it when it is selected, stderr renders it as one human line, and the transcript file keeps the segments. No report goes only to stderr. A test reads the sources and allows a direct stderr write only in the reporter, the device picker and the re-exec launcher.
+- stderr stays on in JSONL mode. It is the human view.
+- A notice is `vo: <level>: <message> [<code>]`, with level `error`, `warning` or `info`. The prefix `vo` is one constant (`toolName`), because item B renames vo to escuta.
+- A trace keeps its `vo trace` line byte for byte, and the `VO_TRACE*` variables select which traces stderr shows. `VO_TRACE=1` shows `prepared`, `ready`, `utterance`, `trace` and the drain line of `end`. `VO_TRACE_VAD=1` shows `vad`, `VO_TRACE_LEVEL=1` shows `level`, and `VO_TRACE_REALTIME=1` shows `latency`. The bench scripts and vo-dictate still read these lines.
+- A child's stderr line keeps its prefix, `[engine <channel>] <line>` or `[text-filter] <line>`, because it is the child's text and not a vo notice.
+- Only humans use the device picker of `--select-device` and the save and overwrite prompts. They stay outside the events.
+- The re-exec launcher is a thin parent. Its child owns stdout and writes every record. The parent forwards SIGINT and SIGTERM to the child, so a signal to either process drains. If the parent loses track of its child, it says so on stderr only. That is the one notice that is not an event, because the child may still write to stdout.
+
+##### Signals
+
+SIGTERM drains as Ctrl-C does. The first SIGINT or SIGTERM stops the capture, lets the engines finalize what they hold within `Pipeline.drainTimeout`, and writes `end` with reason `interrupted`. A second one stops at once with exit 130, and still writes `end` with `drained` false.
+
+##### Codes
+
+Each `warning` and `error` record has a stable code, and each stderr notice ends with it. The advice that the old error messages gave is now in `hint`.
+
+| Code | Level | Cause | Fix |
+|---|---|---|---|
+| `invalid-arguments` | error | A flag value or a combination of flags is not valid. | Read the message, and run `vo --help`. |
+| `invalid-config-file` | error | The config file has malformed JSON, an unknown engine or key, or a value of the wrong type or out of range. | Correct the file that the message names. `vo --doctor` lists the options. |
+| `unsupported-speech-locale` | error | `--engine apple` does not support a `--src` locale. | Use one of the regional variants in the message, or one that `vo --doctor` lists. |
+| `translation-model-not-installed` | error | The translation model for the pair is not installed, and a CLI cannot download it. | Install it in System Settings > General > Language & Region > Translation Languages. |
+| `unsupported-translation-pair` | error | The device cannot translate between the two languages. | Pick a pair that `vo --doctor` lists. |
+| `dependency-unreachable` | error | A model download failed on the network. | Run vo once online. Later runs need no network. |
+| `dependency-unavailable` | error | A model download failed for another reason. | Read the reason, and run again. |
+| `no-compatible-audio-format` | error | The engine and the device have no common audio format. | Use another device or engine. |
+| `audio-device-not-ready` | error | The device reports an unusable format, often while a Bluetooth headset changes profile. | Run again in a moment. |
+| `audio-tap-install-failed` | error | vo could not start the capture of a device. | Read the reason. Check the device and the permissions. |
+| `core-audio-failed` | error | A Core Audio call failed (the speaker tap, its device). | Read the status in the message. Check the Audio Recording permission. |
+| `input-file-open-failed` | error | `--input` names a file that vo cannot open or decode. | Check the path and the format. |
+| `input-file-read-failed` | error | The input file became unreadable during the run. | Check the file and its volume. |
+| `stdin-read-failed` | error | Reading the raw PCM of `--input -` failed. | Check the program that writes to stdin. |
+| `stdin-setup-failed` | error | vo could not prepare to read stdin. | Run again. |
+| `external-engine-not-found` | error | The command of `external:` does not exist or is not in `PATH`. | Give its path. |
+| `external-engine-not-executable` | error | The command of `external:` is not executable. | `chmod +x` it. |
+| `external-engine-start-failed` | error | vo could not start the command. | Read the reason. |
+| `external-engine-failed` | error | The command crashed, exited early, or broke the contract. | Read its last stderr lines in `stderr`. |
+| `text-filter-not-found` | error | The `--text-filter` command does not exist or is not in `PATH`. | Give its path. |
+| `text-filter-not-executable` | error | The `--text-filter` command is not executable. | `chmod +x` it. |
+| `text-filter-failed` | error | The filter crashed, exited early, or gave a bad answer. | Read its last stderr lines in `stderr`. |
+| `audio-recording-failed` | error | `--record-audio` could not create its folder or a file. | Check the folder and its permissions. |
+| `foundation-model-unavailable` | error | `--summary` needs Apple Intelligence, and it is not available. | Turn it on in System Settings > Apple Intelligence & Siri. |
+| `unexpected-error` | error | Any other error. | Read the message. |
+| `reexec-failed` | warning | vo could not re-exec itself as its own TCC responsible process. | None needed. The grants attach to the terminal app instead. |
+| `speaker-app-lookup-unavailable` | warning | This macOS cannot tell which app a helper process belongs to. | None. Only processes with the app's own bundle ID are tapped. |
+| `speaker-app-not-installed` | warning | A `--speaker-app` value names no installed app. | Check the name or bundle ID. vo still follows matching processes. |
+| `voice-processing-unavailable` | warning | `--voice-processing` could not be turned on. | None. The mic runs without echo cancellation. |
+| `tap-exclude-pid-unknown` | warning | A pid in `VO_TAP_EXCLUDE_PIDS` has no audio process yet. | Start the player before vo. |
+| `recording-stopped` | warning | A `--record-audio` file reached the 4 GB WAV limit, or a write failed. | Free disk space. The transcription goes on. |
+| `stdin-partial-sample` | warning | stdin ended inside a 16-bit sample. | Send whole s16le samples. |
+| `translation-stalled` | warning | The translation made no progress, so vo restarts its session. | None, unless it repeats. |
+| `summary-chunk-failed` | warning | Apple Intelligence failed on a part of the summary, so that part is skipped. | None. |
+| `summary-failed` | warning | The final summary failed. | Read the reason. The transcript is not affected. |
+| `engine-line-skipped` | warning | An external engine wrote a stdout line that is not a segment. | Fix the engine's output. |
+| `engine-answer-unreadable` | warning | An external engine in utterance mode wrote an answer vo cannot read. That utterance has no segment. | Fix the engine's output. |
+
+These codes appear only in the human stderr line of other types:
+
+| Code | Level | Type and state |
+|---|---|---|
+| `download` | info | `download` `start` |
+| `capture-reopening` | warning | `capture` `reopening` at attempt 2, after the first attempt failed. vo retries for about ten minutes. |
+| `capture-reopened` | info | `capture` `opened` after a reopen |
+| `capture-lost` | warning | `capture` `lost`. The channel stops, and only a restart brings it back. |
+| `speaker-app-waiting` | info | `speaker-app` `waiting` |
+| `speaker-app-added` | info | `speaker-app` `tapped` after a live update |
+| `speaker-app-rebuilding` | info | `speaker-app` `rebuilding` |
+| `recording` | info | `session`, without a TTY, when `--record-audio` is set |
+| `summary-finalizing` | info | `summary` `finalizing`, without a TTY |
+| `summary-saved` | info | `summary` `done` with a path, without a TTY |
+| `transcript` | info | `end`, when the transcript was kept or saved and the TTY view does not show it |
+
 ## 8 What ffmpeg can replace
 
 The question: can ffmpeg replace vo or a part of it, so that vo does not reinvent something that already exists?
@@ -651,7 +781,7 @@ Limits: the speech is synthetic (ElevenLabs), and the noise is stationary and mi
 
 1. The utterance mode of the external contract. Options: one framed record per utterance on stdin (a JSON header line, then the PCM bytes), or the current PCM stream plus a control line on another descriptor. Both keep one process per channel, because a model load per utterance is too slow. Decided: one framed record per utterance (section 7.2.3).
 2. Raw audio out: a `vo capture` subcommand of the same binary (same grant) or an output flag of the normal run. Answered in 7.2.5: an output flag, `--record-audio DIR`.
-3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor.
+3. The side events: stay stderr trace lines (vo-dictate reads them today), or become a JSONL stream on a separate descriptor. Decided: a JSONL stream of typed events on stdout, beside the segments, and stderr stays the human view (section 7.2.7).
 
 ## 11 Sources
 
