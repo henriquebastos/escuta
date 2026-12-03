@@ -5,7 +5,7 @@ import MachO
 
 // Private libSystem call. When set on the spawn attributes, the spawned child
 // becomes its own TCC responsible process instead of inheriting the launching
-// terminal's. There is no exec-based equivalent, which is why claiming vo's own
+// terminal's. There is no exec-based equivalent, which is why claiming Escuta's own
 // identity requires spawning a child rather than re-imaging the current process.
 // Resolved with dlsym at runtime rather than linked directly: if a future macOS
 // drops or renames the symbol, that turns into a graceful fallback instead of a
@@ -22,8 +22,8 @@ enum Responsibility {
     // Set on the spawned child so it does not spawn yet another copy.
     private static let guardKey = "ESCUTA_DISCLAIMED"
 
-    /// Re-launch vo as its own responsible process so the Microphone / Speech /
-    /// Audio Recording prompts attach to vo rather than the host terminal.
+    /// Re-launch Escuta as its own responsible process so the Microphone / Speech /
+    /// Audio Recording prompts attach to Escuta rather than the host terminal.
     ///
     /// On success this never returns: the launcher waits on the child and exits
     /// with its status. It returns (so the caller keeps running in-process under
@@ -40,7 +40,7 @@ enum Responsibility {
         // builds, so it stays silent.
         guard hasEmbeddedInfoPlist() else { return }
         guard let exePath = executablePath() else {
-            warn("vo could not resolve its own path")
+            warn("Escuta could not resolve its own path")
             return
         }
 
@@ -57,12 +57,12 @@ enum Responsibility {
 
         var attr: posix_spawnattr_t?
         guard posix_spawnattr_init(&attr) == 0 else {
-            warn("vo could not initialize spawn attributes")
+            warn("Escuta could not initialize spawn attributes")
             return
         }
         defer { posix_spawnattr_destroy(&attr) }
         guard setDisclaim(&attr, 1) == 0 else {
-            warn("vo could not disclaim responsibility")
+            warn("Escuta could not disclaim responsibility")
             return
         }
         // posix_spawn hands the child the calling thread's signal mask and ignored
@@ -79,7 +79,7 @@ enum Responsibility {
               posix_spawnattr_setsigdefault(&attr, &defaulted) == 0,
               posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0
         else {
-            warn("vo could not reset the signal state for its helper process")
+            warn("Escuta could not reset the signal state for its helper process")
             return
         }
 
@@ -94,7 +94,7 @@ enum Responsibility {
         freeCStringArray(argv)
         freeCStringArray(envp)
         guard rc == 0 else {
-            warn("vo could not claim its own permissions (\(String(cString: strerror(rc))))")
+            warn("Escuta could not claim its own permissions (\(String(cString: strerror(rc))))")
             return
         }
 
@@ -137,7 +137,7 @@ enum Responsibility {
                 // claim success.
                 // The child owns stdout and may still write to it, so this one notice
                 // goes to stderr only (docs/componentization.md, 7.2.7).
-                FileHandle.standardError.write(Data("\(toolName): warning: vo lost track of its helper process (\(String(cString: strerror(errno)))), so its exit status is unknown. [launcher-lost-child]\n".utf8))
+                FileHandle.standardError.write(Data("\(toolName): warning: Escuta lost track of its helper process (\(String(cString: strerror(errno)))), so its exit status is unknown. [launcher-lost-child]\n".utf8))
                 exit(1)
             }
 
@@ -162,7 +162,7 @@ enum Responsibility {
         _ = _NSGetExecutablePath(nil, &size)
         var buf = [CChar](repeating: 0, count: Int(size))
         guard _NSGetExecutablePath(&buf, &size) == 0 else { return nil }
-        // Resolve symlinks (Homebrew links vo into its bin) so the spawned path is
+        // Resolve symlinks (an install may link escuta into a bin folder) so the spawned path is
         // the real Mach-O whose embedded Info.plist + signature TCC keys on.
         if let resolved = realpath(buf, nil) {
             defer { free(resolved) }
@@ -192,7 +192,7 @@ enum Responsibility {
     private static func warn(_ message: String) {
         report(.warning(
             "reexec-failed",
-            "\(message), so vo continues under the terminal's identity.",
+            "\(message), so Escuta continues under the terminal's identity.",
             hint: "The Microphone, Speech Recognition and Audio Recording permissions attach to the terminal app."))
     }
 }

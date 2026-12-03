@@ -6,7 +6,7 @@ private let sourcesDirectory = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("Sources/App")
 
-/// Each Swift source of vo, without its comment lines.
+/// Each Swift source of Escuta, without its comment lines.
 private func sources() throws -> [(name: String, lines: [String])] {
     let names = try FileManager.default.contentsOfDirectory(atPath: sourcesDirectory.path)
         .filter { $0.hasSuffix(".swift") }

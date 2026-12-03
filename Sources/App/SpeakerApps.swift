@@ -40,7 +40,7 @@ func speakerApp(of process: AudioProcess, in apps: [String]) -> String? {
     return owner(process.bundleID) ?? owner(process.responsibleBundleID)
 }
 
-/// The pids a speaker-app tap mixes, sorted. `excluded` holds vo itself and
+/// The pids a speaker-app tap mixes, sorted. `excluded` holds Escuta itself and
 /// `ESCUTA_TAP_EXCLUDE_PIDS`, which never reach the speaker channel.
 func speakerAppPIDs(_ processes: [AudioProcess], apps: [String], excluding excluded: Set<pid_t>) -> [pid_t] {
     processes
@@ -68,7 +68,7 @@ enum SpeakerAppTapUpdate: Equatable {
 
 /// Gives a live tap its processes plus `added`, through `setProcesses`. Core Audio takes
 /// a new process list only from a process that is its own TCC responsible process, as
-/// the release vo is after its re-exec. Under a terminal's identity the set returns
+/// the release Escuta is after its re-exec. Under a terminal's identity the set returns
 /// kAudioDevicePermissionsError, and the capture is rebuilt instead, with a gap of 0.2
 /// to 0.5 s. docs/app-tap.md 7.1 has the measurements.
 func updateSpeakerAppTap(
@@ -151,7 +151,7 @@ func resolveSpeakerApps(_ values: [String], installed: () -> [InstalledApp]) thr
     for value in values {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("."), !trimmed.hasSuffix(".") else {
-            throw ValidationError("--speaker-app takes an app name such as \"Google Chrome\" or a bundle ID such as com.google.Chrome (got \"\(value)\"). `vo --doctor` lists the bundle IDs of the processes that play audio.")
+            throw ValidationError("--speaker-app takes an app name such as \"Google Chrome\" or a bundle ID such as com.google.Chrome (got \"\(value)\"). `escuta --doctor` lists the bundle IDs of the processes that play audio.")
         }
         let target = try resolveSpeakerApp(trimmed, installed: apps)
         if seen.insert(target.bundleID.lowercased()).inserted { result.append(target) }
@@ -363,7 +363,7 @@ private let responsiblePIDFunction: ResponsiblePIDFunction? = {
     return unsafeBitCast(symbol, to: ResponsiblePIDFunction.self)
 }()
 
-/// Whether vo can find the app behind a helper process. Without it a process matches
+/// Whether Escuta can find the app behind a helper process. Without it a process matches
 /// only by its own bundle ID, which misses Safari's WebKit processes.
 var responsibleProcessLookupAvailable: Bool { responsiblePIDFunction != nil }
 
@@ -386,7 +386,7 @@ private func bundleIDOfExecutable(pid: pid_t) -> String? {
 }
 
 /// The apps in the standard application folders and one level of subfolders, such as
-/// Utilities. vo does not link AppKit, so it reads the bundles instead of asking
+/// Utilities. Escuta does not link AppKit, so it reads the bundles instead of asking
 /// NSWorkspace. An app elsewhere is still found by its bundle ID.
 func listInstalledApps() -> [InstalledApp] {
     let folders = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
@@ -490,7 +490,7 @@ func speakerAppStartupWarnings(
     for target in targets where target.name == nil && !isInstalled(target.bundleID) {
         warnings.append(.warning(
             "speaker-app-not-installed",
-            "No installed app has the name or bundle ID \(target.bundleID). \(toolName) still follows the processes whose bundle ID matches it.",
+            "No installed app has the name or bundle ID \(target.bundleID). Escuta still follows the processes whose bundle ID matches it.",
             hint: "Check the name or bundle ID. \(toolName) --doctor lists the processes that play audio."))
     }
     return warnings

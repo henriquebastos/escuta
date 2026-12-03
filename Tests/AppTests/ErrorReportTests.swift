@@ -81,7 +81,7 @@ struct ErrorReportTests {
     @Test func otherErrorsGetTheirOwnCodes() throws {
         let documented = try documentedEventCodes()
         let validation = errorReport(for: ValidationError("--no-mic has no meaning with --input."))
-        #expect(validation == ErrorReport(code: "invalid-arguments", message: "--no-mic has no meaning with --input.", hint: "Run vo --help."))
+        #expect(validation == ErrorReport(code: "invalid-arguments", message: "--no-mic has no meaning with --input.", hint: "Run escuta --help."))
         let other = errorReport(for: Underlying())
         #expect(other.code == "unexpected-error")
         #expect(other.message == "disk on fire")

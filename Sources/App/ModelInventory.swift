@@ -1,7 +1,7 @@
 import Foundation
 import Speech
 
-/// One model an engine runs, as `vo --doctor` reports it. Doctor reads only what is on
+/// One model an engine runs, as `escuta --doctor` reports it. Doctor reads only what is on
 /// disk or what the system reports, so it never loads, fetches or changes a model.
 struct ModelReport: Sendable, Equatable {
     enum Status: String, CaseIterable, Sendable {
@@ -14,7 +14,7 @@ struct ModelReport: Sendable, Equatable {
         case notInstalled = "not-installed"
         case downloading
         case unsupported
-        /// The external command owns its model, so vo cannot see it.
+        /// The external command owns its model, so Escuta cannot see it.
         case external
     }
 
@@ -264,7 +264,7 @@ private func modelStatusText(_ status: ModelReport.Status) -> String {
     }
 }
 
-/// The `models` entries of `vo --doctor --json`. Absent values are left out rather
+/// The `models` entries of `escuta --doctor --json`. Absent values are left out rather
 /// than written as null.
 func modelPayload(_ report: ModelReport) -> [String: Any] {
     var payload: [String: Any] = [

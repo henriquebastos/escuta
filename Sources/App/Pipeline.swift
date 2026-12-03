@@ -463,7 +463,7 @@ struct Pipeline {
     }
 
     /// Stop every registered audio source, then let the engine release what would
-    /// outlive vo (an external engine's child processes). Idempotent. Runs after
+    /// outlive Escuta (an external engine's child processes). Idempotent. Runs after
     /// `drain(timeout:)`, or alone on a repeat Ctrl-C that exits at once.
     func cancel() async {
         await stops.stopAll()
@@ -851,7 +851,7 @@ struct Pipeline {
             analysis?.finish()
             // Leave `input` open when capture stops. Ending it lets pipeline.run() return
             // once every channel has, so a spent reopen budget would end the session on
-            // its own while vo still looks live. Only the Ctrl-C drain ends it, after the
+            // its own while Escuta still looks live. Only the Ctrl-C drain ends it, after the
             // SIGINT handler has claimed finalization in Listen.swift.
         }
     }
@@ -1107,7 +1107,7 @@ func reopenBackoffDelay(attempt: Int) -> Duration {
 /// Rebuild a channel's capture after `change`, retrying while the device refuses to
 /// open. A Bluetooth profile switch leaves the device unopenable (or reporting a format
 /// that would make the tap install fail) for seconds at a time, and giving up on the
-/// first refusal silently drops that channel for the rest of the session while vo still
+/// first refusal silently drops that channel for the rest of the session while Escuta still
 /// looks healthy. Returns nil when the channel should end.
 func reopenCapture(
     channel: AudioChannel,
@@ -1434,7 +1434,7 @@ enum AppError: Error, CustomStringConvertible {
         case .dependencyUnreachable(let name, let underlying):
             return """
             Could not download \(name): \(underlying.localizedDescription)
-            vo needs one online run to download it, or to check a cache left by an earlier vo
+            Escuta needs one online run to download it, or to check a cache left by an earlier Escuta
             against its pinned revision. Later runs need no network.
             """
 
@@ -1450,7 +1450,7 @@ enum AppError: Error, CustomStringConvertible {
         case .foundationModelNotAvailable(let reason):
             return """
             Foundation Models (Apple Intelligence) is not available: \(reason)
-            Check System Settings > Apple Intelligence & Siri. (Run `vo --doctor` for diagnostics.)
+            Check System Settings > Apple Intelligence & Siri. (Run `escuta --doctor` for diagnostics.)
             """
 
         case .summarizationFailed(let reason):
@@ -1488,13 +1488,13 @@ enum AppError: Error, CustomStringConvertible {
             Translation model for \(s.identifier(.bcp47)) → \(t.identifier(.bcp47)) is not installed.
             macOS does not allow downloading it from a CLI, so install it once via
             System Settings > General > Language & Region > Translation Languages, then re-run.
-            (Run `vo --doctor` to see translation languages available on this device.)
+            (Run `escuta --doctor` to see translation languages available on this device.)
             """
 
         case .unsupportedTranslationPair(let s, let t):
             return """
             Translation from \(s.identifier(.bcp47)) to \(t.identifier(.bcp47)) is not supported on this device.
-            Run `vo --doctor` to see available translation languages.
+            Run `escuta --doctor` to see available translation languages.
             """
 
         case .unsupportedSpeechLocale(let l, let supported):
@@ -1510,7 +1510,7 @@ enum AppError: Error, CustomStringConvertible {
                 """
             }
             return """
-            SpeechTranscriber does not support locale \(id). Run `vo --doctor` to see all supported locales.
+            SpeechTranscriber does not support locale \(id). Run `escuta --doctor` to see all supported locales.
             """
         }
     }
@@ -1530,18 +1530,18 @@ extension AppError: ReportableError {
                 code: "unsupported-speech-locale",
                 message: "SpeechTranscriber does not support locale \(locale.identifier(.bcp47)).",
                 hint: nearby.isEmpty
-                    ? "Run vo --doctor to see all supported locales."
+                    ? "Run escuta --doctor to see all supported locales."
                     : "Try one of these regional variants: \(nearby.joined(separator: ", ")).")
         case .translationModelNotInstalled(let source, let target):
             return ErrorReport(
                 code: "translation-model-not-installed",
                 message: "Translation model for \(source.identifier(.bcp47)) → \(target.identifier(.bcp47)) is not installed.",
-                hint: "macOS does not allow downloading it from a CLI. Install it once in System Settings > General > Language & Region > Translation Languages, then run vo again. vo --doctor lists the translation languages of this device.")
+                hint: "macOS does not allow downloading it from a CLI. Install it once in System Settings > General > Language & Region > Translation Languages, then run escuta again. escuta --doctor lists the translation languages of this device.")
         case .unsupportedTranslationPair(let source, let target):
             return ErrorReport(
                 code: "unsupported-translation-pair",
                 message: "Translation from \(source.identifier(.bcp47)) to \(target.identifier(.bcp47)) is not supported on this device.",
-                hint: "Run vo --doctor to see the available translation languages.")
+                hint: "Run escuta --doctor to see the available translation languages.")
         case .inputFileOpenFailed(let url, let underlying):
             return ErrorReport(code: "input-file-open-failed", message: "Could not open input file \(displayPath(url)): \(underlying.localizedDescription)", hint: "Check the path and the format.")
         case .inputFileReadFailed(let url, let underlying):
@@ -1549,7 +1549,7 @@ extension AppError: ReportableError {
         case .standardInputReadFailed(let underlying):
             return ErrorReport(code: "stdin-read-failed", message: "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)", hint: "Check the program that writes to stdin.")
         case .standardInputSetupFailed(let underlying):
-            return ErrorReport(code: "stdin-setup-failed", message: "Could not start reading stdin (--input -): \(underlying)", hint: "Run vo again.")
+            return ErrorReport(code: "stdin-setup-failed", message: "Could not start reading stdin (--input -): \(underlying)", hint: "Run escuta again.")
         case .audioDeviceNotReady(let channel, let format):
             return ErrorReport(
                 code: "audio-device-not-ready",
@@ -1561,11 +1561,11 @@ extension AppError: ReportableError {
             return ErrorReport(
                 code: "foundation-model-unavailable",
                 message: "Foundation Models (Apple Intelligence) is not available: \(reason)",
-                hint: "Check System Settings > Apple Intelligence & Siri. vo --doctor shows diagnostics.")
+                hint: "Check System Settings > Apple Intelligence & Siri. escuta --doctor shows diagnostics.")
         case .summarizationFailed(let reason):
             return ErrorReport(code: "summarization-failed", message: "Failed to generate summary: \(reason)")
         case .invalidConfigFile(let path, let reason):
-            return ErrorReport(code: "invalid-config-file", message: "Config file \(path): \(reason)", hint: "Correct the file. vo --doctor lists every engine's options.")
+            return ErrorReport(code: "invalid-config-file", message: "Config file \(path): \(reason)", hint: "Correct the file. escuta --doctor lists every engine's options.")
         case .externalEngineNotFound(let command, let searchedPATH):
             return ErrorReport(
                 code: "external-engine-not-found",
@@ -1585,9 +1585,9 @@ extension AppError: ReportableError {
             return ErrorReport(
                 code: "dependency-unreachable",
                 message: "Could not download \(name): \(underlying.localizedDescription)",
-                hint: "vo needs one online run to download it, or to check a cache left by an earlier vo against its pinned revision. Later runs need no network.")
+                hint: "Escuta needs one online run to download it, or to check a cache left by an earlier Escuta against its pinned revision. Later runs need no network.")
         case .dependencyUnavailable(let name, let reason):
-            return ErrorReport(code: "dependency-unavailable", message: "Could not download \(name): \(reason)", hint: "Run vo again.")
+            return ErrorReport(code: "dependency-unavailable", message: "Could not download \(name): \(reason)", hint: "Run escuta again.")
         case .textFilterNotFound(let command, let searchedPATH):
             return ErrorReport(
                 code: "text-filter-not-found",

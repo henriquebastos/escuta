@@ -86,7 +86,7 @@ protocol ChannelRecognizer {
     func recognize(_ utterance: Utterance) async throws -> RecognizedUtterance
     /// Runs one channel's session around `body`, which reads `input` and calls
     /// `recognize` for each utterance. `ready` is called once, when the recognizer can
-    /// take utterances. A recognizer that runs outside vo uses this to report its own
+    /// take utterances. A recognizer that runs outside Escuta uses this to report its own
     /// readiness, to end `input` when it stops early, and to check how it ended.
     func withSession(
         input: PCMInput,

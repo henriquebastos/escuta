@@ -3,20 +3,20 @@ import ArgumentParser
 import Foundation
 
 // Utterance mode of the external engine contract. With `--engine-option segmenter=NAME`,
-// vo cuts the input itself and the command only recognizes. The command gets one framed
+// Escuta cuts the input itself and the command only recognizes. The command gets one framed
 // record per utterance on stdin and writes one JSON answer line per utterance on stdout.
 // Without `segmenter`, `external:` stays the stream engine of `ExternalEngine.swift`.
 
 // MARK: - Options
 
-/// Keys of an external engine's options that vo reads itself. `segmenter`
+/// Keys of an external engine's options that Escuta reads itself. `segmenter`
 /// (`SegmenterOptionKey.segmenter`) selects utterance mode.
 enum ExternalEngineOptionKey {
-    /// vo passes `--mode utterance` itself in utterance mode.
+    /// Escuta passes `--mode utterance` itself in utterance mode.
     static let mode = "mode"
 }
 
-/// vo's options of an external engine in utterance mode, the endpointing options and
+/// Escuta's options of an external engine in utterance mode, the endpointing options and
 /// the segmenter registry's. Every other key passes through to the command.
 let externalUtteranceOptionSchema: [EngineOptionSpec] = endpointingOptionSchema(
     maxUtterance: ExternalUtteranceRecognizer.defaultMaxUtteranceSeconds,
@@ -25,7 +25,7 @@ let externalUtteranceOptionSchema: [EngineOptionSpec] = endpointingOptionSchema(
 
 /// Split an external engine's options. Without `segmenter` every option passes through,
 /// as before utterance mode existed. With it, `segmenter` and the endpointing keys are
-/// vo's, checked against `externalUtteranceOptionSchema` and never passed on.
+/// Escuta's, checked against `externalUtteranceOptionSchema` and never passed on.
 func externalEngineOptions(_ options: [PassthroughEngineOption], configPath: String) throws -> EngineOptions {
     guard options.contains(where: { $0.key == SegmenterOptionKey.segmenter }) else {
         return EngineOptions(engine: .external, resolved: [], passthrough: options)
@@ -53,7 +53,7 @@ func externalEngineOptions(_ options: [PassthroughEngineOption], configPath: Str
     }
     let passthrough = options.filter { option in !externalUtteranceOptionSchema.contains { $0.key == option.key } }
     if let mode = passthrough.first(where: { $0.key == ExternalEngineOptionKey.mode }) {
-        throw problem("vo sets --mode itself when segmenter is set.", mode)
+        throw problem("Escuta sets --mode itself when segmenter is set.", mode)
     }
     let engineOptions = EngineOptions(engine: .external, resolved: resolved, passthrough: passthrough)
     try checkSegmenterOptions(engineOptions, configPath: configPath)
@@ -66,7 +66,7 @@ private var externalUtteranceOptionsHelp: String {
         "  \(spec.key.padding(toLength: width, withPad: " ", startingAt: 0))  "
             + "\(spec.constraint), default \(spec.defaultValue). \(spec.summary)"
     }
-    return (["Options vo reads from engine external when segmenter is set:"] + lines).joined(separator: "\n")
+    return (["Options Escuta reads from engine external when segmenter is set:"] + lines).joined(separator: "\n")
 }
 
 extension EngineOptions {
@@ -100,11 +100,11 @@ func doctorExternalSegmenterModelReports(_ reports: [EngineOptionsReport]) -> [M
 
 // MARK: - Engine
 
-/// An external engine in utterance mode, the preset of a vo segmenter and
+/// An external engine in utterance mode, the preset of an Escuta segmenter and
 /// `ExternalUtteranceRecognizer`. Its name is the stream engine's, so the JSONL
 /// `engine` field does not depend on the mode.
 struct ExternalUtteranceEngine: UtteranceEngine {
-    /// Open schema, as in stream mode. `externalEngineOptions` reads vo's keys.
+    /// Open schema, as in stream mode. `externalEngineOptions` reads Escuta's keys.
     static var optionSchema: [EngineOptionSpec] { [] }
 
     let segmenter: any Segmenter
@@ -130,7 +130,7 @@ struct ExternalUtteranceRecognizer: UtteranceRecognizer {
     /// BCP-47, passed as `--lang`.
     let language: String
     let options: [PassthroughEngineOption]
-    /// Where the child's stderr lines and vo's warnings about its stdout go.
+    /// Where the child's stderr lines and Escuta's warnings about its stdout go.
     let log: @Sendable (Event) -> Void
     let engineName: String
     let children = ExternalEngineChildren()
@@ -165,7 +165,7 @@ struct ExternalUtteranceRecognizer: UtteranceRecognizer {
             executable: try resolveExternalEngineExecutable(command), arguments: arguments(channel: channel))
         if !children.insert(process) {
             // Shutdown already ran and would not see this child, which would then
-            // outlive vo. The session ends as for every child stopped by it.
+            // outlive Escuta. The session ends as for every child stopped by it.
             process.requestTermination()
             Task { await process.terminate(grace: ExternalEngine.terminationGrace) }
         }
@@ -178,11 +178,11 @@ struct ExternalUtteranceRecognizer: UtteranceRecognizer {
 
 /// One answer line of the command.
 private enum ExternalAnswer: Sendable {
-    /// The segment of the answer, nil for an empty text or a line vo cannot read.
+    /// The segment of the answer, nil for an empty text or a line Escuta cannot read.
     case answer(TranscriptSegment?)
 }
 
-/// The command stopped because vo asked it to (Ctrl-C), so its session ends quietly.
+/// The command stopped because Escuta asked it to (Ctrl-C), so its session ends quietly.
 private struct ExternalEngineStopped: Error {}
 
 /// State the stdout pump and the session share.
@@ -217,7 +217,7 @@ private final class ExternalSessionState: @unchecked Sendable {
         if now { ready() }
     }
 
-    /// vo closes stdin. True when stdout had already ended, so the command stopped
+    /// Escuta closes stdin. True when stdout had already ended, so the command stopped
     /// before its input ended.
     func closeStdin() -> Bool {
         lock.withLock {
@@ -231,10 +231,10 @@ private final class ExternalSessionState: @unchecked Sendable {
         lock.withLock { stdoutEndedEarly = !stdinClosed }
     }
 
-    /// stdout ended before vo closed stdin.
+    /// stdout ended before Escuta closed stdin.
     var endedBeforeStdinClosed: Bool { lock.withLock { stdoutEndedEarly } }
 
-    /// vo is about to send the next utterance. Returns its number from 1.
+    /// Escuta is about to send the next utterance. Returns its number from 1.
     func willSend() -> Int {
         lock.withLock {
             sent += 1
@@ -262,7 +262,7 @@ private final class ExternalSessionState: @unchecked Sendable {
 
 /// One channel's command. Each utterance goes to stdin as a JSON header line,
 /// `{"start":S,"end":E,"samples":N}`, followed by N samples of 16 kHz mono s16le, and
-/// the next answer line on stdout is its answer. vo sends an utterance only once the
+/// the next answer line on stdout is its answer. Escuta sends an utterance only once the
 /// previous one has its answer, which the contract allows but does not require.
 private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sendable {
     private let process: ExternalEngineProcess
@@ -321,7 +321,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
                     state.answerArrived()
                     log(.warning(
                         "engine-answer-unreadable",
-                        "\(engineName) on the \(channel.rawValue) channel wrote an answer vo cannot read, \(reason), so its utterance has no segment: \(linePreview(line))",
+                        "\(engineName) on the \(channel.rawValue) channel wrote an answer Escuta cannot read, \(reason), so its utterance has no segment: \(linePreview(line))",
                         hint: "Answer each utterance with one JSON object with a string text.",
                         channel: channel))
                     continuation.yield(.answer(nil))
@@ -338,7 +338,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         _ body: () async throws -> Void
     ) async throws {
         state.whenReady(ready)
-        // A command that stops while vo waits for speech would otherwise be noticed
+        // A command that stops while Escuta waits for speech would otherwise be noticed
         // only at the next utterance. Ending the input ends the session now.
         let watcher = Task { [stdoutPump, state] in
             await stdoutPump.value
@@ -368,7 +368,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
             }
             try await finish()
         } onCancel: {
-            // Signalled here, so the child gets SIGTERM even when vo exits before the
+            // Signalled here, so the child gets SIGTERM even when Escuta exits before the
             // session task runs again.
             process.requestTermination()
             Task { await process.terminate(grace: ExternalEngine.terminationGrace) }
@@ -432,7 +432,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
 
     /// Wait for the command to exit once it has stopped reading or answering. One that
     /// keeps running is stopped after `terminationGrace`, as `TextFilter` does, so the
-    /// session does not wait for it forever. `stoppedHere` is true when vo stopped it
+    /// session does not wait for it forever. `stoppedHere` is true when Escuta stopped it
     /// here, which is still a failure of the command.
     private func reap() async -> (status: Int32, stoppedHere: Bool) {
         let deadline = ContinuousClock.now + ExternalEngine.terminationGrace

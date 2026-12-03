@@ -1,8 +1,8 @@
 import ArgumentParser
 import Foundation
 
-/// The name before every stderr notice. Item B renames vo to escuta, and this is the
-/// one place that has to change for the notices.
+/// The name before every stderr notice, the command name. It is the one place that
+/// names the tool in the notices.
 let toolName = "escuta"
 
 /// Version of the stdout record shape. A reader checks it before it reads a record.
@@ -162,9 +162,9 @@ struct TraceGates: Sendable, Equatable {
 
 /// One stderr line of an event.
 enum StderrLine: Sendable, Equatable {
-    /// `vo: <level>: <message> [<code>]`.
+    /// `escuta: <level>: <message> [<code>]`.
     case notice(NoticeLevel, String, code: String)
-    /// A `escuta trace` line, shown only when its variable is set. Kept byte for byte,
+    /// An `escuta trace` line, shown only when its variable is set. Kept byte for byte,
     /// because the bench scripts and vo-dictate parse it.
     case trace(TraceGate, String)
     /// A child process's own stderr line with its prefix.
@@ -348,8 +348,8 @@ struct FileDescriptorEventOutput: EventOutput {
 
     init(descriptor: Int32 = STDOUT_FILENO) {
         self.descriptor = descriptor
-        // A reader that closed stdout (`vo --json | jq`, with jq stopped first) would
-        // raise SIGPIPE, which macOS sends to the process, and kill vo in the middle
+        // A reader that closed stdout (`escuta --json | jq`, with jq stopped first) would
+        // raise SIGPIPE, which macOS sends to the process, and kill Escuta in the middle
         // of its drain. With this flag the write fails with EPIPE instead.
         _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
     }
@@ -615,7 +615,7 @@ func errorReport(for error: Error) -> ErrorReport {
     case let reportable as ReportableError:
         return reportable.errorReport
     case let validation as ValidationError:
-        return ErrorReport(code: "invalid-arguments", message: validation.message, hint: "Run vo --help.")
+        return ErrorReport(code: "invalid-arguments", message: validation.message, hint: "Run escuta --help.")
     default:
         return ErrorReport(code: "unexpected-error", message: describeError(error))
     }

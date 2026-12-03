@@ -213,8 +213,8 @@ struct TextFilterLineTests {
     @Test func failureMessageNamesTheFilterAndItsStderr() {
         let withTail = AppError.textFilterFailed(filter: "fix.sh", reason: "exited with status 3", stderrTail: ["a", "b"])
         #expect(withTail.description == "Text filter fix.sh exited with status 3.\nIts last stderr lines:\n  a\n  b")
-        let without = AppError.textFilterFailed(filter: "fix.sh", reason: "answered id 7 where vo expected id 0", stderrTail: [])
-        #expect(without.description == "Text filter fix.sh answered id 7 where vo expected id 0. It wrote nothing to stderr.")
+        let without = AppError.textFilterFailed(filter: "fix.sh", reason: "answered id 7 where Escuta expected id 0", stderrTail: [])
+        #expect(without.description == "Text filter fix.sh answered id 7 where Escuta expected id 0. It wrote nothing to stderr.")
     }
 }
 
@@ -364,7 +364,7 @@ struct TextFilterProcessTests {
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
         let error = await thrownError { try await filter.filter(filterSegment("x"), commit: { _ in }) }
-        #expect(failureReason(error) == "answered id 7 where vo expected id 0")
+        #expect(failureReason(error) == "answered id 7 where Escuta expected id 0")
     }
 
     @Test func answerWithoutASegmentFails() async throws {
@@ -417,7 +417,7 @@ struct TextFilterProcessTests {
         // Without the kill the waiting segment and the session never end either, so
         // the test stops here.
         try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")
-        // SIGTERM alone did not stop it, so vo waited the grace before the kill.
+        // SIGTERM alone did not stop it, so Escuta waited the grace before the kill.
         #expect(ContinuousClock.now - started >= .seconds(1.9))
         #expect(processIsGone(pid))
         #expect(await thrownError { try await waiting.value } is CancellationError)
@@ -847,7 +847,7 @@ private actor DrainOutcome {
 
 @Suite("Park path after Ctrl-C")
 struct ParkPathTests {
-    /// vo stopping the run is not reported, a real failure is.
+    /// Escuta stopping the run is not reported, a real failure is.
     @Test func cancellationIsNotReported() {
         #expect(errorToReportWhileParked(nil) == nil)
         #expect(errorToReportWhileParked(CancellationError()) == nil)

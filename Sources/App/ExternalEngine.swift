@@ -3,16 +3,16 @@ import Foundation
 import Darwin
 
 /// Transcription engine that runs a user-supplied command, one child process per
-/// channel, under vo's external engine contract.
+/// channel, under Escuta's external engine contract.
 ///
-/// vo starts `<cmd> --channel mic|speaker|file --lang <bcp47> [--<key> <value>]...`, with
+/// Escuta starts `<cmd> --channel mic|speaker|file --lang <bcp47> [--<key> <value>]...`, with
 /// `--lang und` when `--src` is not given and one `--key value` per passthrough option.
 /// Its stdin carries 16 kHz mono signed 16-bit little-endian PCM, continuous. The first
 /// sample is time 0 of the engine input timeline, which the pipeline pads to the session
 /// start (live) or the file start, so segment times need no offset. Its stdout carries
 /// one JSON object per line, `{"start": s, "end": s, "text": "...", "lang": "pt-BR",
 /// "confidence": 0.9}` with `lang` and `confidence` optional, and optionally one
-/// `{"ready":true}` line once the model is loaded. Its stderr is logs, forwarded to vo's
+/// `{"ready":true}` line once the model is loaded. Its stderr is logs, forwarded to Escuta's
 /// stderr as `[engine <channel>] <line>`. It exits 0 after flushing once stdin closes,
 /// and non-zero on a fatal error.
 struct ExternalEngine: TranscriptionEngine {
@@ -30,7 +30,7 @@ struct ExternalEngine: TranscriptionEngine {
     /// BCP-47, passed as `--lang`.
     let language: String
     let options: [PassthroughEngineOption]
-    /// Where the child's stderr lines and vo's warnings about its stdout go.
+    /// Where the child's stderr lines and Escuta's warnings about its stdout go.
     let log: @Sendable (Event) -> Void
     private let children = ExternalEngineChildren()
 
@@ -52,7 +52,7 @@ struct ExternalEngine: TranscriptionEngine {
         ["--channel", channel.rawValue, "--lang", language] + options.flatMap { ["--\($0.key)", $0.value] }
     }
 
-    /// The command. vo downloads nothing for an external engine, which loads its own
+    /// The command. Escuta downloads nothing for an external engine, which loads its own
     /// model after it starts, in `transcribe`.
     var dependencies: [any Dependency] { [ExternalCommand(command: command)] }
 
@@ -87,7 +87,7 @@ struct ExternalEngine: TranscriptionEngine {
             }
             guard children.insert(process) else {
                 // Shutdown already ran and would not see this child, which would then
-                // outlive vo. The stream stays open, as for every child stopped by it.
+                // outlive Escuta. The stream stays open, as for every child stopped by it.
                 process.requestTermination()
                 Task { await process.terminate(grace: ExternalEngine.terminationGrace) }
                 return
@@ -100,7 +100,7 @@ struct ExternalEngine: TranscriptionEngine {
             events.onTermination = { _ in
                 session.cancel()
                 // Signalled here rather than in the task below, so the child gets SIGTERM
-                // even when vo exits before that task runs.
+                // even when Escuta exits before that task runs.
                 process.requestTermination()
                 Task { await process.terminate(grace: ExternalEngine.terminationGrace) }
             }
@@ -142,7 +142,7 @@ private func runExternalEngineSession(
         case .malformed(let reason):
             log(.warning(
                 "engine-line-skipped",
-                "\(name) on the \(channel.rawValue) channel wrote a stdout line vo skipped, \(reason): \(linePreview(line))",
+                "\(name) on the \(channel.rawValue) channel wrote a stdout line Escuta skipped, \(reason): \(linePreview(line))",
                 hint: "Each stdout line must be a JSON object with a string text.",
                 channel: channel))
         }
@@ -378,9 +378,9 @@ final class ExternalEngineProcess: @unchecked Sendable {
 
     /// Start `executable` with `arguments`.
     ///
-    /// The child gets a clean signal mask and default dispositions, because vo runs this
+    /// The child gets a clean signal mask and default dispositions, because Escuta runs this
     /// from a dispatch worker with signals blocked and ignores SIGINT itself. It runs in
-    /// its own process group, so a terminal Ctrl-C reaches only vo, which then stops the
+    /// its own process group, so a terminal Ctrl-C reaches only Escuta, which then stops the
     /// child through `terminate`, and a group signal also reaches whatever the command
     /// started. It inherits no descriptor but its three pipes, so one channel's child
     /// cannot hold another channel's stdin open.
@@ -427,8 +427,8 @@ final class ExternalEngineProcess: @unchecked Sendable {
             for fd in [stdinPipe[1], stdoutPipe[0], stderrPipe[0]] { close(fd) }
             throw AppError.externalEngineStartFailed(path: executable, reason: String(cString: strerror(rc)))
         }
-        // A child that dies while vo writes its stdin would otherwise raise SIGPIPE,
-        // which kills vo. The write fails with EPIPE instead, and the exit is reported.
+        // A child that dies while Escuta writes its stdin would otherwise raise SIGPIPE,
+        // which kills Escuta. The write fails with EPIPE instead, and the exit is reported.
         _ = fcntl(stdinPipe[1], F_SETNOSIGPIPE, 1)
         for fd in [stdinPipe[1], stdoutPipe[0], stderrPipe[0]] { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
 
@@ -473,7 +473,7 @@ final class ExternalEngineProcess: @unchecked Sendable {
 
     var hasExited: Bool { lock.withLock { waitStatus != nil } }
 
-    /// vo asked the child to stop, so its exit is not a failure.
+    /// Escuta asked the child to stop, so its exit is not a failure.
     var terminationRequested: Bool { lock.withLock { terminating } }
 
     /// Mark the child as stopping and send SIGTERM to its process group. Returns at once.

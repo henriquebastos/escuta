@@ -28,7 +28,7 @@ func runListen(
 ) async throws {
     let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
-    // `-` names stdin, as in ffmpeg, so any decoder can pipe its audio into vo.
+    // `-` names stdin, as in ffmpeg, so any decoder can pipe its audio into Escuta.
     let stdinCarriesAudio = input == "-"
     if let input {
         // --input is mutually exclusive with the live-capture switches. Each combination
@@ -89,13 +89,13 @@ func runListen(
         assignments: engineOptionAssignments
     )
 
-    // Claim vo's own TCC identity before touching audio, so the Microphone / Speech
-    // / Audio Recording grants attach to vo rather than the launching terminal. Done
+    // Claim Escuta's own TCC identity before touching audio, so the Microphone / Speech
+    // / Audio Recording grants attach to Escuta rather than the launching terminal. Done
     // after the flag combination is known valid so an invalid run errors without
     // spawning. On a release build this re-execs and never returns here; the
     // disclaimed child resumes below. On a plain `swift build` (no embedded
-    // Info.plist) it is a no-op and vo keeps the terminal's identity.
-    // File mode still re-execs because the Speech Recognition grant attaches to vo
+    // Info.plist) it is a no-op and Escuta keeps the terminal's identity.
+    // File mode still re-execs because the Speech Recognition grant attaches to Escuta
     // (the file path bypasses mic / audio-recording grants but the Speech framework
     // still checks Speech Recognition).
     Responsibility.reexecAsResponsibleProcess()
@@ -311,7 +311,7 @@ func runListen(
     // SIGTERM drains as Ctrl-C does, so a process manager (or the re-exec launcher,
     // which forwards both) gets the last sentence and the `end` record too.
     let signalSources = hooks.installInterruptHandler { signalNumber in
-            // A terminal Ctrl-C reaches vo and its re-exec launcher, which forwards
+            // A terminal Ctrl-C reaches Escuta and its re-exec launcher, which forwards
             // it, so one press arrives twice within a few milliseconds.
             guard interrupts.accept(signalNumber) else { return }
             Task {
@@ -423,8 +423,8 @@ struct RunHooks: Sendable {
 }
 
 /// Drops the echo of one interrupt. The re-exec launcher forwards SIGINT and SIGTERM so
-/// that a signal to it drains too, and a terminal Ctrl-C or a group kill (`pkill vo`,
-/// where both processes are named vo) also reaches vo directly. So one interrupt can
+/// that a signal to it drains too, and a terminal Ctrl-C or a group kill (`pkill escuta`,
+/// where both processes are named escuta) also reaches Escuta directly. So one interrupt can
 /// arrive twice within a few milliseconds. A signal counts again only `echoWindow` after
 /// the last one of the same number that counted, which is shorter than a person presses
 /// twice. A rejected echo does not restart the window, so repeated presses still get
@@ -815,7 +815,7 @@ private func printSummary(count: Int, duration: TimeInterval) {
     print("\(count) utterances in \(mins)m \(secs)s")
 }
 
-/// The run error that the park path after a Ctrl-C reports. vo stopping the run is not
+/// The run error that the park path after a Ctrl-C reports. Escuta stopping the run is not
 /// a failure, and it reaches the run as `CancellationError` (a text filter stopped after
 /// the drain timed out resumes the segment that waited with it).
 func errorToReportWhileParked(_ error: Error?) -> Error? {

@@ -196,7 +196,7 @@ extension EngineKind {
         }
     }
 
-    /// The engine takes any key and leaves checking it to its command, which vo knows
+    /// The engine takes any key and leaves checking it to its command, which Escuta knows
     /// nothing about. Its schema stays empty.
     var passesOptionsThrough: Bool { self == .external }
 }
@@ -222,7 +222,7 @@ func resolveEngineOptions(
     assignments: [String]
 ) throws -> EngineOptions {
     if engine.passesOptionsThrough {
-        // The segmenter and its endpointing keys are vo's, the rest the command's.
+        // The segmenter and its endpointing keys are Escuta's, the rest the command's.
         return try externalEngineOptions(
             try resolvePassthroughOptions(engine: engine, configFile: configFile, assignments: assignments),
             configPath: configFile.path
@@ -280,18 +280,18 @@ private func resolvePassthroughOptions(
     return options
 }
 
-/// Keys vo sets itself on the command line of an external engine.
+/// Keys Escuta sets itself on the command line of an external engine.
 private let reservedPassthroughKeys: Set<String> = ["channel", "lang"]
 
 /// Why `key` cannot become `--key` on an engine's command line, or nil when it can.
 private func passthroughKeyProblem(_ key: String) -> String? {
     if key.isEmpty { return "the key is empty." }
-    if key.hasPrefix("-") { return "write the key without leading dashes, vo adds \"--\"." }
+    if key.hasPrefix("-") { return "write the key without leading dashes, Escuta adds \"--\"." }
     if key.contains(where: { $0.isWhitespace || $0 == "=" }) {
         return "the key \"\(key)\" contains a space or \"=\"."
     }
     if reservedPassthroughKeys.contains(key) {
-        return "vo sets --\(key) itself, from the channel and --src."
+        return "Escuta sets --\(key) itself, from the channel and --src."
     }
     return nil
 }
@@ -374,7 +374,7 @@ func engineConfigFilePath(environment: [String: String], homeDirectory: String) 
 /// {"<key>": <value>}}}`.
 ///
 /// Other top-level keys are ignored, so a later section can be added without breaking an
-/// older vo that reads the same file.
+/// older Escuta that reads the same file.
 struct EngineConfigFile {
     let path: String
     let exists: Bool

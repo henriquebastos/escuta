@@ -5,7 +5,7 @@ import Testing
 @Suite("Closed stdout", .serialized)
 struct ClosedStdoutTests {
     /// A reader that closed the pipe gets nothing more, and the reporter still finishes.
-    /// SIGPIPE keeps its default action meanwhile, as in vo, so a write that raised it
+    /// SIGPIPE keeps its default action meanwhile, as in Escuta, so a write that raised it
     /// would end the test process.
     @Test func aClosedReaderEndsTheWritesWithoutSIGPIPE() throws {
         var fds: [Int32] = [0, 0]

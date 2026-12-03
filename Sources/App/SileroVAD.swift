@@ -6,8 +6,8 @@ import FluidAudio
 /// model. Moving it is a model change that needs the bench rerun.
 let sileroModelRevision = "b419383c55c110e2c9271fa6ee0ea83d03c70d96"
 
-/// The Silero cache folder, for `vo --doctor`. `ModelHub` requires FluidAudio's 256 ms
-/// model in the same folder as the 32 ms one vo loads. Both VAD engines load it.
+/// The Silero cache folder, for `escuta --doctor`. `ModelHub` requires FluidAudio's 256 ms
+/// model in the same folder as the 32 ms one Escuta loads. Both VAD engines load it.
 let sileroCachedModel = CachedModelSpec(
     name: "Silero VAD v6.0, 32 ms windows",
     format: "Core ML",
@@ -23,7 +23,7 @@ let sileroCachedModel = CachedModelSpec(
 /// does, so pauses under about half a second vanish and natural speech runs into the
 /// forced cut (docs/bench/parakeet-endpointing.md). The 32 ms model from the same
 /// repository keeps them. `VadManager` pads every chunk to 4096 samples, so it cannot
-/// feed this model, and vo calls Core ML directly. The actor serializes predictions on
+/// feed this model, and Escuta calls Core ML directly. The actor serializes predictions on
 /// the shared model, as `VadManager` does.
 actor SileroWindowModel {
     static let fileName = "silero-vad-unified-v6.0.0.mlmodelc"
@@ -115,7 +115,7 @@ let sileroWindowSeconds = Double(SileroWindowModel.windowSize) / Double(VadManag
 /// noise, the first half second of moderate room-recorded speech scores 0.01 to 0.4
 /// instead of 0.7, under `vad-threshold`, so the first words of the utterance were
 /// lost. The official ONNX v6.0 model scores the same, so this is the model and not
-/// vo's state handling. v6.2 damps less, but no 32 ms Core ML model of it exists. A
+/// Escuta's state handling. v6.2 damps less, but no 32 ms Core ML model of it exists. A
 /// fresh state after a short silence scores the onset as one after a second of
 /// silence does, the case the endpointing was calibrated on, since no pause in the
 /// corpus reaches two seconds (docs/bench/parakeet-endpointing.md).
@@ -180,7 +180,7 @@ private func pinSileroRevision() {
 struct SileroModel: Dependency {
     let name = "Silero VAD"
 
-    /// The check `vo --doctor` makes. A warm pinned cache loads without any request.
+    /// The check `escuta --doctor` makes. A warm pinned cache loads without any request.
     func check() async throws -> Bool {
         // The engine only labels the report, so any VAD engine gives the same status.
         inspectCachedModel(sileroCachedModel, engine: .parakeet).status == .installed

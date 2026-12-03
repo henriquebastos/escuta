@@ -108,7 +108,7 @@ private struct WhisperChannelRecognizer: ChannelRecognizer {
     }
 }
 
-/// One Whisper model of argmaxinc/whisperkit-coreml that vo offers.
+/// One Whisper model of argmaxinc/whisperkit-coreml that Escuta offers.
 struct WhisperKitModel: Sendable, Equatable {
     /// The `model` option value, the repository folder without `openai_whisper-`.
     let id: String
@@ -137,8 +137,8 @@ struct WhisperKitModel: Sendable, Equatable {
     }
 }
 
-/// The Hugging Face commit vo loads Whisper models from. WhisperKit fetches `main`
-/// and its own download takes no revision, so vo fetches the files itself. Moving it is
+/// The Hugging Face commit Escuta loads Whisper models from. WhisperKit fetches `main`
+/// and its own download takes no revision, so Escuta fetches the files itself. Moving it is
 /// a model change that needs the bench rerun.
 let whisperKitModelRepository = HubRepoSnapshot(
     repo: "argmaxinc/whisperkit-coreml", revision: "0f63a7800b00dd0226abd051b906c246e1907482")
@@ -177,7 +177,7 @@ let whisperModelRequiredFiles: [String] = ["MelSpectrogram", "AudioEncoder", "Te
     ["coremldata.bin", "model.mil", "weights/weight.bin"].map { "\(name).mlmodelc/\($0)" }
 }
 
-/// A Whisper model folder holds the three Core ML models WhisperKit loads. vo renames a
+/// A Whisper model folder holds the three Core ML models WhisperKit loads. Escuta renames a
 /// folder into place only once all its files are linked, so this also catches a folder
 /// another tool left half done.
 func whisperModelFolderIsComplete(_ folder: URL) -> Bool {
@@ -192,7 +192,7 @@ func missingFiles(_ files: [String], in folder: URL) -> [String] {
 
 // MARK: - Doctor
 
-/// The Whisper model and its tokenizer as `vo --doctor` reports them, from the pinned
+/// The Whisper model and its tokenizer as `escuta --doctor` reports them, from the pinned
 /// snapshots in the Hub cache at `hub`. It only reads, so it never downloads.
 func whisperKitModelReports(model: WhisperKitModel, hub: URL) -> [ModelReport] {
     [
@@ -367,7 +367,7 @@ final class WhisperRecognizer: @unchecked Sendable {
     }
 }
 
-/// How vo asks WhisperKit to decode one utterance.
+/// How Escuta asks WhisperKit to decode one utterance.
 func whisperDecodingOptions(language: String?) -> DecodingOptions {
     DecodingOptions(
         task: .transcribe,

@@ -93,7 +93,7 @@ final class MicCapture: @unchecked Sendable {
             } catch {
                 report(.warning(
                     "voice-processing-unavailable",
-                    "Voice processing is unavailable on mic input, so vo continues without echo cancellation (\(error.localizedDescription)).",
+                    "Voice processing is unavailable on mic input, so Escuta continues without echo cancellation (\(error.localizedDescription)).",
                     channel: .mic))
             }
         }
@@ -177,7 +177,7 @@ final class MicCapture: @unchecked Sendable {
 
 /// System audio (speaker) capture using Core Audio process taps (macOS 14.4+).
 /// Requires the Audio Recording TCC permission, not Screen Recording: ScreenCaptureKit
-/// would force a screen-capture grant even though vo only ever wanted the audio.
+/// would force a screen-capture grant even though Escuta only ever wanted the audio.
 final class SpeakerCapture: @unchecked Sendable {
     let stream: AsyncStream<TimedBuffer>
     /// Invoked once if the default output device changes out from under the aggregate.
@@ -234,7 +234,7 @@ final class SpeakerCapture: @unchecked Sendable {
         if speakerApps != nil {
             tapDescription = speakerAppTapDescription(objects: tapped.map(\.object), uuid: UUID())
         } else {
-            // Global system-output tap. vo never plays audio, so there is nothing of
+            // Global system-output tap. Escuta never plays audio, so there is nothing of
             // our own to exclude from the mix. A live simulation excludes the player that
             // stands in for the user's voice, so its audio reaches only the mic.
             tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: tapExcludedProcesses())
@@ -428,7 +428,7 @@ private final class TappedPIDs: @unchecked Sendable {
 private func speakerAppTapDescription(objects: [AudioObjectID], uuid: UUID) -> CATapDescription {
     let description = CATapDescription(stereoMixdownOfProcesses: objects)
     // Restore adds any new process with a tapped bundle ID, from any app, so a tap of
-    // Safari's WebKit GPU process would also take Mail's. vo follows the processes itself.
+    // Safari's WebKit GPU process would also take Mail's. Escuta follows the processes itself.
     description.isProcessRestoreEnabled = false
     description.uuid = uuid
     description.muteBehavior = .unmuted
@@ -438,7 +438,7 @@ private func speakerAppTapDescription(objects: [AudioObjectID], uuid: UUID) -> C
 
 /// Sets a live tap's description. A description read back from the tap carries the
 /// bundle IDs Core Audio filled in, and setting it again added an idle process of another
-/// Chrome, so vo always sets a description it built.
+/// Chrome, so Escuta always sets a description it built.
 private func setTapDescription(_ tap: AudioObjectID, _ description: CATapDescription) -> OSStatus {
     var address = globalPropertyAddress(kAudioTapPropertyDescription)
     return withUnsafePointer(to: description as CFTypeRef) {
@@ -711,7 +711,7 @@ private func tapExcludedProcesses() -> [AudioObjectID] {
             report(.warning(
                 "tap-exclude-pid-unknown",
                 "ESCUTA_TAP_EXCLUDE_PIDS: pid \(pid) has no audio process object, so it is not excluded.",
-                hint: "Start the player before vo.",
+                hint: "Start the player before Escuta.",
                 channel: .speaker))
             return nil
         }

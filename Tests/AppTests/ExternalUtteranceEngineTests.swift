@@ -222,7 +222,7 @@ struct ExternalUtteranceOptionsTests {
         #expect(makeExternalEngine(command: "/bin/sh", language: "und", options: resolved) is ExternalEngine)
     }
 
-    /// With a segmenter, it and the endpointing keys are vo's, parsed by type, and only
+    /// With a segmenter, it and the endpointing keys are Escuta's, parsed by type, and only
     /// the other keys reach the command.
     @Test func aSegmenterMakesTheEndpointingKeysVos() throws {
         let resolved = try resolve(["segmenter=silero", "min-silence=0.4", "beam=4", "asr=whisper"])
@@ -256,7 +256,7 @@ struct ExternalUtteranceOptionsTests {
         #expect(resolved.passthrough == options([("asr", "whisper")], source: .config))
     }
 
-    /// A value out of range, an unknown segmenter and `mode` fail with the options vo
+    /// A value out of range, an unknown segmenter and `mode` fail with the options Escuta
     /// reads, from the CLI as a usage error and from the file as a config error.
     @Test func badValuesAreRefused() throws {
         func cliMessage(_ assignments: [String]) -> String? {
@@ -271,11 +271,11 @@ struct ExternalUtteranceOptionsTests {
         }
         let range = try #require(cliMessage(["segmenter=silero", "max-utterance=40"]))
         #expect(range.hasPrefix("--engine-option max-utterance=40: max-utterance takes a number from 1 to 29, got 40."))
-        #expect(range.contains("Options vo reads from engine external when segmenter is set:"))
+        #expect(range.contains("Options Escuta reads from engine external when segmenter is set:"))
         #expect(cliMessage(["segmenter=webrtc"])?.hasPrefix(
             "--engine-option segmenter=webrtc: segmenter takes one of silero, energy, got \"webrtc\".") == true)
         #expect(cliMessage(["segmenter=silero", "mode=stream"])?.hasPrefix(
-            "--engine-option mode=stream: vo sets --mode itself when segmenter is set.") == true)
+            "--engine-option mode=stream: Escuta sets --mode itself when segmenter is set.") == true)
         #expect(cliMessage(["segmenter=silero", "max-utterance=29", "cut-lookback=5"]) == nil)
 
         #expect(throws: AppError.self) {
@@ -294,11 +294,11 @@ struct ExternalUtteranceOptionsTests {
             Issue.record("mode beside segmenter in the config file was accepted")
         } catch AppError.invalidConfigFile(let path, let reason) {
             #expect(path == "/tmp/escuta-test-config.json")
-            #expect(reason.hasPrefix("engine external: vo sets --mode itself when segmenter is set."))
+            #expect(reason.hasPrefix("engine external: Escuta sets --mode itself when segmenter is set."))
         }
     }
 
-    /// `--doctor` reports vo's options apart from the ones that pass through.
+    /// `--doctor` reports Escuta's options apart from the ones that pass through.
     @Test func doctorReportsBothKinds() throws {
         let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/escuta-test-config.json")
         let reports = engineOptionsReports(
@@ -444,7 +444,7 @@ struct ExternalUtteranceProcessTests {
 
         #expect(outcome.error == nil)
         #expect(outcome.readyCount == 1)
-        // A speech boundary is vo's own and may come first. Of the command's events,
+        // A speech boundary is Escuta's own and may come first. Of the command's events,
         // .ready is first.
         let fromCommand = outcome.events.filter { if case .speech = $0 { false } else { true } }
         if case .ready = fromCommand.first {} else { Issue.record("first event is not .ready") }
@@ -610,7 +610,7 @@ struct ExternalUtteranceProcessTests {
         #expect(outcome.failureReason == "exited with status 3 before it answered utterance 1")
     }
 
-    /// A command that stops while vo waits for speech ends the live session at once,
+    /// A command that stops while Escuta waits for speech ends the live session at once,
     /// not at the next utterance.
     @Test func anEarlyExitEndsALiveSessionAtOnce() async throws {
         let script = try Script("echo bye >&2\nexit 0")
@@ -620,7 +620,7 @@ struct ExternalUtteranceProcessTests {
         #expect(outcome.failureReason == "exited with status 0 before its input ended")
     }
 
-    /// A line vo cannot read is the answer it was meant to be, with a warning, so the
+    /// A line Escuta cannot read is the answer it was meant to be, with a warning, so the
     /// later answers stay with their utterances.
     @Test func anUnreadableAnswerKeepsTheOrder() async throws {
         let script = try Script(recordLoop(#"""
@@ -634,7 +634,7 @@ struct ExternalUtteranceProcessTests {
         #expect(outcome.error == nil)
         #expect(outcome.texts == ["u2"])
         #expect(logs.all == [
-            "external:fake-engine on the file channel wrote an answer vo cannot read, it is not JSON, so its utterance has no segment: not json",
+            "external:fake-engine on the file channel wrote an answer Escuta cannot read, it is not JSON, so its utterance has no segment: not json",
         ])
     }
 

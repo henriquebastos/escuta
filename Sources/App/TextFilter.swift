@@ -4,14 +4,14 @@ import Darwin
 /// The child process of `--text-filter CMD`. One runs for the whole run, and it can
 /// change or drop each finalized segment before translation and output.
 ///
-/// vo writes one JSON line per segment to the command's stdin,
+/// Escuta writes one JSON line per segment to the command's stdin,
 /// `{"id":N,"channel":"mic","lang":"en-US","text":"...","audio":{"start":S,"end":E}}`,
 /// with `audio` only when the segment has a span. The command answers each line with one
 /// line, `{"id":N,"text":"..."}`, in the same order. An empty text drops the segment.
-/// Its stderr lines go to vo's stderr as `[text-filter] <line>`. Any other answer, or an
-/// exit before vo closed its stdin, fails the run with `AppError.textFilterFailed`.
+/// Its stderr lines go to Escuta's stderr as `[text-filter] <line>`. Any other answer, or an
+/// exit before Escuta closed its stdin, fails the run with `AppError.textFilterFailed`.
 ///
-/// The filter answers in the order vo wrote, which is one order across the channels, so
+/// The filter answers in the order Escuta wrote, which is one order across the channels, so
 /// `commit` runs in that order, one segment at a time. The caller assigns `seq` inside
 /// `commit`, which keeps `seq` contiguous when a segment is dropped and keeps the commit
 /// order of the renderer.
@@ -115,7 +115,7 @@ final class TextFilter: @unchecked Sendable {
                 let refusal: Error? = lock.withLock {
                     if let failure { return failure }
                     if ticket.cancelled { return CancellationError() }
-                    // Closed input or an ended filter only happen while vo shuts down.
+                    // Closed input or an ended filter only happen while Escuta shuts down.
                     guard let lines, !inputClosed, !ended else { return CancellationError() }
                     let id = nextID
                     nextID += 1
@@ -231,7 +231,7 @@ final class TextFilter: @unchecked Sendable {
 
         let (inputClosed, firstUnanswered) = lock.withLock { (self.inputClosed, pending.first?.id) }
         if process.terminationRequested && !stoppedByVo {
-            // vo stopped it (shutdown, or a failure already reported).
+            // Escuta stopped it (shutdown, or a failure already reported).
             end(throwing: nil)
         } else if stoppedByVo && (!inputClosed || firstUnanswered != nil) {
             end(throwing: filterFailure("closed its stdout before its input ended"))
@@ -264,7 +264,7 @@ final class TextFilter: @unchecked Sendable {
                 return .failure(filterFailure("answered id \(id) while no segment waited for an answer"))
             }
             guard head.id == id else {
-                return .failure(filterFailure("answered id \(id) where vo expected id \(head.id)"))
+                return .failure(filterFailure("answered id \(id) where Escuta expected id \(head.id)"))
             }
             return .success(pending.removeFirst())
         }

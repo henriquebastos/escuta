@@ -6,7 +6,7 @@ import Darwin
 /// Wall-clock + audio-stream timing metadata attached to a finalized chunk.
 struct ChunkTiming: Sendable {
     /// Wall-clock instant the chunk represents. For live channels (.mic / .spk)
-    /// this is when the pipeline received the finalized result. For .file (vo
+    /// this is when the pipeline received the finalized result. For .file (escuta
     /// --input) it is anchored to the file's own timeline (local-TZ
     /// 1970-01-01T00:00:00 + audio.start), so two runs of the same file in the
     /// same local timezone produce the same value.
@@ -247,7 +247,7 @@ actor StreamRenderer: Renderer {
 
     private func emitSourceOnly(channel: AudioChannel, seq: Int, source: String, timing: ChunkTiming, confidence: ChunkConfidence?, srcLangOverride: String?) {
         // Skip the JSONSerialization unless someone is going to consume it. In TTY
-        // mode with no transcript sink (e.g. `vo < /dev/null` where stdout is a TTY
+        // mode with no transcript sink (e.g. `escuta < /dev/null` where stdout is a TTY
         // but stdin isn't, so SessionLog is never opened) the serialized bytes
         // would just be thrown away.
         let record: Event? = needsRecord

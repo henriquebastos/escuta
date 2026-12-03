@@ -36,7 +36,7 @@ struct AudioProcessReport: Sendable {
         /// The app name as given, when `--speaker-app` got a name.
         let name: String?
         let installed: Bool
-        /// The pids a run started now would tap, vo itself left out.
+        /// The pids a run started now would tap, Escuta itself left out.
         let pids: [pid_t]
     }
 
@@ -216,7 +216,7 @@ private func printDoctorText(_ r: DoctorReport) {
     if r.osCompatible {
         ok("macOS \(r.osVersion) (≥ 26 required)")
     } else {
-        fail("macOS \(r.osVersion) is too old; vo requires macOS 26+.")
+        fail("macOS \(r.osVersion) is too old; Escuta requires macOS 26+.")
     }
     ok("Hostname: \(r.hostname)")
 
@@ -258,8 +258,8 @@ private func printDoctorText(_ r: DoctorReport) {
             if engine.options.isEmpty {
                 info("  every option passes to the command as --key value")
             } else {
-                // In utterance mode vo reads the segmenter and its endpointing keys.
-                info("  vo reads these options, and the others pass to the command as --key value")
+                // In utterance mode Escuta reads the segmenter and its endpointing keys.
+                info("  Escuta reads these options, and the others pass to the command as --key value")
                 printResolvedOptions(engine.options)
             }
             let keyWidth = engine.passthrough.map(\.key.count).max() ?? 0
@@ -301,7 +301,7 @@ private func printDoctorText(_ r: DoctorReport) {
     printAudioProcesses(r.audioProcesses)
 
     section("TCC permissions (best effort)")
-    info("vo cannot directly query TCC. On first run it will prompt for:")
+    info("Escuta cannot directly query TCC. On first run it will prompt for:")
     info("  - Microphone")
     info("  - Speech Recognition")
     info("  - Audio Recording (Core Audio process tap for the speaker channel)")
@@ -309,7 +309,7 @@ private func printDoctorText(_ r: DoctorReport) {
 
     section("Summary")
     if r.osCompatible {
-        ok("Ready to run `vo`.")
+        ok("Ready to run `escuta`.")
     } else {
         fail("OS not compatible.")
     }
@@ -325,7 +325,7 @@ private func printAudioProcesses(_ report: AudioProcessReport) {
     if report.responsibleLookup {
         ok("\(report.processes.count) processes have Core Audio objects. --speaker-app takes a bundle ID from the bundle or app column.")
     } else {
-        warn("vo cannot tell which app a helper belongs to on this macOS, so --speaker-app matches only the bundle column.")
+        warn("Escuta cannot tell which app a helper belongs to on this macOS, so --speaker-app matches only the bundle column.")
     }
     let bundleWidth = max(report.processes.map { $0.bundleID.count }.max() ?? 0, 6)
     let pidWidth = max(report.processes.map { String($0.pid).count }.max() ?? 0, 3)

@@ -226,7 +226,7 @@ struct ParakeetEngineTests {
         return probabilities.indices.filter { reset.shouldReset(after: probabilities[$0]) }
     }
 
-    /// Both repositories vo downloads from are pinned to a full commit hash, never a
+    /// Both repositories Escuta downloads from are pinned to a full commit hash, never a
     /// branch, so FluidAudio's file URLs resolve that commit.
     @Test func modelRevisionsPinBothRepositoriesToCommits() throws {
         #expect(Set(parakeetModelRevisions.keys) == [Repo.parakeetV3.remotePath, Repo.vad.remotePath])

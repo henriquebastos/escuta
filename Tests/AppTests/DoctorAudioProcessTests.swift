@@ -6,11 +6,11 @@ private let idleChrome = AudioProcess(pid: 9, bundleID: "com.google.Chrome", res
 private let chromeAudio = AudioProcess(pid: 12, bundleID: "com.google.Chrome.helper", responsiblePID: 9, responsibleBundleID: "com.google.Chrome", isRunningOutput: true, isRunningInput: false)
 private let safariGPU = AudioProcess(pid: 20, bundleID: "com.apple.WebKit.GPU", responsiblePID: 19, responsibleBundleID: "com.apple.Safari", isRunningOutput: true, isRunningInput: false)
 private let say = AudioProcess(pid: 30, bundleID: "", responsiblePID: nil, responsibleBundleID: "", isRunningOutput: false, isRunningInput: true)
-private let vo = AudioProcess(pid: 40, bundleID: "", responsiblePID: 9, responsibleBundleID: "com.google.Chrome", isRunningOutput: false, isRunningInput: false)
+private let ownProcess = AudioProcess(pid: 40, bundleID: "", responsiblePID: 9, responsibleBundleID: "com.google.Chrome", isRunningOutput: false, isRunningInput: false)
 
 private func report(speakerApps: [SpeakerAppTarget]) -> AudioProcessReport {
     AudioProcessReport(
-        processes: [say, safariGPU, idleChrome, vo, chromeAudio],
+        processes: [say, safariGPU, idleChrome, ownProcess, chromeAudio],
         responsibleLookup: true,
         speakerApps: speakerApps,
         excluded: [30, 40],
@@ -65,7 +65,7 @@ struct DoctorAudioProcessTests {
         #expect(apps.map { $0["bundleID"] as? String } == ["com.google.Chrome", "com.apple.Safari", "com.example.Missing"])
         #expect(apps[0]["name"] as? String == "Google Chrome")
         #expect(apps[1]["name"] is NSNull)
-        // vo itself (pid 40) is charged to Chrome here but never tapped.
+        // Escuta itself (pid 40) is charged to Chrome here but never tapped.
         #expect(apps[0]["pids"] as? [Int] == [9, 12])
         #expect(apps[1]["pids"] as? [Int] == [20])
         #expect(apps[2]["pids"] as? [Int] == [])

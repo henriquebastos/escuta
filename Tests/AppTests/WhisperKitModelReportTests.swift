@@ -33,7 +33,7 @@ private struct Hub {
 
 private let small = WhisperKitModel.named("small")!
 
-@Suite("WhisperKit models for vo --doctor")
+@Suite("WhisperKit models for escuta --doctor")
 struct WhisperKitModelReportTests {
     @Test func emptyCacheReportsBothAsNotInstalledAtTheirPinnedPaths() {
         let hub = Hub()

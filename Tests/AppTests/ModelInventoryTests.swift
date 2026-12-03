@@ -35,7 +35,7 @@ private struct CacheFolder {
     }
 }
 
-@Suite("Model inventory for vo --doctor")
+@Suite("Model inventory for escuta --doctor")
 struct ModelInventoryTests {
     @Test func byteCountUsesDecimalUnits() {
         #expect(formatByteCount(0) == "0 B")
@@ -159,7 +159,7 @@ struct ModelInventoryTests {
     }
 
     /// The parakeet entries name the folders FluidAudio loads from and every file a run
-    /// needs, the 32 ms Silero model vo loads itself included.
+    /// needs, the 32 ms Silero model Escuta loads itself included.
     @Test func parakeetModelsPointAtTheFluidAudioCache() {
         let names = parakeetCachedModels.map(\.name)
         #expect(names == ["Parakeet TDT 0.6b v3", "Silero VAD v6.0, 32 ms windows"])

@@ -14,7 +14,7 @@ struct CLI: AsyncParsableCommand {
     @Option(name: .long, help: ArgumentHelp("Transcription engine. apple uses the on-device SpeechTranscriber. parakeet uses Parakeet TDT 0.6b v3 through FluidAudio and downloads its models on first use. whisperkit uses a Whisper model through WhisperKit (--engine-option model=...) and downloads it to the Hugging Face Hub cache on first use. external:<cmd> runs <cmd> once per channel, a path (~ expanded) or a name looked up in PATH, with PCM on its stdin and one JSON segment per line on its stdout. Without it, defaults.engine in the config file ($ESCUTA_CONFIG, else $XDG_CONFIG_HOME/escuta/config.json, else ~/.config/escuta/config.json) applies, else parakeet.", valueName: "apple|parakeet|whisperkit|external:<cmd>"))
     var engine: EngineSelection?
 
-    @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($ESCUTA_CONFIG, else $XDG_CONFIG_HOME/escuta/config.json, else ~/.config/escuta/config.json). `vo --doctor` lists every engine's options.", valueName: "key=value"))
+    @Option(name: .long, help: ArgumentHelp("Set an option of the selected engine. Repeatable, and overrides the config file ($ESCUTA_CONFIG, else $XDG_CONFIG_HOME/escuta/config.json, else ~/.config/escuta/config.json). `escuta --doctor` lists every engine's options.", valueName: "key=value"))
     var engineOption: [String] = []
 
     @Option(name: .long, help: "Source locale(s), BCP-47, comma-separated for auto-detect (e.g. en-US,ja-JP). With more than one locale every channel runs a transcriber per locale in parallel and the highest-confidence result wins per utterance. With --engine apple each locale must be supported by SpeechTranscriber, and the default is your system locale. With --engine parakeet or external:<cmd> it is one optional locale, a hint and the src.lang label (und without it), and --dst requires it. An external engine gets it as --lang. With --engine whisperkit it is one optional locale whose language Whisper must know, and Whisper transcribes in it. Without it Whisper identifies the language of each utterance.")
@@ -29,7 +29,7 @@ struct CLI: AsyncParsableCommand {
     @Flag(name: .long, help: "Disable system audio (speaker) capture via Core Audio process tap")
     var noSpeaker: Bool = false
 
-    @Option(name: .long, help: ArgumentHelp("Capture only this app's audio on the speaker channel instead of the whole system output. Give the app's name (\"Google Chrome\", zoom.us) or its bundle ID (com.google.Chrome). Repeatable, and the apps share the one speaker channel. A process counts when its bundle ID is the app's or under it (com.google.Chrome.helper), or when the app is responsible for it (Safari's WebKit processes). If the app plays nothing yet, the channel waits for it. `vo --doctor` lists the processes that play audio and their bundle IDs.", valueName: "app"))
+    @Option(name: .long, help: ArgumentHelp("Capture only this app's audio on the speaker channel instead of the whole system output. Give the app's name (\"Google Chrome\", zoom.us) or its bundle ID (com.google.Chrome). Repeatable, and the apps share the one speaker channel. A process counts when its bundle ID is the app's or under it (com.google.Chrome.helper), or when the app is responsible for it (Safari's WebKit processes). If the app plays nothing yet, the channel waits for it. `escuta --doctor` lists the processes that play audio and their bundle IDs.", valueName: "app"))
     var speakerApp: [String] = []
 
     @Flag(name: .long, help: "Apply system voice processing (echo cancellation + noise reduction) on mic input. Note: this lowers system speaker volume while active.")
@@ -41,10 +41,10 @@ struct CLI: AsyncParsableCommand {
     @Option(name: .long, help: ArgumentHelp("Transcribe an on-disk audio file instead of live mic / speaker. Any format AVAudioFile can read (wav, m4a, mp3, caf, …). Runs as fast as the analyzer allows. - reads raw 16 kHz mono s16le PCM from stdin until EOF, for example from ffmpeg -nostdin -i meeting.m4a -f s16le -ac 1 -ar 16000 -. Mutually exclusive with --no-mic / --no-speaker / --voice-processing / --select-device.", valueName: "path|-"))
     var input: String?
 
-    @Option(name: .long, help: ArgumentHelp("Pass every finalized segment through this command before translation and output. A path (~ expanded) or a name looked up in PATH. vo runs it once and writes one JSON line per segment to its stdin, {\"id\":N,\"channel\":...,\"lang\":...,\"text\":...,\"audio\":{...}}. It answers each line with one line, {\"id\":N,\"text\":...}, in order. An empty text drops the segment.", valueName: "cmd"))
+    @Option(name: .long, help: ArgumentHelp("Pass every finalized segment through this command before translation and output. A path (~ expanded) or a name looked up in PATH. Escuta runs it once and writes one JSON line per segment to its stdin, {\"id\":N,\"channel\":...,\"lang\":...,\"text\":...,\"audio\":{...}}. It answers each line with one line, {\"id\":N,\"text\":...}, in order. An empty text drops the segment.", valueName: "cmd"))
     var textFilter: String?
 
-    @Option(name: .long, help: ArgumentHelp("Record the audio each channel feeds the engine into DIR, one WAV per channel (mic.wav, speaker.wav, or file.wav with --input). 16-bit PCM mono WAV at the engine input rate, sample 0 at the session start, so `vo --input DIR/mic.wav` gives the same audio offsets. DIR is created if missing, and an existing file is never overwritten.", valueName: "dir"))
+    @Option(name: .long, help: ArgumentHelp("Record the audio each channel feeds the engine into DIR, one WAV per channel (mic.wav, speaker.wav, or file.wav with --input). 16-bit PCM mono WAV at the engine input rate, sample 0 at the session start, so `escuta --input DIR/mic.wav` gives the same audio offsets. DIR is created if missing, and an existing file is never overwritten.", valueName: "dir"))
     var recordAudio: String?
 
     // MARK: - Diagnostic

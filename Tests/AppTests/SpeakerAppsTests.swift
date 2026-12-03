@@ -318,7 +318,7 @@ struct SpeakerAppEventTests {
         let warnings = speakerAppStartupWarnings(targets, lookupAvailable: false, isInstalled: { _ in false })
         #expect(warnings.compactMap { $0.stderr.first?.rendered(gates: .none) } == [
             "escuta: warning: This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed. [speaker-app-lookup-unavailable]",
-            "escuta: warning: No installed app has the name or bundle ID com.example.gone. escuta still follows the processes whose bundle ID matches it. [speaker-app-not-installed]",
+            "escuta: warning: No installed app has the name or bundle ID com.example.gone. Escuta still follows the processes whose bundle ID matches it. [speaker-app-not-installed]",
         ])
         #expect(warnings[0].fields["hint"] == nil)
         #expect(warnings[1].fields["hint"] == "Check the name or bundle ID. escuta --doctor lists the processes that play audio.")

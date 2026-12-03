@@ -14,7 +14,7 @@ struct SelectedDevices {
 /// `true` when the picker can run. It needs stdin to be a terminal (a human can answer)
 /// and stderr to be a terminal (the menu is visible). stdout is intentionally not checked
 /// because the picker writes only to stderr, so piping/redirecting stdout (e.g.
-/// `vo --select-device --json | jq`) still allows interactive selection.
+/// `escuta --select-device --json | jq`) still allows interactive selection.
 func canSelectDevicesInteractively() -> Bool {
     return isatty(fileno(stdin)) != 0 && isatty(fileno(stderr)) != 0
 }

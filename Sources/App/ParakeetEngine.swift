@@ -64,17 +64,17 @@ struct ParakeetRecognizer: UtteranceRecognizer {
     }
 }
 
-/// The Hugging Face commits vo loads its models from, keyed by repository. FluidAudio
+/// The Hugging Face commits Escuta loads its models from, keyed by repository. FluidAudio
 /// fetches `main` by default, so an upstream push would silently change transcription
 /// and endpointing, which docs/bench calibrated against. The Silero entry also covers
-/// the 32 ms model vo loads from that repository. Moving a revision is a model change
+/// the 32 ms model Escuta loads from that repository. Moving a revision is a model change
 /// that needs the bench rerun.
 let parakeetModelRevisions: [String: String] = [
     Repo.parakeetV3.remotePath: "7dd20fe6b1797d35f5e3307e8b1732d9a178edfe",
     Repo.vad.remotePath: sileroModelRevision,
 ]
 
-/// The Parakeet cache folder, for `vo --doctor`. The required files are the ones
+/// The Parakeet cache folder, for `escuta --doctor`. The required files are the ones
 /// FluidAudio checks before it loads.
 let parakeetCachedModel = CachedModelSpec(
     name: "Parakeet TDT 0.6b v3",
@@ -84,13 +84,13 @@ let parakeetCachedModel = CachedModelSpec(
     pinnedRevision: parakeetModelRevisions[Repo.parakeetV3.remotePath]
 )
 
-/// The cache folders a parakeet run loads from, for `vo --doctor`: the Parakeet model
+/// The cache folders a parakeet run loads from, for `escuta --doctor`: the Parakeet model
 /// and the Silero model of its segmenter.
 let parakeetCachedModels: [CachedModelSpec] = [parakeetCachedModel, sileroCachedModel]
 
 /// FluidAudio fetches `main` unless a revision is pinned. Its debug builds mirror every
 /// log line, transcript text included, to stderr, and warnings and errors are enough
-/// next to vo's own notices.
+/// next to Escuta's own notices.
 private func pinParakeetRevisions() {
     AppLogger.minimumLevel = .warning
     ModelRegistry.revisionOverrides.merge(parakeetModelRevisions) { _, pinned in pinned }
@@ -100,7 +100,7 @@ private func pinParakeetRevisions() {
 struct ParakeetModel: Dependency {
     let name = "Parakeet TDT v3"
 
-    /// The check `vo --doctor` makes. A warm pinned cache loads without any request.
+    /// The check `escuta --doctor` makes. A warm pinned cache loads without any request.
     func check() async throws -> Bool {
         inspectCachedModel(parakeetCachedModel, engine: .parakeet).status == .installed
     }

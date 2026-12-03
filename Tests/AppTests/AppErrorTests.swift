@@ -116,9 +116,9 @@ struct AppErrorTests {
     /// AppError and CoreAudioError conform to no Foundation error protocol, so
     /// localizedDescription would replace it with NSError's generic wording.
     @Test func describeErrorPrefersTheTypesOwnDescription() {
-        let vo = AppError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
-        #expect(describeError(vo) == vo.description)
-        #expect(!describeError(vo).contains("operation couldn"))
+        let notReady = AppError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
+        #expect(describeError(notReady) == notReady.description)
+        #expect(!describeError(notReady).contains("operation couldn"))
 
         let coreAudio = CoreAudioError(code: -50, op: "DeviceStart")
         #expect(describeError(coreAudio) == coreAudio.description)

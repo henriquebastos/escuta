@@ -617,7 +617,7 @@ struct EngineTests {
         #expect(total < Int(seconds * 16000 * 2) / 2)
     }
 
-    /// An external engine in utterance mode gets vo's utterances in file mode, and an
+    /// An external engine in utterance mode gets Escuta's utterances in file mode, and an
     /// answer without a span takes its utterance's span on the file timeline.
     @Test func externalUtteranceModeInFileMode() async throws {
         let dir = FileManager.default.temporaryDirectory

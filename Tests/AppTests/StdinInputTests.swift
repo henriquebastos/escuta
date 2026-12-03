@@ -325,7 +325,7 @@ struct RawPCMSourceTests {
         #expect(throws: Never.self) { try validateStandardInputAudio(isTerminal: false, isOpen: true) }
     }
 
-    /// A closed stdin is rejected, since the next descriptor vo opens would become
+    /// A closed stdin is rejected, since the next descriptor Escuta opens would become
     /// descriptor 0 and be read as the audio.
     @Test func rejectsAClosedStdin() throws {
         let error = #expect(throws: ValidationError.self) { try validateStandardInputAudio(isTerminal: false, isOpen: false) }

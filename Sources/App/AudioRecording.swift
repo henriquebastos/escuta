@@ -8,7 +8,7 @@ import Darwin
 /// `--record-audio DIR`. One WAV per channel, `DIR/<channel>.wav`, that holds the
 /// samples the pipeline feeds the engine: after the resampler, with the silence that
 /// aligns the channel to the session start and bridges a device rebind. Sample 0 is
-/// the session start, so `vo --input DIR/mic.wav` gives the same audio offsets.
+/// the session start, so `escuta --input DIR/mic.wav` gives the same audio offsets.
 struct AudioRecording: Sendable, Equatable {
     let directory: URL
     let channels: [AudioChannel]

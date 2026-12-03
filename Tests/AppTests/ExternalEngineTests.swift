@@ -436,7 +436,7 @@ struct ExternalEngineProcessTests {
         #expect(logs.all == (1...7).map { "[engine speaker] log \($0)" })
     }
 
-    /// A child that exits 0 while vo still has input for it did not finish its job.
+    /// A child that exits 0 while Escuta still has input for it did not finish its job.
     @Test func cleanExitBeforeTheInputEndsIsAnError() async throws {
         let script = try FakeEngineScript("exit 0")
         defer { script.remove() }
@@ -452,8 +452,8 @@ struct ExternalEngineProcessTests {
         #expect(tail.isEmpty)
     }
 
-    /// A child that dies while vo is writing a lot to its stdin fails the write with
-    /// EPIPE instead of raising SIGPIPE, which would kill vo (and this test run).
+    /// A child that dies while Escuta is writing a lot to its stdin fails the write with
+    /// EPIPE instead of raising SIGPIPE, which would kill Escuta (and this test run).
     @Test func deadChildDoesNotRaiseSIGPIPE() async throws {
         let script = try FakeEngineScript("exec 0<&-\necho gone >&2\nsleep 0.2\nexit 1")
         defer { script.remove() }
@@ -515,8 +515,8 @@ struct ExternalEngineProcessTests {
         #expect(outcome.texts == ["ok"])
         let warnings = logs.all
         #expect(warnings.count == 4)
-        #expect(warnings.allSatisfy { $0.hasPrefix("external:fake-engine on the file channel wrote a stdout line vo skipped, ") })
-        #expect(warnings.first == "external:fake-engine on the file channel wrote a stdout line vo skipped, it is not JSON: not json")
+        #expect(warnings.allSatisfy { $0.hasPrefix("external:fake-engine on the file channel wrote a stdout line Escuta skipped, ") })
+        #expect(warnings.first == "external:fake-engine on the file channel wrote a stdout line Escuta skipped, it is not JSON: not json")
     }
 
     /// A child that takes a while to load before it reads stdin loses no audio, even
@@ -594,7 +594,7 @@ struct ExternalEngineProcessTests {
         let started = ContinuousClock.now
         let returned: Void? = try await withDeadline(seconds: 30) { await engine.shutdown() }
         try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")
-        // SIGTERM alone did not stop it, so vo waited the grace before the kill.
+        // SIGTERM alone did not stop it, so Escuta waited the grace before the kill.
         #expect(ContinuousClock.now - started >= .seconds(1.9))
         #expect(processIsGone(pid))
         consumer.task.cancel()

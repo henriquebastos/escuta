@@ -98,7 +98,7 @@ enum HubDownloadError: Error, CustomStringConvertible {
     }
 }
 
-/// Fills a pinned snapshot in the Hugging Face Hub cache, so vo shares one copy of a
+/// Fills a pinned snapshot in the Hugging Face Hub cache, so Escuta shares one copy of a
 /// model with every other tool that asks for the same repository and revision.
 struct HubDownloader: Sendable {
     let hub: URL
@@ -183,7 +183,7 @@ struct HubDownloader: Sendable {
             do {
                 try fileManager.moveItem(at: staging, to: target)
             } catch where fileManager.fileExists(atPath: target.path) {
-                // Another vo finished the same folder first.
+                // Another Escuta finished the same folder first.
                 try? fileManager.removeItem(at: staging)
             }
         }
@@ -213,7 +213,7 @@ struct HubDownloader: Sendable {
         guard try Self.matches(file, contentsOf: temporary) else {
             throw HubDownloadError.checksumMismatch(path: file.path)
         }
-        // A unique name first, so a concurrent vo never sees a partial blob.
+        // A unique name first, so a concurrent Escuta never sees a partial blob.
         let staged = blob.deletingLastPathComponent()
             .appendingPathComponent(".\(blob.lastPathComponent).\(UUID().uuidString).incomplete")
         try FileManager.default.moveItem(at: temporary, to: staged)

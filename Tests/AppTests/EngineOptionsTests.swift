@@ -379,9 +379,9 @@ struct EngineOptionsTests {
         #expect(validationMessage { try resolve(.external, cli: ["--beam=4"]) }?.contains("without leading dashes") == true)
         #expect(validationMessage { try resolve(.external, cli: ["be am=4"]) }?.contains("contains a space") == true)
         #expect(validationMessage { try resolve(.external, cli: ["lang=en"]) }
-            == "--engine-option lang=en: vo sets --lang itself, from the channel and --src.")
+            == "--engine-option lang=en: Escuta sets --lang itself, from the channel and --src.")
         #expect(configError { try resolve(.external, config: #"{"engines": {"external": {"channel": "mic"}}}"#) }
-            == "Config file \(configPath): engine external: vo sets --channel itself, from the channel and --src.")
+            == "Config file \(configPath): engine external: Escuta sets --channel itself, from the channel and --src.")
     }
 
     @Test func externalConfigValuesMustBeScalars() {
