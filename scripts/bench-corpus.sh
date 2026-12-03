@@ -18,7 +18,8 @@
 # $BENCH_DIR/<label>/, never to the repository. The report covers this label. To
 # compare configs, pass several label directories to the helper:
 #   scripts/bench-corpus.py docs/bench/corpus.json /tmp/escuta-bench-corpus/{a,b}
-# The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it.
+# The audio is not committed. docs/bench/parakeet-endpointing.md says how to make it
+# (it says VO_CORPUS, now BENCH_CORPUS).
 # ESCUTA_CONFIG points at a file that does not exist, so a user config never changes the
 # numbers.
 set -euo pipefail
@@ -53,6 +54,16 @@ clips() {
     jq -r '. as $m | .variants | to_entries[] | select(.key != "applied_to") | .key as $v
         | $m.variants.applied_to[] as $id | $m.clips[] | select(.id == $id) | "\(.id).\($v) \(.lang)"' "$MANIFEST"
 }
+
+# Without any clip the report would be empty, which reads like a run with no output.
+found=0
+while read -r clip _; do
+    if [ -f "$CORPUS/$clip.wav" ]; then found=1; fi
+done < <(clips)
+if [ "$found" = 0 ]; then
+    echo "bench-corpus: no clip of $MANIFEST is in $CORPUS. Set BENCH_CORPUS to the folder of the WAV files." >&2
+    exit 1
+fi
 
 echo "- $LABEL: binary $BENCH_BIN, engine $ENGINE, options: ${OPTS[*]+${OPTS[*]}}" >&2
 clips | while read -r clip lang; do
