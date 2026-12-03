@@ -419,7 +419,7 @@ struct TextFilterProcessTests {
         defer { script.remove() }
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
-        let pid = try await script.pid()
+        let pid = try await script.pid(of: filter)
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
 
         // The filter ignores SIGTERM forever, so only SIGKILL lets shutdown() return.
