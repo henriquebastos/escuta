@@ -31,14 +31,14 @@ struct ExternalEngine: TranscriptionEngine {
     let language: String
     let options: [PassthroughEngineOption]
     /// Where the child's stderr lines and vo's warnings about its stdout go.
-    let log: @Sendable (String) -> Void
+    let log: @Sendable (Event) -> Void
     private let children = ExternalEngineChildren()
 
     init(
         command: String,
         language: String,
         options: [PassthroughEngineOption] = [],
-        log: @escaping @Sendable (String) -> Void = emitProgress
+        log: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
         self.command = command
         self.language = language
@@ -121,14 +121,14 @@ private func runExternalEngineSession(
     channel: AudioChannel,
     input: PCMInput,
     events: AsyncThrowingStream<EngineEvent, Error>.Continuation,
-    log: @escaping @Sendable (String) -> Void
+    log: @escaping @Sendable (Event) -> Void
 ) async {
     let stderrTail = LineTail(capacity: 5)
     let stderrPrefix = "[engine \(channel.rawValue)]"
     async let stderrDone: Void = process.pumpLines(from: process.stderrFD) { line in
         let text = String(decoding: line, as: UTF8.self)
         stderrTail.append(text)
-        log("\(stderrPrefix) \(text)")
+        log(.childLine(source: "engine", channel: channel, prefix: stderrPrefix, line: text))
     }
     let readyOnce = OnceFlag()
     async let stdoutDone: Void = process.pumpLines(from: process.stdoutFD) { line in
@@ -140,7 +140,11 @@ private func runExternalEngineSession(
         case .empty:
             break
         case .malformed(let reason):
-            log("vo: \(name) on the \(channel.rawValue) channel wrote a stdout line vo skipped, \(reason): \(linePreview(line))")
+            log(.warning(
+                "engine-line-skipped",
+                "\(name) on the \(channel.rawValue) channel wrote a stdout line vo skipped, \(reason): \(linePreview(line))",
+                hint: "Each stdout line must be a JSON object with a string text.",
+                channel: channel))
         }
     }
     let writer = Task { await feed(input, to: process) }

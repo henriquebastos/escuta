@@ -250,7 +250,9 @@ func runListen(
     )
     configuredPipeline.speakerApps = speakerApps
     if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
-    configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
+    configuredPipeline.textFilter = textFilterCommand.map {
+        TextFilter(command: $0, log: { events.report($0) }, trace: { events.report($0) })
+    }
     configuredPipeline.recordAudio = recording
     configuredPipeline.events = { events.report($0) }
     let pipeline = configuredPipeline

@@ -131,7 +131,7 @@ struct ExternalUtteranceRecognizer: UtteranceRecognizer {
     let language: String
     let options: [PassthroughEngineOption]
     /// Where the child's stderr lines and vo's warnings about its stdout go.
-    let log: @Sendable (String) -> Void
+    let log: @Sendable (Event) -> Void
     let engineName: String
     let children = ExternalEngineChildren()
 
@@ -139,7 +139,7 @@ struct ExternalUtteranceRecognizer: UtteranceRecognizer {
         command: String,
         language: String,
         options: [PassthroughEngineOption] = [],
-        log: @escaping @Sendable (String) -> Void = emitProgress
+        log: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
         self.command = command
         self.language = language
@@ -281,7 +281,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         engineName: String,
         channel: AudioChannel,
         children: ExternalEngineChildren,
-        log: @escaping @Sendable (String) -> Void
+        log: @escaping @Sendable (Event) -> Void
     ) {
         self.process = process
         self.engineName = engineName
@@ -297,7 +297,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
             await process.pumpLines(from: process.stderrFD) { line in
                 let text = String(decoding: line, as: UTF8.self)
                 stderrTail.append(text)
-                log("\(stderrPrefix) \(text)")
+                log(.childLine(source: "engine", channel: channel, prefix: stderrPrefix, line: text))
             }
         }
         let state = ExternalSessionState()
@@ -319,7 +319,11 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
                     // Counted as the answer it was meant to be, so the answers after it
                     // stay with their utterances.
                     state.answerArrived()
-                    log("vo: \(engineName) on the \(channel.rawValue) channel wrote an answer vo cannot read, \(reason), so its utterance has no segment: \(linePreview(line))")
+                    log(.warning(
+                        "engine-answer-unreadable",
+                        "\(engineName) on the \(channel.rawValue) channel wrote an answer vo cannot read, \(reason), so its utterance has no segment: \(linePreview(line))",
+                        hint: "Answer each utterance with one JSON object with a string text.",
+                        channel: channel))
                     continuation.yield(.answer(nil))
                 }
             }

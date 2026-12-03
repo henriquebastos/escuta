@@ -166,7 +166,7 @@ private func engine(
     language: String = "und",
     options: [PassthroughEngineOption] = [],
     windowSamples: Int = 16000,
-    log: @escaping @Sendable (String) -> Void = { _ in }
+    log: @escaping @Sendable (Event) -> Void = { _ in }
 ) -> ExternalUtteranceEngine {
     ExternalUtteranceEngine(
         segmenter: FixedWindowSegmenter(windowSamples: windowSamples),
@@ -468,7 +468,7 @@ struct ExternalUtteranceProcessTests {
         let logs = LogLines()
         let input = PCMInput(capacity: 8)
         send([[Float](repeating: 0.1, count: 16000)], to: input)
-        let outcome = await collect(engine(script, log: { logs.append($0) }).transcribe(channel: .speaker, input: input))
+        let outcome = await collect(engine(script, log: { logs.append($0.text) }).transcribe(channel: .speaker, input: input))
         #expect(outcome.texts.isEmpty)
         let error = try #require(outcome.error as? VoError)
         guard case .externalEngineFailed(let name, let channel, let reason, let tail) = error else {
@@ -602,11 +602,11 @@ struct ExternalUtteranceProcessTests {
         let logs = LogLines()
         let input = PCMInput(capacity: 8)
         send([[Float](repeating: 0.1, count: 32000)], to: input)
-        let outcome = await collect(engine(script, log: { logs.append($0) }).transcribe(channel: .file, input: input))
+        let outcome = await collect(engine(script, log: { logs.append($0.text) }).transcribe(channel: .file, input: input))
         #expect(outcome.error == nil)
         #expect(outcome.texts == ["u2"])
         #expect(logs.all == [
-            "vo: external:fake-engine on the file channel wrote an answer vo cannot read, it is not JSON, so its utterance has no segment: not json",
+            "external:fake-engine on the file channel wrote an answer vo cannot read, it is not JSON, so its utterance has no segment: not json",
         ])
     }
 

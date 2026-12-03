@@ -270,6 +270,16 @@ extension Event {
         )
     }
 
+    /// A line a child process wrote to stderr. stderr shows it with its prefix.
+    static func childLine(source: String, channel: AudioChannel?, prefix: String, line: String) -> Event {
+        Event(
+            type: .log,
+            channel: channel,
+            fields: ["source": .string(source), "line": .string(line)],
+            stderr: [.child("\(prefix) \(line)")]
+        )
+    }
+
     /// One of the other `VO_TRACE` timings, as a `trace` record with `name`.
     static func trace(_ name: String, channel: AudioChannel? = nil, fields: [String: EventValue] = [:], line: String) -> Event {
         var fields = fields

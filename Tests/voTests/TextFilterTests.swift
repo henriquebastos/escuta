@@ -224,13 +224,35 @@ struct TextFilterLineTests {
 
 @Suite("Text filter process")
 struct TextFilterProcessTests {
+    /// The filter's stderr lines are log records, and each answer is a text-filter trace.
+    @Test func filterOutputBecomesLogAndTraceRecords() async throws {
+        let script = try FakeFilterScript("echo 'warming up' >&2\n" + sedFilterBody)
+        defer { script.remove() }
+        let events = EventList()
+        let filter = TextFilter(command: script.path, log: events.report, trace: events.report)
+        try filter.start()
+        try await filter.filter(filterSegment("um", channel: .speaker), commit: { _ in })
+        try await filter.finish()
+
+        let log = try #require(events.all.first { $0.type == .log })
+        #expect(log.channel == nil)
+        #expect(log.fields["source"] == "text-filter")
+        #expect(log.fields["line"] == "warming up")
+        #expect(log.stderr == [.child("[text-filter] warming up")])
+        let trace = try #require(events.all.first { $0.type == .trace })
+        #expect(trace.channel == .speaker)
+        #expect(trace.fields["name"] == "text-filter")
+        #expect(trace.fields["id"] == .int(0))
+        #expect(trace.fields["dropped"] == true)
+    }
+
     /// Each segment goes out as one line with a run-wide id, the answer's text is
     /// committed, an empty answer commits nothing, and every segment has a trace line.
     @Test func rewritesAndDropsInOrder() async throws {
         let script = try FakeFilterScript(sedFilterBody)
         defer { script.remove() }
         let traces = Lines()
-        let filter = TextFilter(command: script.path, log: { _ in }, trace: { traces.append($0) })
+        let filter = TextFilter(command: script.path, log: { _ in }, trace: { traces.append($0.text) })
         let commits = Commits()
         try filter.start()
         try await filter.filter(filterSegment("teh cat"), commit: { await commits.commit($0) })
@@ -287,7 +309,7 @@ struct TextFilterProcessTests {
         let script = try FakeFilterScript("echo 'loading rules' >&2\n" + sedFilterBody)
         defer { script.remove() }
         let logs = Lines()
-        let filter = TextFilter(command: script.path, log: { logs.append($0) }, trace: { _ in })
+        let filter = TextFilter(command: script.path, log: { logs.append($0.text) }, trace: { _ in })
         try filter.start()
         try await filter.filter(filterSegment("x"), commit: { _ in })
         try await filter.finish()
@@ -411,7 +433,7 @@ struct TextFilterProcessTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("examples/text-filter-words/fix-words").path
         let logs = Lines()
-        let filter = TextFilter(command: example, log: { logs.append($0) }, trace: { _ in })
+        let filter = TextFilter(command: example, log: { logs.append($0.text) }, trace: { _ in })
         let commits = Commits()
         try filter.start()
         try await filter.filter(filterSegment("Um, teh para keet model."), commit: { await commits.commit($0) })
