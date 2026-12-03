@@ -183,10 +183,10 @@ func runListen(
     case .whisperkit:
         engine = try WhisperKitEngine(source: languages.hint, options: engineOptions)
     case .external(let command):
-        engine = ExternalEngine(
+        engine = makeExternalEngine(
             command: command,
             language: languages.hint?.identifier(.bcp47) ?? undeterminedLanguage,
-            options: engineOptions.passthrough
+            options: engineOptions
         )
     }
 

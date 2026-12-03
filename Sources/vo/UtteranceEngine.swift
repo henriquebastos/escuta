@@ -4,9 +4,10 @@ import Foundation
 // An utterance engine is two components behind the `TranscriptionEngine` seam: a
 // segmenter that cuts the input into utterances, and an utterance recognizer that
 // turns each utterance into text. `parakeet` and `whisperkit` are presets of this kind,
-// the Silero segmenter with their own recognizer. `apple` and `external:` are stream
-// engines, which cut the input themselves, so they implement `TranscriptionEngine`
-// directly.
+// the Silero segmenter with their own recognizer, and so is `external:` in utterance
+// mode, with a recognizer that runs the command. `apple` and `external:` in stream mode
+// are stream engines, which cut the input themselves, so they implement
+// `TranscriptionEngine` directly.
 
 // MARK: - Segmenter
 
@@ -72,6 +73,28 @@ struct DetectorSegmenter: ChannelSegmenter {
 /// channel, and that channel's session task owns it.
 protocol ChannelRecognizer {
     func recognize(_ utterance: Utterance) async throws -> RecognizedUtterance
+    /// Runs one channel's session around `body`, which reads `input` and calls
+    /// `recognize` for each utterance. `ready` is called once, when the recognizer can
+    /// take utterances. A recognizer that runs outside vo uses this to report its own
+    /// readiness, to end `input` when it stops early, and to check how it ended.
+    func withSession(
+        input: PCMInput,
+        ready: @escaping @Sendable () -> Void,
+        _ body: () async throws -> Void
+    ) async throws
+}
+
+extension ChannelRecognizer {
+    /// A recognizer whose models are loaded and warm when its session starts is ready
+    /// at once, and has nothing to check at the end.
+    func withSession(
+        input: PCMInput,
+        ready: @escaping @Sendable () -> Void,
+        _ body: () async throws -> Void
+    ) async throws {
+        ready()
+        try await body()
+    }
 }
 
 /// The utterance recognizer kind. It takes one whole utterance at a time and needs a
@@ -84,7 +107,7 @@ protocol UtteranceRecognizer: Sendable {
     /// Load and warm the models from disk. Called once per run, after the dependencies
     /// and before any session.
     func prepare() async throws
-    func channelRecognizer() async throws -> any ChannelRecognizer
+    func channelRecognizer(channel: AudioChannel) async throws -> any ChannelRecognizer
 }
 
 /// What a recognizer returned for one utterance.
@@ -99,8 +122,8 @@ struct RecognizedUtterance: Sendable {
 struct RecognizedToken: Sendable {
     let start: Double
     let end: Double
-    /// The decoder's probability for the token.
-    let confidence: Double
+    /// The decoder's probability for the token. Nil when the recognizer gives none.
+    let confidence: Double?
 }
 
 // MARK: - Composition
@@ -152,14 +175,17 @@ extension UtteranceEngine {
                 do {
                     let analyzers: [any WindowAnalyzer] = vadTraceEnabled ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
                     let channelSegmenter = try await segmenter.channelSegmenter(analyzers: analyzers)
-                    let channelRecognizer = try await recognizer.channelRecognizer()
-                    try await runUtteranceSession(
-                        input: input,
-                        events: events,
-                        segmenter: channelSegmenter,
-                        recognize: { try await channelRecognizer.recognize($0) },
-                        trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil
-                    )
+                    let channelRecognizer = try await recognizer.channelRecognizer(channel: channel)
+                    try await channelRecognizer.withSession(input: input, ready: { events.yield(.ready) }) {
+                        try await runUtteranceSession(
+                            input: input,
+                            events: events,
+                            segmenter: channelSegmenter,
+                            recognize: { try await channelRecognizer.recognize($0) },
+                            trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil,
+                            yieldsReady: false
+                        )
+                    }
                     events.finish()
                 } catch {
                     events.finish(throwing: error)
@@ -218,15 +244,18 @@ struct UtteranceTrace: Sendable {
 /// Drive one channel: yield `.ready`, cut the input into utterances, recognize each one
 /// and yield it as a finalized segment, then at end of input flush trailing speech.
 /// Free of any model, so tests can run it with a scripted segmenter and recognizer.
+/// `yieldsReady` is false when the recognizer reports `.ready` itself
+/// (`ChannelRecognizer.withSession`).
 func runUtteranceSession(
     input: PCMInput,
     events: AsyncThrowingStream<EngineEvent, Error>.Continuation,
     segmenter: some ChannelSegmenter,
     recognize: (Utterance) async throws -> RecognizedUtterance,
-    trace: ((UtteranceTrace) -> Void)? = nil
+    trace: ((UtteranceTrace) -> Void)? = nil,
+    yieldsReady: Bool = true
 ) async throws {
     // Models are loaded and warm by the time a session starts (prepare).
-    events.yield(.ready)
+    if yieldsReady { events.yield(.ready) }
     var segmenter = segmenter
 
     func emit(_ utterances: [Utterance]) async throws {
@@ -281,7 +310,7 @@ func transcriptSegment(for utterance: Utterance, recognized: RecognizedUtterance
         start: start,
         end: end,
         lang: recognized.lang,
-        confidence: tokenConfidence(recognized.tokens.map(\.confidence))
+        confidence: tokenConfidence(recognized.tokens.compactMap(\.confidence))
     )
 }
 

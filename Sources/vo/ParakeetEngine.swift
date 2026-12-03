@@ -59,7 +59,7 @@ struct ParakeetRecognizer: UtteranceRecognizer {
         _ = try await models.value()
     }
 
-    func channelRecognizer() async throws -> any ChannelRecognizer {
+    func channelRecognizer(channel: AudioChannel) async throws -> any ChannelRecognizer {
         ParakeetChannelRecognizer(models: try await models.value(), language: language)
     }
 }

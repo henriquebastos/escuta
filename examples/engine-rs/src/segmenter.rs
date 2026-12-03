@@ -286,11 +286,14 @@ fn seconds(samples: usize) -> f64 {
     samples as f64 / SAMPLE_RATE as f64
 }
 
-/// Offsets recognizer times by the utterance start when they fit inside the
-/// utterance, and otherwise falls back to one segment spanning the VAD bounds.
 fn place(pieces: &[Piece], start_sample: usize, len: usize) -> (Vec<Segment>, TimingSource) {
-    let offset = seconds(start_sample);
-    let duration = seconds(len);
+    place_at(pieces, seconds(start_sample), seconds(len))
+}
+
+/// Offsets recognizer times by the utterance start (`offset`, in seconds) when
+/// they fit inside the utterance, and otherwise falls back to one segment
+/// spanning its bounds.
+pub fn place_at(pieces: &[Piece], offset: f64, duration: f64) -> (Vec<Segment>, TimingSource) {
     let spoken: Vec<&Piece> = pieces
         .iter()
         .filter(|p| !p.text.trim().is_empty())

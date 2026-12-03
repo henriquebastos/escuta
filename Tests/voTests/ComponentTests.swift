@@ -80,7 +80,7 @@ private struct FakeRecognizer: UtteranceRecognizer {
     var dependencies: [any Dependency] { [FakeDependency("recognizer model", present: true)] }
     func prepare() async throws { await log.record("recognizer.prepare") }
 
-    func channelRecognizer() async throws -> any ChannelRecognizer {
+    func channelRecognizer(channel: AudioChannel) async throws -> any ChannelRecognizer {
         await log.record("recognizer.channel")
         return Answer()
     }
