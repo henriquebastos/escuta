@@ -3,8 +3,8 @@ import ArgumentParser
 import Foundation
 
 // Utterance mode of the external engine contract. With `--engine-option segmenter=NAME`,
-// vo cuts the input itself and the command only recognizes: it gets one framed record
-// per utterance on stdin and writes one JSON answer line per utterance on stdout.
+// vo cuts the input itself and the command only recognizes. The command gets one framed
+// record per utterance on stdin and writes one JSON answer line per utterance on stdout.
 // Without `segmenter`, `external:` stays the stream engine of `ExternalEngine.swift`.
 
 // MARK: - Options
@@ -22,7 +22,7 @@ enum ExternalSegmenterKind: String, CaseIterable, Sendable {
     case silero
 }
 
-/// vo's options of an external engine in utterance mode: the segmenter and its
+/// vo's options of an external engine in utterance mode, the segmenter and its
 /// endpointing options. Every other key passes through to the command.
 let externalUtteranceOptionSchema: [EngineOptionSpec] = [
     EngineOptionSpec(

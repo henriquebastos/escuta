@@ -1,6 +1,6 @@
 //! vo's utterance mode (`--mode utterance`). vo cuts the input itself and
-//! sends each utterance as one record: a JSON header line
-//! `{"start":S,"end":E,"samples":N}`, then exactly N samples of 16 kHz mono
+//! sends each utterance as one record, a JSON header line
+//! `{"start":S,"end":E,"samples":N}` and then exactly N samples of 16 kHz mono
 //! s16le. The engine answers each record with exactly one JSON line, in
 //! order, and `{"text":""}` when it heard nothing.
 

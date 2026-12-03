@@ -256,7 +256,7 @@ private func printDoctorText(_ r: DoctorReport) {
             if engine.options.isEmpty {
                 info("  every option passes to the command as --key value")
             } else {
-                // Utterance mode: vo reads the segmenter and its endpointing keys.
+                // In utterance mode vo reads the segmenter and its endpointing keys.
                 info("  vo reads these options, and the others pass to the command as --key value")
                 printResolvedOptions(engine.options)
             }

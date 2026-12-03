@@ -5,9 +5,9 @@ import Foundation
 import Testing
 @testable import vo
 
-// The utterance mode of the external engine contract: the options that select it, the
-// stdin record and the answer mapping, and process tests against `/bin/sh` fakes behind
-// a scripted segmenter.
+// The utterance mode of the external engine contract. The tests cover the options that
+// select it, the stdin record and the answer mapping, and process tests against `/bin/sh`
+// fakes behind a scripted segmenter.
 
 // MARK: - Helpers
 
