@@ -289,7 +289,15 @@ protocol EventOutput: Sendable {
 
 /// Writes to a file descriptor, by default stdout.
 struct FileDescriptorEventOutput: EventOutput {
-    var descriptor: Int32 = STDOUT_FILENO
+    let descriptor: Int32
+
+    init(descriptor: Int32 = STDOUT_FILENO) {
+        self.descriptor = descriptor
+        // A reader that closed stdout (`vo --json | jq`, with jq stopped first) would
+        // raise SIGPIPE, which macOS sends to the process, and kill vo in the middle
+        // of its drain. With this flag the write fails with EPIPE instead.
+        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+    }
 
     func write(_ line: String) -> Bool {
         var bytes = Array((line + "\n").utf8)
