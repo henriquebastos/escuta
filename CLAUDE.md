@@ -108,7 +108,7 @@ leaving no seq gap, a filter failure and a filter death with no segment waiting 
 engine failure stopping the filter, a drain before the run keeping the filter stopped, the Ctrl-C
 drain closing the filter after the last segment, and `cancel()` stopping the filter), and the park
 path after Ctrl-C not reporting a `CancellationError` (`ParkPathTests`), and the event stream
-(`docs/componentization.md`, 7.2.7): the records, the `--events` selection, the stderr format, the
+(`docs/componentization.md`, 7.2.7), with the records, the `--events` selection, the stderr format, the
 hold until `session`, nothing after `end` and the level cap with a stalled reader (`EventTests`), the
 writer thread ending after `end` or with its reporter, the summary and the kept transcript of a failed
 run (`ReporterLifetimeTests`), a closed stdout with SIGPIPE at its default (`ClosedStdoutTests`), the
