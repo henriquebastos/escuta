@@ -199,7 +199,7 @@ private func makeLivePipeline(engine: PreparingEngine, captures: [FakeCapture], 
     return pipeline
 }
 
-private func readyLine(_ channel: AudioChannel) -> String { "vo trace: engine=fake channel=\(channel.rawValue) ready=" }
+private func readyLine(_ channel: AudioChannel) -> String { "escuta trace: engine=fake channel=\(channel.rawValue) ready=" }
 
 /// The samples after the leading silence the pipeline pads from the session start to
 /// the first captured sample, and how many padding samples there were.

@@ -294,18 +294,18 @@ struct SpeakerAppEventTests {
         #expect(all.prefix(4).map { $0.fields["state"] } == ["waiting", "tapped", "tapped", "rebuilding"])
         #expect(all[0].fields["apps"] == .array(["Google Chrome"]))
         #expect(all[0].stderr == [.notice(.info, "No audio process of Google Chrome is running yet. The speaker channel waits for one.", code: "speaker-app-waiting")])
-        #expect(all[1].stderr == [.trace(.trace, "vo trace: speaker-app pids= start=0.250")])
+        #expect(all[1].stderr == [.trace(.trace, "escuta trace: speaker-app pids= start=0.250")])
         #expect(all[2].fields["pids"] == .array([.int(10)]))
         #expect(all[2].fields["tapped"] == .array([.int(9), .int(10)]))
         #expect(all[2].stderr == [
             .notice(.info, "Google Chrome started audio process 10. Added to the speaker tap.", code: "speaker-app-added"),
-            .trace(.trace, "vo trace: speaker-app pids=9,10 update=0.004"),
+            .trace(.trace, "escuta trace: speaker-app pids=9,10 update=0.004"),
         ])
         #expect(all[3].stderr == [.notice(.info, "Google Chrome started audio process 11. Rebuilding the speaker tap.", code: "speaker-app-rebuilding")])
         #expect(all[4].fields["name"] == "speaker-app-update-failed")
-        #expect(all[4].stderr == [.trace(.trace, "vo trace: speaker-app update failed status=560947818")])
+        #expect(all[4].stderr == [.trace(.trace, "escuta trace: speaker-app update failed status=560947818")])
         #expect(all[5].fields["name"] == "speaker-app-first-buffer")
-        #expect(all[5].stderr == [.trace(.trace, "vo trace: speaker-app first-buffer=0.500 since-change=0.250")])
+        #expect(all[5].stderr == [.trace(.trace, "escuta trace: speaker-app first-buffer=0.500 since-change=0.250")])
     }
 
     /// A warning's stderr line is its message only, so the message keeps every
@@ -317,11 +317,11 @@ struct SpeakerAppEventTests {
         ]
         let warnings = speakerAppStartupWarnings(targets, lookupAvailable: false, isInstalled: { _ in false })
         #expect(warnings.compactMap { $0.stderr.first?.rendered(gates: .none) } == [
-            "vo: warning: This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed. [speaker-app-lookup-unavailable]",
-            "vo: warning: No installed app has the name or bundle ID com.example.gone. vo still follows the processes whose bundle ID matches it. [speaker-app-not-installed]",
+            "escuta: warning: This macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed. [speaker-app-lookup-unavailable]",
+            "escuta: warning: No installed app has the name or bundle ID com.example.gone. escuta still follows the processes whose bundle ID matches it. [speaker-app-not-installed]",
         ])
         #expect(warnings[0].fields["hint"] == nil)
-        #expect(warnings[1].fields["hint"] == "Check the name or bundle ID. vo --doctor lists the processes that play audio.")
+        #expect(warnings[1].fields["hint"] == "Check the name or bundle ID. escuta --doctor lists the processes that play audio.")
         #expect(speakerAppStartupWarnings(targets, lookupAvailable: true, isInstalled: { _ in true }).isEmpty)
     }
 }

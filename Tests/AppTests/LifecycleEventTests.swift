@@ -94,7 +94,7 @@ struct TraceEventTests {
         #expect(level?.type == .level)
         #expect(level?.channel == .mic)
         #expect(level?.fields == ["start": .seconds(1.024), "rms": .number(Double(windowRMS([0.3, 0.4])), places: 5)])
-        #expect(level?.stderr == [.trace(.level, "vo trace level: engine=parakeet channel=mic start=1.024 rms=0.35355")])
+        #expect(level?.stderr == [.trace(.level, "escuta trace level: engine=parakeet channel=mic start=1.024 rms=0.35355")])
         #expect(level.map { $0.jsonLine.contains("\"rms\":0.35355") } == true)
     }
 
@@ -106,7 +106,7 @@ struct TraceEventTests {
         #expect(vad?.type == .vad)
         #expect(vad?.channel == .speaker)
         #expect(vad?.fields["p"] == .number(0.97, places: 3))
-        #expect(vad?.stderr == [.trace(.vad, "vo trace vad: engine=parakeet channel=speaker start=0.032 p=0.970 rms=0.35355")])
+        #expect(vad?.stderr == [.trace(.vad, "escuta trace vad: engine=parakeet channel=speaker start=0.032 p=0.970 rms=0.35355")])
     }
 
     @Test func anUtteranceTraceIsAnUtteranceRecordWithItsTraceLine() {

@@ -543,7 +543,7 @@ struct Pipeline {
             channel: channel,
             seconds: readySeconds,
             sessionStart: sessionStartDate,
-            trace: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, readySeconds)))
+            trace: String(format: "escuta trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, readySeconds)))
 
         let inputFormat = Task {
             try await preparation.value

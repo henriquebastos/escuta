@@ -282,7 +282,7 @@ final class TextFilter: @unchecked Sendable {
             channel: entry.channel,
             fields: ["id": .int(entry.id), "seconds": .seconds(seconds), "dropped": .bool(text.isEmpty)],
             line: String(
-                format: "vo trace: text-filter id=%d channel=%@ time=%.3f dropped=%@",
+                format: "escuta trace: text-filter id=%d channel=%@ time=%.3f dropped=%@",
                 entry.id, entry.channel.rawValue, seconds, text.isEmpty ? "true" : "false")))
         guard let continuation = entry.continuation else { return }
         if !text.isEmpty { await entry.commit(text) }

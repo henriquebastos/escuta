@@ -503,7 +503,7 @@ private final class SilenceFeeder: @unchecked Sendable {
             "speaker-silence-overlap",
             channel: .speaker,
             fields: ["dropped": .int(dropped)],
-            line: String(format: "vo trace: speaker silence overlap dropped=%d", dropped)))
+            line: String(format: "escuta trace: speaker silence overlap dropped=%d", dropped)))
     }
 
     func tick() {

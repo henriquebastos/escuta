@@ -187,7 +187,7 @@ private func floatBuffer(_ samples: [Float], sampleRate: Double = 16000) -> AVAu
 
 /// The `ESCUTA_TRACE_LEVEL` line a window of `samples` starting at `start` must give.
 private func expectedLine(engine: String, channel: String, start: Double, samples: some Collection<Float>) -> String {
-    "vo trace level: engine=\(engine) channel=\(channel) " + levelTraceFields(start: start, frame: Array(samples))
+    "escuta trace level: engine=\(engine) channel=\(channel) " + levelTraceFields(start: start, frame: Array(samples))
 }
 
 @Suite("Level of the engine input (ESCUTA_TRACE_LEVEL)")
@@ -354,7 +354,7 @@ struct LevelTraceTests {
             #expect(field("rms", in: levelLine) == field("rms", in: vadLine))
         }
         #expect(Set(level.compactMap { field("rms", in: $0) }).count > 80)
-        #expect(level.allSatisfy { $0.hasPrefix("vo trace level: engine=parakeet channel=file start=") })
+        #expect(level.allSatisfy { $0.hasPrefix("escuta trace level: engine=parakeet channel=file start=") })
     }
 
     /// Live, the level covers the silence the pipeline pads from the session start, then
@@ -464,7 +464,7 @@ struct LevelTraceTests {
 
         let lines = levels.all
         #expect(lines.count == 32)
-        #expect(lines.allSatisfy { $0.hasPrefix("vo trace level: engine=external:fake-engine channel=file start=") })
+        #expect(lines.allSatisfy { $0.hasPrefix("escuta trace level: engine=external:fake-engine channel=file start=") })
         let starts: [String] = (0..<32).map { String(format: "%.3f", Double($0 * 512) / 16000) }
         #expect(lines.map { field("start", in: $0) } == starts)
         // Each window's rms against the Float tone it was converted from, within the

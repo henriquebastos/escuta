@@ -75,7 +75,7 @@ struct ErrorReportTests {
         #expect(record["code"] as? String == "external-engine-failed")
         #expect(record["message"] as? String == "Engine external:eng on the mic channel exited with status 3.")
         #expect(record["stderr"] as? [String] == ["boom", "bang"])
-        #expect(event.stderr.first?.rendered(gates: .none) == "vo: error: Engine external:eng on the mic channel exited with status 3. Its last stderr lines are in the stderr field and on stderr. [external-engine-failed]")
+        #expect(event.stderr.first?.rendered(gates: .none) == "escuta: error: Engine external:eng on the mic channel exited with status 3. Its last stderr lines are in the stderr field and on stderr. [external-engine-failed]")
     }
 
     @Test func otherErrorsGetTheirOwnCodes() throws {

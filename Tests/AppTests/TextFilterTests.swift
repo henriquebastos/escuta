@@ -268,8 +268,8 @@ struct TextFilterProcessTests {
         #expect(script.exists("closed"))
         let lines = traces.all
         #expect(lines.count == 3)
-        #expect(lines[0].hasPrefix("vo trace: text-filter id=0 channel=mic time="))
-        #expect(lines[1].hasPrefix("vo trace: text-filter id=1 channel=speaker time="))
+        #expect(lines[0].hasPrefix("escuta trace: text-filter id=0 channel=mic time="))
+        #expect(lines[1].hasPrefix("escuta trace: text-filter id=1 channel=speaker time="))
         #expect(lines.map { $0.hasSuffix("dropped=true") } == [false, true, false])
     }
 

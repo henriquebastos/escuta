@@ -125,14 +125,14 @@ struct EventTests {
 
     @Test func aNoticeIsOneLineWithItsLevelAndCode() {
         let line = StderrLine.notice(.warning, "first\n  second", code: "some-code").rendered(gates: .none)
-        #expect(line == "vo: warning: first second [some-code]")
+        #expect(line == "escuta: warning: first second [some-code]")
     }
 
     @Test func aTraceShowsOnlyWithItsVariable() {
-        let trace = StderrLine.trace(.vad, "vo trace vad: x")
+        let trace = StderrLine.trace(.vad, "escuta trace vad: x")
         #expect(trace.rendered(gates: .none) == nil)
         #expect(trace.rendered(gates: TraceGates(trace: true)) == nil)
-        #expect(trace.rendered(gates: TraceGates(vad: true)) == "vo trace vad: x")
+        #expect(trace.rendered(gates: TraceGates(vad: true)) == "escuta trace vad: x")
         #expect(StderrLine.child("[engine mic] hi").rendered(gates: .none) == "[engine mic] hi")
     }
 
@@ -142,7 +142,7 @@ struct EventTests {
             let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: stderr.write)
             reporter.report(.warning("a-code", "Something happened."))
             reporter.finish()
-            #expect(stderr.lines == ["vo: warning: Something happened. [a-code]"])
+            #expect(stderr.lines == ["escuta: warning: Something happened. [a-code]"])
             #expect(output?.types ?? [] == (output == nil ? [] : ["warning"]))
         }
     }
@@ -196,7 +196,7 @@ struct EventTests {
         reporter.finish()
         #expect(output.types == ["segment", "end"])
         // stderr is the human view, and it still gets what comes after end.
-        #expect(stderr.lines == ["vo: warning: Late. [late]"])
+        #expect(stderr.lines == ["escuta: warning: Late. [late]"])
     }
 
     @Test func recordsKeepTheOrderOfTheReports() {

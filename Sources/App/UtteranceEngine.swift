@@ -264,7 +264,7 @@ struct UtteranceTrace: Sendable {
 
     func line(engine: String, channel: AudioChannel) -> String {
         func f(_ x: Double) -> String { String(format: "%.3f", x) }
-        return "vo trace: engine=\(engine) channel=\(channel.rawValue) cut=\(utterance.cut) "
+        return "escuta trace: engine=\(engine) channel=\(channel.rawValue) cut=\(utterance.cut) "
             + "start=\(f(utterance.start)) speech_end=\(f(speechEnd)) decided=\(f(utterance.decidedAt)) "
             + "silence_wait=\(f(silenceWait)) asr=\(f(recognizeSeconds)) est_live=\(f(estimatedLiveLatency)) "
             + "text=\(text.debugDescription)"

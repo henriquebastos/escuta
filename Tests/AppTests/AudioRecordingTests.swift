@@ -469,7 +469,7 @@ struct AudioRecordingTests {
         #expect(wav.samples == Array(original.prefix(wav.samples.count)))
         let path = folder.appendingPathComponent("file.wav").path
         #expect(notices.all == [
-            "vo: warning: The recording \(path) reached the 4 GB limit of a WAV file and stopped. The transcription goes on. [recording-stopped]",
+            "escuta: warning: The recording \(path) reached the 4 GB limit of a WAV file and stopped. The transcription goes on. [recording-stopped]",
         ])
     }
 

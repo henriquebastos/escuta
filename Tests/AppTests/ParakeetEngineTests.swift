@@ -169,7 +169,7 @@ struct ParakeetEngineTests {
         )
         #expect(abs(trace.silenceWait - 0.6) < 1e-9)
         #expect(abs(trace.estimatedLiveLatency - 0.65) < 1e-9)
-        #expect(trace.line(engine: "parakeet", channel: .mic).hasPrefix("vo trace: engine=parakeet channel=mic cut=silence"))
+        #expect(trace.line(engine: "parakeet", channel: .mic).hasPrefix("escuta trace: engine=parakeet channel=mic cut=silence"))
     }
 
     /// The segmenter frames the input in Silero windows, a pause starts 0.15 below the

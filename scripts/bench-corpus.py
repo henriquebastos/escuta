@@ -158,7 +158,7 @@ def align(ref, hyp):
     return cost[-1][-1], mapping
 
 
-TRACE = re.compile(r"vo trace: .* cut=(\w+) .* text=(\".*\")$")
+TRACE = re.compile(r"escuta trace: .* cut=(\w+) .* text=(\".*\")$")
 REALTIME = re.compile(r"realtime end=\S+ latency=(\S+) eof=(\w+)")
 
 

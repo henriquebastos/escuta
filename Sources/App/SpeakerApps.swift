@@ -245,7 +245,7 @@ final class SpeakerApps: @unchecked Sendable {
             if let seconds {
                 update.fields["seconds"] = .seconds(seconds)
                 update.fields["tapped"] = .array(tapped.map { .int(Int($0)) })
-                update.stderr.append(.trace(.trace, String(format: "vo trace: speaker-app pids=%@ update=%.3f", tapped.map(String.init).joined(separator: ","), seconds)))
+                update.stderr.append(.trace(.trace, String(format: "escuta trace: speaker-app pids=%@ update=%.3f", tapped.map(String.init).joined(separator: ","), seconds)))
             }
             progress(update)
         }
@@ -256,13 +256,13 @@ final class SpeakerApps: @unchecked Sendable {
         var start = event("tapped", apps: apps.map { labels[$0] ?? $0 }, pids: pids)
         start.fields["seconds"] = .seconds(seconds)
         start.fields["tapped"] = .array(pids.map { .int(Int($0)) })
-        start.stderr = [.trace(.trace, String(format: "vo trace: speaker-app pids=%@ start=%.3f", pids.map(String.init).joined(separator: ","), seconds))]
+        start.stderr = [.trace(.trace, String(format: "escuta trace: speaker-app pids=%@ start=%.3f", pids.map(String.init).joined(separator: ","), seconds))]
         progress(start)
     }
 
     /// Core Audio refused the live update, so the capture is rebuilt.
     func updateFailed(status: OSStatus) {
-        progress(.trace("speaker-app-update-failed", channel: .speaker, fields: ["status": .int(Int(status))], line: "vo trace: speaker-app update failed status=\(status)"))
+        progress(.trace("speaker-app-update-failed", channel: .speaker, fields: ["status": .int(Int(status))], line: "escuta trace: speaker-app update failed status=\(status)"))
     }
 
     /// The first buffer of a tap, from its start and from the process change that caused it.
@@ -272,7 +272,7 @@ final class SpeakerApps: @unchecked Sendable {
             "speaker-app-first-buffer",
             channel: .speaker,
             fields: ["seconds": .seconds(seconds), "since_change": sinceChange.map { .seconds($0) } ?? .null],
-            line: String(format: "vo trace: speaker-app first-buffer=%.3f%@", seconds, since)))
+            line: String(format: "escuta trace: speaker-app first-buffer=%.3f%@", seconds, since)))
     }
 
     /// True when a trace of the speaker apps has a reader.

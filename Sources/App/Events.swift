@@ -3,7 +3,7 @@ import Foundation
 
 /// The name before every stderr notice. Item B renames vo to escuta, and this is the
 /// one place that has to change for the notices.
-let toolName = "vo"
+let toolName = "escuta"
 
 /// Version of the stdout record shape. A reader checks it before it reads a record.
 let eventSchemaVersion = 1
@@ -164,7 +164,7 @@ struct TraceGates: Sendable, Equatable {
 enum StderrLine: Sendable, Equatable {
     /// `vo: <level>: <message> [<code>]`.
     case notice(NoticeLevel, String, code: String)
-    /// A `vo trace` line, shown only when its variable is set. Kept byte for byte,
+    /// A `escuta trace` line, shown only when its variable is set. Kept byte for byte,
     /// because the bench scripts and vo-dictate parse it.
     case trace(TraceGate, String)
     /// A child process's own stderr line with its prefix.
@@ -265,7 +265,7 @@ extension Event {
         Event(
             type: .prepared,
             fields: ["engine": .string(engine), "seconds": .seconds(seconds)],
-            stderr: [.trace(.trace, String(format: "vo trace: engine=%@ prepare=%.3f", engine, seconds))]
+            stderr: [.trace(.trace, String(format: "escuta trace: engine=%@ prepare=%.3f", engine, seconds))]
         )
     }
 
@@ -316,7 +316,7 @@ extension Event {
             "engine-ready",
             channel: channel,
             fields: ["seconds": .seconds(seconds)],
-            line: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine, channel.rawValue, seconds))
+            line: String(format: "escuta trace: engine=%@ channel=%@ ready=%.3f", engine, channel.rawValue, seconds))
     }
 
     /// The wall-clock time from the end of a segment's speech to its line, with
@@ -327,7 +327,7 @@ extension Event {
             channel: channel,
             fields: ["end": .seconds(end), "latency": .seconds(latency), "eof": .bool(eof), "text": .string(text)],
             stderr: [.trace(.realtime, String(
-                format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@",
+                format: "escuta trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@",
                 engine, channel.rawValue, end, latency, eof ? "true" : "false", text.debugDescription))]
         )
     }
@@ -661,7 +661,7 @@ extension Event {
         if reason == .interrupted {
             fields["drain_seconds"] = drainSeconds.map { .seconds($0) } ?? .null
             if let drainSeconds {
-                stderr.append(.trace(.trace, String(format: "vo trace: drain=%.3f complete=%@", drainSeconds, drained ? "true" : "false")))
+                stderr.append(.trace(.trace, String(format: "escuta trace: drain=%.3f complete=%@", drainSeconds, drained ? "true" : "false")))
             }
         }
         return Event(type: .end, fields: fields, stderr: stderr)

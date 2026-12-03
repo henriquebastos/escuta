@@ -43,7 +43,7 @@ final class WindowAnalysis {
 }
 
 /// Reports the `vad` record of each window. Its stderr line, shown with
-/// `ESCUTA_TRACE_VAD=1`, is the `vo trace vad:` line that vo-dictate reads for its level
+/// `ESCUTA_TRACE_VAD=1`, is the `escuta trace vad:` line that vo-dictate reads for its level
 /// meter, about 31 lines a second per channel.
 struct VADTraceAnalyzer: WindowAnalyzer {
     let engine: String
@@ -60,7 +60,7 @@ struct VADTraceAnalyzer: WindowAnalyzer {
                 "p": .number(window.speechProbability, places: 3),
                 "rms": .number(Double(rms), places: 5),
             ],
-            stderr: [.trace(.vad, "vo trace vad: engine=\(engine) channel=\(channel.rawValue) "
+            stderr: [.trace(.vad, "escuta trace vad: engine=\(engine) channel=\(channel.rawValue) "
                 + vadTraceFields(start: window.start, probability: window.speechProbability, frame: window.samples))]
         ))
     }
@@ -166,7 +166,7 @@ private func channelZeroSamples(_ buffer: AVAudioPCMBuffer) -> [Float]? {
 
 /// Reports the `level` record of every 32 ms window of each channel's engine input,
 /// with every engine, so a HUD can show a level meter. Its stderr line, shown with
-/// `ESCUTA_TRACE_LEVEL=1`, is the `vo trace level:` line.
+/// `ESCUTA_TRACE_LEVEL=1`, is the `escuta trace level:` line.
 struct LevelTraceAnalyzer: InputAnalyzer {
     let engine: String
     let channel: AudioChannel
@@ -177,7 +177,7 @@ struct LevelTraceAnalyzer: InputAnalyzer {
             type: .level,
             channel: channel,
             fields: ["start": .seconds(window.start), "rms": .number(Double(windowRMS(window.samples)), places: 5)],
-            stderr: [.trace(.level, "vo trace level: engine=\(engine) channel=\(channel.rawValue) "
+            stderr: [.trace(.level, "escuta trace level: engine=\(engine) channel=\(channel.rawValue) "
                 + levelTraceFields(start: window.start, frame: window.samples))]
         ))
     }

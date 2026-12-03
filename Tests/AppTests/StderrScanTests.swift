@@ -52,7 +52,7 @@ struct StderrScanTests {
     @Test func noLiteralStartsWithThePrefix() throws {
         var found: [String] = []
         for (name, lines) in try sources() {
-            for line in lines where line.contains("\"vo: ") {
+            for line in lines where line.contains("\"escuta: ") {
                 found.append("\(name): \(line.trimmingCharacters(in: .whitespaces))")
             }
         }
