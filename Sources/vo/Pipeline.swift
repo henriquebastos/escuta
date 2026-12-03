@@ -669,11 +669,7 @@ struct Pipeline {
                 // the engine's.
                 if channel == .file {
                     let seconds = (ContinuousClock.now - sessionStarted) / .seconds(1)
-                    self.events(.trace(
-                        "engine-ready",
-                        channel: channel,
-                        fields: ["seconds": .seconds(seconds)],
-                        line: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, seconds)))
+                    self.events(.engineReady(engine: engine.name, channel: channel, seconds: seconds))
                 }
                 continue
             case .speech:
@@ -687,12 +683,7 @@ struct Pipeline {
                 let start = segment.start.flatMap { $0.isFinite ? $0 : nil }
                 let end = segment.end.flatMap { $0.isFinite ? $0 : nil }
                 if let pacer, let end, let (latency, eof) = pacer.latency(segmentEnd: end) {
-                    self.events(Event(
-                        type: .latency,
-                        channel: channel,
-                        fields: ["end": .seconds(end), "latency": .seconds(latency), "eof": .bool(eof), "text": .string(segment.text)],
-                        stderr: [.trace(.realtime, String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))]
-                    ))
+                    self.events(.latency(engine: engine.name, channel: channel, end: end, latency: latency, eof: eof, text: segment.text))
                 }
                 // With --dst set, a segment in a language that has no lane (an engine
                 // that reports a language other than --src) never gets a translation.

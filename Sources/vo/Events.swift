@@ -298,6 +298,29 @@ extension Event {
         fields["name"] = .string(name)
         return Event(type: .trace, channel: channel, fields: fields, stderr: [.trace(.trace, line)])
     }
+
+    /// The engine of a file run finished its warm-up. Its line is the file ready line
+    /// of `VO_TRACE`, which `scripts/bench.sh` reads.
+    static func engineReady(engine: String, channel: AudioChannel, seconds: Double) -> Event {
+        .trace(
+            "engine-ready",
+            channel: channel,
+            fields: ["seconds": .seconds(seconds)],
+            line: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine, channel.rawValue, seconds))
+    }
+
+    /// The wall-clock time from the end of a segment's speech to its line, with
+    /// `VO_TRACE_REALTIME=1`.
+    static func latency(engine: String, channel: AudioChannel, end: Double, latency: Double, eof: Bool, text: String) -> Event {
+        Event(
+            type: .latency,
+            channel: channel,
+            fields: ["end": .seconds(end), "latency": .seconds(latency), "eof": .bool(eof), "text": .string(text)],
+            stderr: [.trace(.realtime, String(
+                format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@",
+                engine, channel.rawValue, end, latency, eof ? "true" : "false", text.debugDescription))]
+        )
+    }
 }
 
 // MARK: - Output
