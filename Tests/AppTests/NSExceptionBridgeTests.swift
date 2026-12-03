@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import VoObjC
+import ExceptionCatching
 @testable import App
 
 @Suite("NSException bridge")
@@ -32,9 +32,9 @@ struct NSExceptionBridgeTests {
             Issue.record("expected the raised exception to be thrown as an error")
         } catch {
             let err = error as NSError
-            #expect(err.domain == VoNSExceptionErrorDomain)
+            #expect(err.domain == ECNSExceptionErrorDomain)
             #expect(err.localizedDescription == "boom")
-            #expect(err.userInfo[VoNSExceptionNameKey] as? String == NSExceptionName.invalidArgumentException.rawValue)
+            #expect(err.userInfo[ECNSExceptionNameKey] as? String == NSExceptionName.invalidArgumentException.rawValue)
         }
     }
 

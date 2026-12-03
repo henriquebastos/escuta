@@ -1,9 +1,9 @@
-#import "VoObjC.h"
+#import "ExceptionCatching.h"
 
-NSErrorDomain const VoNSExceptionErrorDomain = @"io.github.k1low.vo.NSException";
-NSString *const VoNSExceptionNameKey = @"VoNSExceptionName";
+NSErrorDomain const ECNSExceptionErrorDomain = @"io.github.henriquebastos.escuta.NSException";
+NSString *const ECNSExceptionNameKey = @"ECNSExceptionName";
 
-BOOL VoRunCatchingNSException(void (NS_NOESCAPE ^block)(void), NSError *_Nullable *_Nullable error) {
+BOOL ECRunCatchingNSException(void (NS_NOESCAPE ^block)(void), NSError *_Nullable *_Nullable error) {
     @try {
         block();
         return YES;
@@ -13,11 +13,11 @@ BOOL VoRunCatchingNSException(void (NS_NOESCAPE ^block)(void), NSError *_Nullabl
         // nothing of ours is left half-built. Callers must still discard the object they
         // were setting up rather than reuse it.
         if (error != NULL) {
-            *error = [NSError errorWithDomain:VoNSExceptionErrorDomain
+            *error = [NSError errorWithDomain:ECNSExceptionErrorDomain
                                          code:0
                                      userInfo:@{
                                          NSLocalizedDescriptionKey: exception.reason ?: exception.name,
-                                         VoNSExceptionNameKey: exception.name,
+                                         ECNSExceptionNameKey: exception.name,
                                      }];
         }
         return NO;

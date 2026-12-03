@@ -1,5 +1,5 @@
 import Foundation
-import VoObjC
+import ExceptionCatching
 
 /// Runs `body`, turning an Objective-C `NSException` into a thrown Swift error.
 ///
@@ -11,9 +11,9 @@ import VoObjC
 /// The object `body` was setting up must be considered unusable once this throws.
 func catchingNSException(_ body: () -> Void) throws {
     var raised: NSError?
-    guard VoRunCatchingNSException(body, &raised) else {
+    guard ECRunCatchingNSException(body, &raised) else {
         throw raised ?? NSError(
-            domain: VoNSExceptionErrorDomain,
+            domain: ECNSExceptionErrorDomain,
             code: 0,
             userInfo: [NSLocalizedDescriptionKey: "An Objective-C exception was raised."]
         )

@@ -21,10 +21,10 @@ let package = Package(
     ],
     targets: [
         // Objective-C only because Swift cannot catch an NSException, which AVFAudio
-        // raises on a tap format mismatch. See Sources/VoObjC/include/VoObjC.h.
+        // raises on a tap format mismatch. See Sources/ExceptionCatching/include/ExceptionCatching.h.
         .target(
-            name: "VoObjC",
-            path: "Sources/VoObjC"
+            name: "ExceptionCatching",
+            path: "Sources/ExceptionCatching"
         ),
         .executableTarget(
             name: "App",
@@ -32,13 +32,13 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "WhisperKit"),
-                "VoObjC"
+                "ExceptionCatching"
             ],
             path: "Sources/App"
         ),
         .testTarget(
             name: "AppTests",
-            dependencies: ["App", "VoObjC"],
+            dependencies: ["App", "ExceptionCatching"],
             path: "Tests/AppTests"
         )
     ]
