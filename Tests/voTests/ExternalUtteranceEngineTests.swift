@@ -83,6 +83,19 @@ private struct Script {
         throw CancellationError()
     }
 
+    /// Wait for the script to leave `name` behind until `ended` is set. A loaded machine
+    /// can take many seconds to start a shell, so a running session gets no time limit.
+    /// The wait fails once the session has ended without the file.
+    func waitFor(_ name: String, until ended: EndFlag) async throws -> String {
+        while true {
+            // The check comes before the read, so a file written before the end counts.
+            let isEnded = ended.isSet
+            if let text = try? read(name), text.hasSuffix("\n") { return text }
+            if isEnded { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: dir)
     }
@@ -101,6 +114,14 @@ private func recordLoop(_ answer: String) -> String {
       printf '%s\n' "$header" >> "$DIR/headers"
       cat "$DIR/record" >> "$DIR/stdin.raw"
     """# + "\n" + answer + "\ndone"
+}
+
+/// Set once a session or a consumer has ended.
+private final class EndFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }
 
 private final class LogLines: @unchecked Sendable {
@@ -503,9 +524,13 @@ struct ExternalUtteranceProcessTests {
         """#))
         defer { script.remove() }
         let input = PCMInput(capacity: 8)
-        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        let ended = EndFlag()
+        let session = Task {
+            defer { ended.set() }
+            return await collect(engine(script).transcribe(channel: .mic, input: input))
+        }
         await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
-        _ = try await script.waitFor("answered")
+        _ = try await script.waitFor("answered", until: ended)
         // Lets the stdout pump read the stray line before the next utterance.
         try await Task.sleep(for: .milliseconds(200))
         await input.send(floatChunk([Float](repeating: 0.1, count: 32000)))
@@ -523,9 +548,13 @@ struct ExternalUtteranceProcessTests {
         """#) + "\necho eof > \"$DIR/eof\"")
         defer { script.remove() }
         let input = PCMInput(capacity: nil)
-        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        let ended = EndFlag()
+        let session = Task {
+            defer { ended.set() }
+            return await collect(engine(script).transcribe(channel: .mic, input: input))
+        }
         await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
-        _ = try await script.waitFor("answered")
+        _ = try await script.waitFor("answered", until: ended)
         try await Task.sleep(for: .milliseconds(200))
         await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
         await input.finish()
@@ -554,9 +583,13 @@ struct ExternalUtteranceProcessTests {
         let script = try Script("exec 0<&-\necho closed > \"$DIR/closed\"\nwhile :; do sleep 0.1; done")
         defer { script.remove() }
         let input = PCMInput(capacity: 8)
-        let session = Task { await collect(engine(script).transcribe(channel: .mic, input: input)) }
+        let ended = EndFlag()
+        let session = Task {
+            defer { ended.set() }
+            return await collect(engine(script).transcribe(channel: .mic, input: input))
+        }
         // A record written before the close would only fill the pipe buffer.
-        _ = try await script.waitFor("closed")
+        _ = try await script.waitFor("closed", until: ended)
         await input.send(floatChunk([Float](repeating: 0.1, count: 16000)))
         let outcome = await waitForOutcome(of: session)
         #expect(outcome.failureReason == "kept running with its stdin closed before it read utterance 1")
@@ -621,8 +654,12 @@ struct ExternalUtteranceProcessTests {
         let utteranceEngine = engine(script)
         let input = PCMInput(capacity: nil)
         send([[Float](repeating: 0.1, count: 16000)], to: input, finish: false)
-        let session = Task { await collect(utteranceEngine.transcribe(channel: .mic, input: input)) }
-        let pid = try #require(pid_t(try await script.waitFor("pid").trimmingCharacters(in: .newlines)))
+        let ended = EndFlag()
+        let session = Task {
+            defer { ended.set() }
+            return await collect(utteranceEngine.transcribe(channel: .mic, input: input))
+        }
+        let pid = try #require(pid_t(try await script.waitFor("pid", until: ended).trimmingCharacters(in: .newlines)))
 
         await utteranceEngine.shutdown()
         #expect(processIsGone(pid))
