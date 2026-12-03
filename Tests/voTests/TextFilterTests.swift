@@ -36,7 +36,7 @@ private struct FakeFilterScript {
     /// file, or when it has not started.
     func waitFor(_ name: String, while filter: TextFilter) async throws -> String {
         while true {
-            // The read comes after the check, so a file written before the exit counts.
+            // The check comes before the read, so a file written before the end counts.
             let ended = await filter.waitForEnd(timeout: .zero)
             if let text = try? read(name), text.hasSuffix("\n") { return text }
             if ended { throw FilterEndedWithoutFile(name: name) }

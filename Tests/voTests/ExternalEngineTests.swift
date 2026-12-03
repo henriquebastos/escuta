@@ -148,7 +148,7 @@ private final class Consumer: @unchecked Sendable {
     /// the stream has ended without `.ready`.
     func waitForReadyWhileRunning() async throws {
         while true {
-            // The check comes before the read, so a ready line before the end counts.
+            // The check comes before the read, so a ready line written before the end counts.
             let ended = hasEnded
             if sawReady { return }
             if ended { throw CancellationError() }
