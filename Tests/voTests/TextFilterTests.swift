@@ -30,20 +30,6 @@ private struct FakeFilterScript {
         FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path)
     }
 
-    /// Wait for the script to leave `name` behind, ending in a newline.
-    func waitFor(_ name: String, seconds: Double = 10) async throws -> String {
-        let deadline = ContinuousClock.now + .seconds(seconds)
-        while ContinuousClock.now < deadline {
-            if let text = try? read(name), text.hasSuffix("\n") { return text }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        throw CancellationError()
-    }
-
-    func pid() async throws -> pid_t {
-        try #require(pid_t(try await waitFor("pid").trimmingCharacters(in: .newlines)))
-    }
-
     /// Wait for the script to leave `name` behind, ending in a newline, while `filter`
     /// runs. A loaded machine can take more than 10 s to start a shell, so a running
     /// filter gets no time limit. The wait fails once the filter has ended without the
