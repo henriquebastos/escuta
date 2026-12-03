@@ -163,6 +163,8 @@ private func makePipeline(engine: some TranscriptionEngine, inputURL: URL?, leve
     } else {
         pipeline.levelTrace = nil
     }
+    // A drain ends when the channels end, never because a slow machine reached its timeout.
+    pipeline.drainClock = ManualClock()
     return pipeline
 }
 

@@ -30,6 +30,22 @@ let maxTranslationBatch = 16
 /// retrying it forever would block every later chunk behind the strict-order commit.
 let maxTranslationStallAttempts = 2
 
+/// The clock that times a deadline. Production uses the continuous clock. Tests pass a
+/// clock that moves only when the test moves it, so a slow machine cannot reach a
+/// deadline the test did not set.
+protocol DeadlineClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+struct ContinuousDeadlineClock: DeadlineClock {
+    var now: ContinuousClock.Instant { .now }
+
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
+}
+
 /// Feeds finalized chunks to a translation backend with exactly one call in flight.
 ///
 /// Only one, because overlapping `translate(_:)` calls on a shared `TranslationSession`
@@ -50,12 +66,18 @@ struct TranslationWorker: Sendable {
     var stallTimeout: Duration = translationStallTimeout
     var maxBatch: Int = maxTranslationBatch
     var maxStallAttempts: Int = maxTranslationStallAttempts
+    var clock: any DeadlineClock = ContinuousDeadlineClock()
+    /// Tells tests what the worker did that no result shows. Production leaves it nil.
+    var probe: (@Sendable (TranslationWorkerProbe) -> Void)? = nil
 
     func run(chunks: AsyncStream<TranslationItem>) async {
         let queue = TranslationQueue()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
-                for await item in chunks { await queue.push(item) }
+                for await item in chunks {
+                    await queue.push(item)
+                    probe?(.queued(seq: item.seq))
+                }
                 await queue.finish()
             }
             group.addTask { await self.loop(queue: queue) }
@@ -137,12 +159,16 @@ struct TranslationWorker: Sendable {
 
     private func prepare(_ backend: any TranslationBackend) async -> PrepareOutcome {
         let (signal, cont) = AsyncStream<PrepareOutcome>.makeStream()
+        // Taken before the warm-up starts, so a test clock moved once the backend's
+        // prepare() runs is already past it.
+        let deadline = clock.now + stallTimeout
+        let clock = clock
         let preparing = Task {
             try? await backend.prepare()
             cont.yield(.ready)
         }
         let timer = Task {
-            try? await Task.sleep(for: stallTimeout)
+            try? await clock.sleep(until: deadline)
             cont.yield(.timedOut)
         }
         var outcome = PrepareOutcome.cancelled
@@ -174,7 +200,8 @@ struct TranslationWorker: Sendable {
     private func runBatch(_ batch: [TranslationItem], on backend: any TranslationBackend) async -> BatchOutcome {
         var remaining = batch
         let (events, cont) = AsyncStream<BatchEvent>.makeStream()
-        let progress = StallDeadline(timeout: stallTimeout)
+        let progress = StallDeadline(timeout: stallTimeout, clock: clock)
+        let clock = clock
 
         let consumer = Task {
             do {
@@ -189,9 +216,9 @@ struct TranslationWorker: Sendable {
         let watchdog = Task {
             while !Task.isCancelled {
                 let deadline = await progress.deadline
-                try? await Task.sleep(until: deadline, clock: .continuous)
+                try? await clock.sleep(until: deadline)
                 if Task.isCancelled { return }
-                if await progress.deadline <= .now {
+                if await progress.deadline <= clock.now {
                     cont.yield(.stalled)
                     return
                 }
@@ -209,7 +236,10 @@ struct TranslationWorker: Sendable {
                 // id) are dropped so a chunk is never committed twice.
                 // They also leave the deadline alone, so a backend emitting only
                 // strays is still caught as a stall.
-                guard let i = remaining.firstIndex(where: { $0.seq == result.seq }) else { continue }
+                guard let i = remaining.firstIndex(where: { $0.seq == result.seq }) else {
+                    probe?(.dropped(seq: result.seq))
+                    continue
+                }
                 remaining.remove(at: i)
                 await progress.bump()
                 await onResult(result)
@@ -228,6 +258,14 @@ struct TranslationWorker: Sendable {
     }
 
     private func seconds(_ d: Duration) -> Int64 { d.components.seconds }
+}
+
+/// What `TranslationWorker.probe` reports.
+enum TranslationWorkerProbe: Sendable {
+    /// The chunk is in the queue, so the next call can take it.
+    case queued(seq: Int)
+    /// A result that answered no chunk of the batch was dropped.
+    case dropped(seq: Int)
 }
 
 enum TranslationWorkerError: Error, LocalizedError {
@@ -279,14 +317,16 @@ actor TranslationQueue {
 /// still answering is never mistaken for a stall.
 private actor StallDeadline {
     private let timeout: Duration
+    private let clock: any DeadlineClock
     private(set) var deadline: ContinuousClock.Instant
 
-    init(timeout: Duration) {
+    init(timeout: Duration, clock: any DeadlineClock) {
         self.timeout = timeout
-        self.deadline = .now + timeout
+        self.clock = clock
+        self.deadline = clock.now + timeout
     }
 
     func bump() {
-        deadline = .now + timeout
+        deadline = clock.now + timeout
     }
 }

@@ -170,10 +170,11 @@ final class TextFilter: @unchecked Sendable {
 
     /// True when the command ended within `timeout`, or never started. For the Ctrl-C
     /// drain.
-    func waitForEnd(timeout: Duration) async -> Bool {
+    func waitForEnd(timeout: Duration, clock: any DeadlineClock = ContinuousDeadlineClock()) async -> Bool {
         if lock.withLock({ process == nil }) { return true }
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
+        let deadline = clock.now + timeout
+        // A cancelled caller stops at once, since a test clock may never reach the deadline.
+        while clock.now < deadline, !Task.isCancelled {
             if lock.withLock({ ended }) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
