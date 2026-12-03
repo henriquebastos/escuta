@@ -376,6 +376,8 @@ struct RendererEventTests {
         await body(renderer)
         await renderer.handle(.eof)
         await renderer.flush()
+        // The renderer leaves the run's reporter to its owner.
+        reporter.finish()
         return (output, sink)
     }
 
