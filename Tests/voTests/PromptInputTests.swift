@@ -102,3 +102,40 @@ struct PromptInputTests {
         #expect(try String(contentsOfFile: target, encoding: .utf8) == "{\"seq\":0}\n")
     }
 }
+
+@Suite("Overwrite question")
+struct OverwriteQuestionTests {
+    @Test func jsonlModeAsksOnStderr() {
+        #expect(PromptQuestionOutput.forOverwrite(canPrompt: false, isTTY: true) == nil)
+        #expect(PromptQuestionOutput.forOverwrite(canPrompt: false, isTTY: false) == nil)
+        guard case .standardOutput = PromptQuestionOutput.forOverwrite(canPrompt: true, isTTY: true) else {
+            Issue.record("the TTY view asks on stdout")
+            return
+        }
+        guard case .standardError = PromptQuestionOutput.forOverwrite(canPrompt: true, isTTY: false) else {
+            Issue.record("JSONL mode asks on stderr")
+            return
+        }
+    }
+
+    @Test(arguments: ["n", "y"])
+    func anExistingTranscriptIsOverwrittenOnlyOnYes(_ answer: String) throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("vo-overwrite-\(UUID().uuidString).jsonl").path
+        try "old\n".write(toFile: path, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        final class Asked: @unchecked Sendable { var questions: [String] = [] }
+        let asked = Asked()
+        let prompt = PromptInput(isTerminal: true, readLine: { answer })
+        if answer == "n" {
+            #expect(throws: SessionLogError.self) {
+                try SessionLog.open(explicitPath: path, prompt: prompt, question: .custom { asked.questions.append($0) })
+            }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == "old\n")
+        } else {
+            let log = try SessionLog.open(explicitPath: path, prompt: prompt, question: .custom { asked.questions.append($0) })
+            log.close()
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == "")
+        }
+        #expect(asked.questions == ["\(path) already exists. Overwrite? [y/N]: "])
+    }
+}

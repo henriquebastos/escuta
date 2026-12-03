@@ -169,6 +169,24 @@ struct RunEventsTests {
         #expect(output.records.last?["reason"] as? String == "error")
     }
 
+    @Test func aTranscriptPathThatIsADirectoryGivesErrorThenEnd() async throws {
+        let engine = try ShellEngine("cat > /dev/null")
+        defer { engine.remove() }
+        let output = RecordingEventOutput()
+        let reporter = EventReporter(output: output, gates: .none, stderr: { _ in })
+        await #expect(throws: ExitCode.failure) {
+            try await runReportingFailure(reporter) {
+                try await runListen(
+                    engine: .external(command: engine.path), engineOptionAssignments: [], src: nil, dst: nil,
+                    json: true, mic: true, speaker: true, voiceProcessing: false, selectDevice: false,
+                    input: try engine.wav(seconds: 1), transcript: engine.dir.path, events: reporter, hooks: FakeProcess().hooks
+                )
+            }
+        }
+        #expect(output.types == ["error", "end"])
+        #expect(output.records.first?["code"] as? String == "transcript-path-is-directory")
+    }
+
     @Test func aFailureAfterTheSessionGivesErrorThenEnd() async throws {
         let engine = try ShellEngine("exit 3")
         defer { engine.remove() }

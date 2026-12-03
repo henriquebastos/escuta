@@ -161,7 +161,11 @@ func runListen(
     let prompt = PromptInput.forRun(stdinCarriesAudio: stdinCarriesAudio)
     let savePolicy = transcriptSavePolicy(isTTY: isTTY, isSummaryView: isSummaryView, canPrompt: canPromptForLog(prompt), stdinCarriesAudio: stdinCarriesAudio)
     let canSaveTranscript = transcript != nil || savePolicy != .none
-    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript, prompt: prompt) : nil
+    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(
+        explicitPath: transcript,
+        prompt: prompt,
+        question: .forOverwrite(canPrompt: canPromptForLog(prompt), isTTY: isTTY)
+    ) : nil
 
     // If we throw out of this function before finalizeSession runs (e.g. the pipeline
     // errors mid-stream), make sure no temp file is left behind. In explicit mode we

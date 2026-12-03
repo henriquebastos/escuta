@@ -45,7 +45,8 @@ final class SessionLog: @unchecked Sendable {
     ///
     /// A directory target, or an existing file the user (in TTY mode) declines to
     /// overwrite, throws, so the run ends with an `error` and an `end` record.
-    static func open(explicitPath: String?, prompt: PromptInput = .standardInput) throws -> SessionLog {
+    /// `question` is where the overwrite question goes, nil when nobody can answer it.
+    static func open(explicitPath: String?, prompt: PromptInput = .standardInput, question: PromptQuestionOutput? = nil) throws -> SessionLog {
         let stamp = filenameStamp(Date())
 
         if let explicitPath {
@@ -57,7 +58,7 @@ final class SessionLog: @unchecked Sendable {
             if isDirectory(resolved) {
                 throw SessionLogError.destinationIsDirectory(path: resolved)
             }
-            if !confirmOverwriteIfNeeded(path: resolved, prompt: prompt) {
+            if !confirmOverwriteIfNeeded(path: resolved, prompt: prompt, question: question) {
                 throw SessionLogError.overwriteDeclined(path: resolved)
             }
             guard FileManager.default.createFile(atPath: resolved, contents: nil) else {
@@ -228,7 +229,7 @@ func resolveSessionLog(
             print("\(resolvedTarget) is a directory; choose a file path instead.")
             continue
         }
-        if !confirmOverwriteIfNeeded(path: resolvedTarget, prompt: prompt) {
+        if !confirmOverwriteIfNeeded(path: resolvedTarget, prompt: prompt, question: canPromptForLog(prompt) ? .standardOutput : nil) {
             continue
         }
 
@@ -264,24 +265,46 @@ func releaseUnresolvedSessionLog(_ sessionLog: SessionLog, keep: Bool) -> String
     return nil
 }
 
-/// Prompt for overwrite confirmation if `path` already exists. Returns `true` to proceed,
-/// `false` to abort. In non-TTY contexts we proceed silently (matching existing semantics
-/// of file creation), since there is no human to ask.
-///
-/// Callers must check `isDirectory(_:)` first — this helper only handles the file-exists
-/// case and the dir branch was removed to keep failure messages single-purpose.
-private func confirmOverwriteIfNeeded(path: String, prompt: PromptInput) -> Bool {
-    guard FileManager.default.fileExists(atPath: path) else { return true }
-    guard canPromptForLog(prompt) else { return true }
-    // Without a TTY stdout carries JSONL records, so the question goes to stderr.
-    if isatty(STDOUT_FILENO) != 0 {
-        print("\(path) already exists. Overwrite? [y/N]: ", terminator: "")
-        // stdout is line-buffered on a TTY, so a no-newline prompt would otherwise
-        // sit in the buffer until readLine returns — the user would never see it.
-        fflush(stdout)
-    } else {
-        FileHandle.standardError.write(Data("\(path) already exists. Overwrite? [y/N]: ".utf8))
+/// Where a transcript question goes. Only humans read it, so it stays outside the events.
+enum PromptQuestionOutput: Sendable {
+    case standardOutput
+    case standardError
+    /// Tests read the question here.
+    case custom(@Sendable (String) -> Void)
+
+    /// The overwrite question of `--transcript`, nil when no terminal can answer. In
+    /// JSONL mode stdout carries the records, so the question goes to stderr, also when
+    /// stdout is a terminal (`--json`).
+    static func forOverwrite(canPrompt: Bool, isTTY: Bool) -> PromptQuestionOutput? {
+        guard canPrompt else { return nil }
+        return isTTY ? .standardOutput : .standardError
     }
+
+    func ask(_ question: String) {
+        switch self {
+        case .standardOutput:
+            print(question, terminator: "")
+            // stdout is line-buffered on a TTY, so a no-newline prompt would otherwise
+            // sit in the buffer until readLine returns, and the user would never see it.
+            fflush(stdout)
+        case .standardError:
+            FileHandle.standardError.write(Data(question.utf8))
+        case .custom(let write):
+            write(question)
+        }
+    }
+}
+
+/// Prompt for overwrite confirmation if `path` already exists. Returns `true` to proceed,
+/// `false` to abort. With no `question` output nobody can answer, so it proceeds
+/// silently (matching existing semantics of file creation).
+///
+/// Callers must check `isDirectory(_:)` first. This helper only handles the file-exists
+/// case, and the dir branch was removed to keep failure messages single-purpose.
+private func confirmOverwriteIfNeeded(path: String, prompt: PromptInput, question: PromptQuestionOutput?) -> Bool {
+    guard FileManager.default.fileExists(atPath: path) else { return true }
+    guard let question else { return true }
+    question.ask("\(path) already exists. Overwrite? [y/N]: ")
     guard let line = prompt.readLine() else { return false }
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return trimmed == "y" || trimmed == "yes"
