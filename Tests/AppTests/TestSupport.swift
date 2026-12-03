@@ -1,6 +1,6 @@
 import Foundation
 import Synchronization
-@testable import vo
+@testable import App
 
 /// Run `operation`, returning nil when it has not finished within `seconds`, so a
 /// regression that hangs fails its test instead of stalling the suite. A hung
