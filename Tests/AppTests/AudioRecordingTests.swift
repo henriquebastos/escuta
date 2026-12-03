@@ -182,6 +182,8 @@ private func pipeline(
         if !event.text.isEmpty { progress(event.text) }
         for line in event.stderr { if let text = line.rendered(gates: .none) { stderr(text) } }
     }
+    // A drain ends when the channels end, never because a slow machine reached its timeout.
+    pipeline.drainClock = ManualClock()
     return pipeline
 }
 

@@ -9,8 +9,8 @@ private enum FakeCall: Sendable {
     case answer
     /// Answer every chunk once the test opens the gate.
     case gated
-    /// Answer every chunk, one per `interval`.
-    case trickle(Duration)
+    /// Answer one chunk each time the test calls `releaseOne()`.
+    case paced
     /// Never answer and never finish.
     case hang
     /// Throw without answering.
@@ -31,12 +31,18 @@ private final class Recorder: Sendable {
         var notices: [String] = []
         var generations = 0
         var gateOpen = false
+        var released = 0
+        var prepares = 0
+        var queued = 0
+        var dropped = 0
+        var resultTimes: [Int: ContinuousClock.Instant] = [:]
         var workerDone = false
         var inFlight: [Int: Int] = [:]
         var maxInFlight = 0
     }
 
     let state = Mutex(State())
+    let clock = ManualClock()
 
     var calls: [(generation: Int, seqs: [Int])] { state.withLock { $0.calls } }
     var results: [Int: String] { state.withLock { $0.results } }
@@ -46,7 +52,14 @@ private final class Recorder: Sendable {
     /// replaced backend does not count against its successor.
     var maxInFlight: Int { state.withLock { $0.maxInFlight } }
 
+    var released: Int { state.withLock { $0.released } }
+    var prepares: Int { state.withLock { $0.prepares } }
+    var queued: Int { state.withLock { $0.queued } }
+    var dropped: Int { state.withLock { $0.dropped } }
+    var resultTimes: [Int: ContinuousClock.Instant] { state.withLock { $0.resultTimes } }
+
     func openGate() { state.withLock { $0.gateOpen = true } }
+    func releaseOne() { state.withLock { $0.released += 1 } }
 }
 
 /// Closes one call's in-flight count exactly once. A finishing call closes it before
@@ -80,6 +93,7 @@ private struct FakeBackend: TranslationBackend {
     let prepareHangs: Bool
 
     func prepare() async throws {
+        recorder.state.withLock { $0.prepares += 1 }
         if prepareHangs {
             // Stops only once the worker cancels it, which it does after giving up.
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
@@ -106,9 +120,9 @@ private struct FakeBackend: TranslationBackend {
                     break
                 case .gated:
                     while !recorder.gateOpen { try? await Task.sleep(for: .milliseconds(5)) }
-                case .trickle(let interval):
-                    for item in batch {
-                        try? await Task.sleep(for: interval)
+                case .paced:
+                    for (n, item) in batch.enumerated() {
+                        while recorder.released <= n { try? await Task.sleep(for: .milliseconds(1)) }
                         cont.yield(TranslationItem(seq: item.seq, text: "t:\(item.text)"))
                     }
                     slot.close()
@@ -147,8 +161,9 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     return false
 }
 
-/// Runs a worker with a short stall timeout. `feed` pushes chunks and drives the gate;
-/// the worker is awaited after the chunk stream is finished.
+/// Runs a worker with a short stall timeout on the recorder's manual clock, so a stall
+/// happens only when the test advances the clock. `feed` pushes chunks and drives the
+/// gate and the clock. The worker is awaited after the chunk stream is finished.
 private func runWorker(
     maxBatch: Int = 16,
     maxStallAttempts: Int = 2,
@@ -165,11 +180,25 @@ private func runWorker(
             }
             return FakeBackend(generation: generation, recorder: recorder, script: script, prepareHangs: prepareHangs(generation))
         },
-        onResult: { item in recorder.state.withLock { $0.results[item.seq] = item.text } },
+        onResult: { item in
+            recorder.state.withLock { s in
+                s.results[item.seq] = item.text
+                s.resultTimes[item.seq] = recorder.clock.now
+            }
+        },
         onNotice: { message in recorder.state.withLock { $0.notices.append(message) } },
-        stallTimeout: .milliseconds(100),
+        stallTimeout: stallTimeout,
         maxBatch: maxBatch,
-        maxStallAttempts: maxStallAttempts
+        maxStallAttempts: maxStallAttempts,
+        clock: recorder.clock,
+        probe: { probe in
+            recorder.state.withLock { s in
+                switch probe {
+                case .queued: s.queued += 1
+                case .dropped: s.dropped += 1
+                }
+            }
+        }
     )
     let (chunks, cont) = AsyncStream<TranslationItem>.makeStream()
     let task = Task {
@@ -186,6 +215,9 @@ private func runWorker(
     return recorder
 }
 
+/// The stall timeout of every worker test. Only the manual clock reaches it.
+private let stallTimeout = Duration.milliseconds(100)
+
 private func item(_ seq: Int) -> TranslationItem {
     TranslationItem(seq: seq, text: "s\(seq)")
 }
@@ -199,7 +231,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...4 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 5 }
             #expect(recorder.calls.count == 1)
             recorder.openGate()
             await waitUntil { recorder.results.count == 5 }
@@ -216,7 +248,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...5 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 6 }
             recorder.openGate()
             await waitUntil { recorder.results.count == 6 }
         }
@@ -232,6 +264,8 @@ struct TranslationWorkerTests {
             await waitUntil { recorder.calls.count == 1 }
             cont.yield(item(1))
             cont.yield(item(2))
+            await waitUntil { recorder.queued == 3 }
+            recorder.clock.advance(by: stallTimeout)
             await waitUntil { recorder.results.count == 3 }
         }
         #expect(recorder.maxInFlight == 1)
@@ -246,6 +280,8 @@ struct TranslationWorkerTests {
     @Test func backendWithStuckWarmUpIsReplaced() async {
         let recorder = await runWorker(prepareHangs: { $0 == 0 }, script: { _, _ in .answer }) { cont, recorder in
             cont.yield(item(0))
+            await waitUntil { recorder.prepares == 1 }
+            recorder.clock.advance(by: stallTimeout)
             await waitUntil { recorder.results.count == 1 }
         }
         #expect(recorder.maxInFlight == 1)
@@ -257,8 +293,15 @@ struct TranslationWorkerTests {
     /// Results that answer no pending chunk are not progress, so a backend that only
     /// emits those is still treated as stalled and replaced.
     @Test func strayResultsDoNotHoldOffTheStall() async {
-        let recorder = await runWorker(script: { generation, _ in generation == 0 ? .strays(.milliseconds(20)) : .answer }) { cont, recorder in
+        let recorder = await runWorker(script: { generation, _ in generation == 0 ? .strays(.milliseconds(5)) : .answer }) { cont, recorder in
             cont.yield(item(0))
+            await waitUntil { recorder.calls.count == 1 }
+            // A stray that moved the deadline after the first step would put it past
+            // the second one, and the worker drops one before the second step.
+            recorder.clock.advance(by: stallTimeout * 0.6)
+            let seen = recorder.dropped
+            await waitUntil { recorder.dropped > seen }
+            recorder.clock.advance(by: stallTimeout * 0.6)
             await waitUntil { recorder.results.count == 1 }
         }
         #expect(recorder.maxInFlight == 1)
@@ -273,7 +316,18 @@ struct TranslationWorkerTests {
         let recorder = await runWorker(script: { _, seqs in seqs.contains(0) ? .hang : .answer }) { cont, recorder in
             cont.yield(item(0))
             cont.yield(item(1))
-            await waitUntil { recorder.results.count == 2 }
+            // Each step stalls a new call that holds chunk 0, until it is given up on.
+            // A call without chunk 0 answers, and the clock does not move under it.
+            var stalledCalls = 0
+            await waitUntil {
+                if recorder.results.count == 2 { return true }
+                let calls = recorder.calls
+                if calls.count > stalledCalls, calls.last?.seqs.contains(0) == true {
+                    stalledCalls = calls.count
+                    recorder.clock.advance(by: stallTimeout)
+                }
+                return false
+            }
         }
         #expect(recorder.maxInFlight == 1)
         #expect(recorder.results[0]?.hasPrefix("[translation failed:") == true)
@@ -283,17 +337,31 @@ struct TranslationWorkerTests {
     /// A batch slower than the stall timeout overall is not a stall as long as each
     /// result arrives within it.
     @Test func slowButAnsweringBatchIsNotAStall() async {
-        let recorder = await runWorker(script: { _, seqs in seqs == [0] ? .gated : .trickle(.milliseconds(50)) }) { cont, recorder in
+        let gap = stallTimeout * 0.3
+        let recorder = await runWorker(script: { _, seqs in seqs == [0] ? .gated : .paced }) { cont, recorder in
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...5 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 6 }
             recorder.openGate()
-            await waitUntil { recorder.results.count == 6 }
+            await waitUntil { recorder.calls.count == 2 }
+            for n in 1...5 {
+                recorder.clock.advance(by: gap)
+                recorder.releaseOne()
+                await waitUntil { recorder.results.count == 1 + n }
+            }
         }
         #expect(recorder.maxInFlight == 1)
         #expect(recorder.calls.map(\.seqs) == [[0], [1, 2, 3, 4, 5]])
         #expect(recorder.notices.isEmpty)
+        // The batch took longer than the timeout, so only the per-result deadline kept
+        // it from being a stall.
+        let times = recorder.resultTimes
+        if let first = times[0], let last = times[5] {
+            #expect(last - first > stallTimeout)
+        } else {
+            Issue.record("missing result times")
+        }
     }
 
     /// An error thrown by a batch is narrowed down by retrying its chunks one by one,
@@ -306,7 +374,7 @@ struct TranslationWorkerTests {
             cont.yield(item(0))
             await waitUntil { recorder.calls.count == 1 }
             for seq in 1...3 { cont.yield(item(seq)) }
-            try? await Task.sleep(for: .milliseconds(20))
+            await waitUntil { recorder.queued == 4 }
             recorder.openGate()
             await waitUntil { recorder.results.count == 4 }
         }

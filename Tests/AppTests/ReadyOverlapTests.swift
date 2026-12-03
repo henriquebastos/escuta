@@ -196,6 +196,8 @@ private func makeLivePipeline(engine: PreparingEngine, captures: [FakeCapture], 
         try await captures.first { $0.channel == channel }!.open(log: log)
     }
     pipeline.events = { if !$0.text.isEmpty { log.append($0.text) } }
+    // A drain ends when the channels end, never because a slow machine reached its timeout.
+    pipeline.drainClock = ManualClock()
     return pipeline
 }
 

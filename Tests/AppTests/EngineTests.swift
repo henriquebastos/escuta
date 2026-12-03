@@ -229,6 +229,7 @@ private func runFileMode(
     translateTo target: String? = nil,
     onTranslationLanesStarted: (@Sendable () -> Void)? = nil,
     events: (@Sendable (Event) -> Void)? = nil,
+    drainClock: ManualClock = ManualClock(),
     duringRun: (@Sendable (Pipeline) async -> Void)? = nil
 ) async throws -> (lines: [[String: Any]], error: Error?) {
     let url = try makeWAV(seconds: seconds)
@@ -258,6 +259,9 @@ private func runFileMode(
         onTranslationLanesStarted: onTranslationLanesStarted
     )
     if let events { pipeline.events = events }
+    // A drain ends when the channels end, or when the test moves this clock past its
+    // timeout, never because a slow machine reached it.
+    pipeline.drainClock = drainClock
     let configured = pipeline
 
     let concurrent = duringRun.map { action in Task { await action(configured) } }
@@ -520,7 +524,6 @@ struct EngineTests {
         #expect(finished.texts == ["first", "held"])
         let result = try #require(await drained.value)
         #expect(result.complete)
-        #expect(result.elapsed < .seconds(3))
         // The input that was queued when the drain began is still fed, about 2.5 s.
         #expect(await engine.observed.seconds < 10.0)
     }
@@ -530,15 +533,20 @@ struct EngineTests {
     @Test func drainGivesUpAfterItsTimeout() async throws {
         let engine = FakeEngine(stopsReadingAfterSeconds: 0.5, holdsStreamOpen: true)
         let drained = DrainResult()
+        let clock = ManualClock()
         let outcome = try await withDeadline(seconds: 10) {
             let run = Task {
-                _ = try await runFileMode(engine: engine, seconds: 10.0, duringRun: { pipeline in
+                _ = try await runFileMode(engine: engine, seconds: 10.0, drainClock: clock, duringRun: { pipeline in
                     while await !engine.observed.holdingStreamOpen {
                         try? await Task.sleep(for: .milliseconds(5))
                     }
-                    let started = ContinuousClock.now
-                    let complete = await pipeline.drain(timeout: .milliseconds(300))
-                    await drained.record(complete: complete, elapsed: ContinuousClock.now - started)
+                    let started = clock.now
+                    let deadline: ContinuousClock.Instant = started + .milliseconds(300)
+                    async let complete = pipeline.drain(timeout: .milliseconds(300))
+                    await clock.waitForSleeper()
+                    #expect(clock.pendingDeadlines == [deadline])
+                    clock.advance(by: .milliseconds(300))
+                    await drained.record(complete: await complete, elapsed: clock.now - started)
                 })
             }
             while await drained.value == nil {
@@ -551,8 +559,6 @@ struct EngineTests {
         let returned = try #require(outcome, "the drain did not return")
         let result = try #require(returned)
         #expect(!result.complete)
-        #expect(result.elapsed >= .milliseconds(300))
-        #expect(result.elapsed < .seconds(2))
     }
 
     /// An external engine is drained through its normal end of input: its stdin closes
