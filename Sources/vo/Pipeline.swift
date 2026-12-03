@@ -287,10 +287,9 @@ struct Pipeline {
     /// Opens a live channel's capture and starts it, calling `onChange` when it has to be
     /// rebuilt. Nil opens the real device. Tests pass a fake.
     var openCapture: (@Sendable (_ channel: AudioChannel, _ onChange: @escaping @Sendable (CaptureChange) -> Void) async throws -> LiveCapture)? = nil
-    /// Where the `VO_TRACE` startup lines go. Tests read them to check when they come.
-    var trace: @Sendable (String) -> Void = emitTrace
-    /// Where the download notice goes.
-    var progress: @Sendable (String) -> Void = emitProgress
+    /// Where the pipeline reports its events (downloads, `prepared`, `ready`, `capture`,
+    /// recording warnings). Tests read them to check what comes when.
+    var events: @Sendable (Event) -> Void = { report($0) }
     /// `--text-filter`. Every finalized segment passes through it before `seq`,
     /// translation and output.
     var textFilter: TextFilter? = nil
@@ -331,13 +330,16 @@ struct Pipeline {
         // translation model only System Settings installs) fails it before any download.
         try await resolveDependencies(
             engine.dependencies + translationDependencies + (textFilter.map { [$0.dependency] } ?? []),
-            notify: progress)
+            notify: events)
 
         // Opened after the dependencies, so a run that stops on one leaves no file, and
         // before any capture, so the first sample is recorded. A WAV is valid after
         // every write, so closing it here and in cancel() releases it, and removes a
         // file that never got a format because the engine got no audio.
-        let recordings = try await recordAudio?.open(notice: progress) ?? [:]
+        let events = events
+        let recordings = try await recordAudio?.open(notice: {
+            events(.warning("recording-stopped", $0, hint: "Free disk space, or record a shorter run. The transcription goes on."))
+        }) ?? [:]
         await recorders.register(recordings.values)
         do {
             if let textFilter {
@@ -399,18 +401,19 @@ struct Pipeline {
         // input to this one instant and the leading silence it pads covers only the
         // capture open.
         let sessionStart = hostTimeNowSeconds()
+        let sessionStartDate = Date()
         let preparation = Task { try await prepareRun() }
         defer { preparation.cancel() }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             if enableMic {
                 group.addTask {
-                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.mic])
+                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, sessionStartDate: sessionStartDate, preparation: preparation, recorder: recordings[.mic])
                 }
             }
             if enableSpeaker {
                 group.addTask {
-                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.speaker])
+                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, sessionStartDate: sessionStartDate, preparation: preparation, recorder: recordings[.speaker])
                 }
             }
             for try await _ in group {}
@@ -433,7 +436,7 @@ struct Pipeline {
     private func prepareRun() async throws {
         let prepareStarted = ContinuousClock.now
         try await engine.prepare()
-        trace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
+        events(.prepared(engine: engine.name, seconds: (ContinuousClock.now - prepareStarted) / .seconds(1)))
     }
 
     /// How long Ctrl-C waits for the engines to finalize the speech they hold. Parakeet
@@ -476,6 +479,7 @@ struct Pipeline {
         channel: AudioChannel,
         counter: SeqCounter,
         sessionStart: Double,
+        sessionStartDate: Date,
         preparation: Task<Void, Error>,
         recorder: WAVRecorder?
     ) async throws {
@@ -533,7 +537,13 @@ struct Pipeline {
 
         // Every sample from here on reaches the engine, so this is when the channel is
         // ready for speech, whether or not the engine is prepared yet.
-        trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - channelStarted) / .seconds(1)))
+        let readySeconds = (ContinuousClock.now - channelStarted) / .seconds(1)
+        events(Event(type: .capture, channel: channel, fields: ["state": "opened"]))
+        events(.ready(
+            channel: channel,
+            seconds: readySeconds,
+            sessionStart: sessionStartDate,
+            trace: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, readySeconds)))
 
         let inputFormat = Task {
             try await preparation.value
@@ -652,7 +662,12 @@ struct Pipeline {
                 // audio queues from then on. A file has no capture, so its ready line is
                 // the engine's.
                 if channel == .file {
-                    trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
+                    let seconds = (ContinuousClock.now - sessionStarted) / .seconds(1)
+                    self.events(.trace(
+                        "engine-ready",
+                        channel: channel,
+                        fields: ["seconds": .seconds(seconds)],
+                        line: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, seconds)))
                 }
                 continue
             case .volatile(let text):
@@ -775,7 +790,7 @@ struct Pipeline {
         recorder: WAVRecorder?,
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
-        let progress = progress
+        let events = events
         let makeAnalysis = inputAnalysisFactory(channel: channel)
         return Task.detached {
             guard let inputFormat = try? await inputFormat.value else { return }
@@ -826,7 +841,7 @@ struct Pipeline {
                 guard !Task.isCancelled, let change = rebind.takeRebindRequest() else { break }
                 // The new stream's first buffer bridges the reopen gap from
                 // fedEndHostTime automatically, so no extra state is needed here.
-                guard let reopened = await reopenCapture(channel: channel, change: change, progress: progress, makeCapture: makeCapture) else { break }
+                guard let reopened = await reopenCapture(channel: channel, change: change, events: events, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
             analysis?.finish()
@@ -911,6 +926,9 @@ struct Pipeline {
         } else {
             preconditionFailure("file mode needs inputURL or rawPCMDescriptor")
         }
+        // The file is open and nothing is fed yet, so every record of the channel comes
+        // after this one. The engine's warm-up has its own `engine-ready` trace.
+        events(.ready(channel: .file, seconds: 0, sessionStart: fileTimelineAnchor(), trace: nil))
         // After the file opens, so a wrong path leaves no file to block the next run.
         await recorder?.begin(format: inputFormat)
 
@@ -981,11 +999,7 @@ struct Pipeline {
         // round-trip stays consistent against the same TZ database the
         // formatter uses. Computed once outside the loop so a mid-run TZ
         // change cannot drift the anchor.
-        let localEpoch: Date = {
-            var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = .current
-            return cal.date(from: DateComponents(year: 1970, month: 1, day: 1)) ?? Date(timeIntervalSince1970: 0)
-        }()
+        let localEpoch = fileTimelineAnchor()
 
         // Stopping the source ends the input through the resampler, after the buffer it
         // is feeding, as at EOF.
@@ -1091,37 +1105,56 @@ func reopenBackoffDelay(attempt: Int) -> Duration {
 /// that would make the tap install fail) for seconds at a time, and giving up on the
 /// first refusal silently drops that channel for the rest of the session while vo still
 /// looks healthy. Returns nil when the channel should end.
-private func reopenCapture(
+func reopenCapture(
     channel: AudioChannel,
     change: CaptureChange,
-    progress: @Sendable (String) -> Void,
+    events: @Sendable (Event) -> Void,
+    maxAttempts: Int = maxReopenAttempts,
+    backoff: (Int) -> Duration = reopenBackoffDelay(attempt:),
     makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
 ) async -> AsyncStream<TimedBuffer>? {
     let notices = ReopenNotices(channel: channel, change: change)
+    let changeName = change == .device ? "device" : "speaker-app"
     var lastError: Error?
-    for attempt in 0..<maxReopenAttempts {
-        let delay = reopenBackoffDelay(attempt: attempt)
+    for attempt in 0..<maxAttempts {
+        let delay = backoff(attempt)
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { return nil }
         }
         if Task.isCancelled { return nil }
+        // One stderr notice per outage, not per attempt, so a long retry streak does
+        // not bury the transcript's own stderr output. The record comes every attempt.
+        events(Event(
+            type: .capture,
+            channel: channel,
+            fields: ["state": "reopening", "change": .string(changeName), "attempt": .int(attempt + 1)],
+            stderr: attempt == 1 ? [.notice(.warning, notices.retrying, code: "capture-reopening")] : []
+        ))
         do {
             let stream = try await makeCapture()
-            if let notice = attempt == 0 ? notices.reopened : notices.back { progress(notice) }
+            let notice = attempt == 0 ? notices.reopened : notices.back
+            events(Event(
+                type: .capture,
+                channel: channel,
+                fields: ["state": "opened", "change": .string(changeName), "attempt": .int(attempt + 1)],
+                stderr: notice.map { [.notice(.info, $0, code: "capture-reopened")] } ?? []
+            ))
             return stream
         } catch is CancellationError {
             return nil
         } catch {
-            // One notice per outage, not per attempt, so a long retry streak does not
-            // bury the transcript's own stderr output.
-            if attempt == 0 { progress(notices.retrying) }
             lastError = error
         }
     }
     // Flattened because a VoError description spans several lines, and this notice shares
     // stderr with a JSONL consumer's own logging, where one event has to stay one line.
-    let reason = lastError.map { " (\(singleLine(describeError($0))))" } ?? ""
-    progress(notices.gaveUp(reason: reason))
+    let reason = lastError.map { singleLine(describeError($0)) }
+    events(Event(
+        type: .capture,
+        channel: channel,
+        fields: ["state": "lost", "change": .string(changeName), "reason": .optional(reason)],
+        stderr: [.notice(.warning, notices.gaveUp(reason: reason.map { " (\($0))" } ?? ""), code: "capture-lost")]
+    ))
     return nil
 }
 
@@ -1133,29 +1166,29 @@ struct ReopenNotices {
 
     var reopened: String? {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) changed. Following the new default."
+        case .device: "The \(channel.deviceDescription) changed. Following the new default."
         case .speakerApps: nil
         }
     }
 
     var back: String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) is back. Following the new default."
-        case .speakerApps: "vo: the speaker tap is rebuilt."
+        case .device: "The \(channel.deviceDescription) is back. Following the new default."
+        case .speakerApps: "The speaker tap is rebuilt."
         }
     }
 
     var retrying: String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…"
-        case .speakerApps: "vo: the speaker tap could not be rebuilt yet. Retrying…"
+        case .device: "The \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…"
+        case .speakerApps: "The speaker tap could not be rebuilt yet. Retrying…"
         }
     }
 
     func gaveUp(reason: String) -> String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
-        case .speakerApps: "vo: the speaker tap could not be rebuilt after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        case .device: "The \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        case .speakerApps: "The speaker tap could not be rebuilt after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
         }
     }
 }
@@ -1170,6 +1203,14 @@ func describeError(_ error: Error) -> String {
     case let e as CoreAudioError: return e.description
     default: return error.localizedDescription
     }
+}
+
+/// The wall clock that file mode puts at offset 0: local 1970-01-01T00:00:00, so two
+/// runs of a file in the same time zone give the same timestamps.
+func fileTimelineAnchor() -> Date {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    return cal.date(from: DateComponents(year: 1970, month: 1, day: 1)) ?? Date(timeIntervalSince1970: 0)
 }
 
 /// Collapse a multi-line message into one line, for the stderr notices that are read as

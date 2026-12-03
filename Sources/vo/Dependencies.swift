@@ -24,15 +24,15 @@ extension Dependency {
     }
 }
 
-/// Check every dependency, then fetch the missing ones in order, after one notice that
-/// names them all. Every check runs before the first fetch, so a dependency the run
+/// Check every dependency, then fetch the missing ones in order, between one `download`
+/// event that names them all, whose stderr line is the one notice, and one at the end. Every check runs before the first fetch, so a dependency the run
 /// cannot have fails the run before any download. A network failure becomes
 /// `VoError.dependencyUnreachable` with the dependency's name. Returns the names of the
 /// fetched dependencies.
 @discardableResult
 func resolveDependencies(
     _ dependencies: [any Dependency],
-    notify: (String) -> Void = emitProgress
+    notify: (Event) -> Void = { report($0) }
 ) async throws -> [String] {
     var missing: [any Dependency] = []
     var seen: Set<String> = []
@@ -41,7 +41,9 @@ func resolveDependencies(
     }
     guard !missing.isEmpty else { return [] }
 
-    notify("Downloading \(spokenList(missing.map(\.name)))… (first run only)")
+    let names = missing.map(\.name)
+    let started = ContinuousClock.now
+    notify(.downloadStarted(names))
     for dependency in missing {
         do {
             try await dependency.fetch()
@@ -49,7 +51,8 @@ func resolveDependencies(
             throw VoError.dependencyUnreachable(name: dependency.name, underlying: error)
         }
     }
-    return missing.map(\.name)
+    notify(.downloadEnded(names, seconds: (ContinuousClock.now - started) / .seconds(1)))
+    return names
 }
 
 /// "a", "a and b", "a, b and c".

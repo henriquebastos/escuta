@@ -248,6 +248,7 @@ func runListen(
     if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
     configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
     configuredPipeline.recordAudio = recording
+    configuredPipeline.events = { events.report($0) }
     let pipeline = configuredPipeline
 
     let deviceLabels = input == nil

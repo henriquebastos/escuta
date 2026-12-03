@@ -139,6 +139,15 @@ struct RunEventsTests {
         #expect(end["drain_seconds"] == nil)
         #expect(records.allSatisfy { $0["v"] as? Int == 1 })
         #expect(process.exited == nil)
+        // The channel's ready comes before any record of the channel, with the origin
+        // of its timeline.
+        let types = output.types
+        let ready = try #require(types.firstIndex(of: "ready"))
+        #expect(ready < (try #require(types.firstIndex(of: "segment"))))
+        #expect(records[ready]["channel"] as? String == "file")
+        #expect(records[ready]["session_start"] as? String == formatEventTimestamp(fileTimelineAnchor()))
+        #expect(records.firstIndex { ($0["channel"] as? String) == "file" } == ready)
+        #expect(types.contains("prepared"))
     }
 
     @Test func aStartupErrorBeforeTheSessionGivesErrorThenEnd() async throws {

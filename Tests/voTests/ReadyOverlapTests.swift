@@ -195,8 +195,7 @@ private func makeLivePipeline(engine: PreparingEngine, captures: [FakeCapture], 
     pipeline.openCapture = { channel, _ in
         try await captures.first { $0.channel == channel }!.open(log: log)
     }
-    pipeline.trace = { log.append($0) }
-    pipeline.progress = { log.append($0) }
+    pipeline.events = { if !$0.text.isEmpty { log.append($0.text) } }
     return pipeline
 }
 

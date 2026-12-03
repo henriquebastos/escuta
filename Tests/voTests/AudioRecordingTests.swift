@@ -177,8 +177,7 @@ private func pipeline(
         inputURL: inputURL
     )
     pipeline.recordAudio = recording
-    pipeline.trace = { _ in }
-    pipeline.progress = progress
+    pipeline.events = { if !$0.text.isEmpty { progress($0.text) } }
     return pipeline
 }
 

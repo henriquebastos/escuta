@@ -134,7 +134,7 @@ struct SpeakerAppRebuildTests {
     @Test func aSpeakerAppRebuildSaysNothingOnSuccess() {
         let notices = ReopenNotices(channel: .speaker, change: .speakerApps)
         #expect(notices.reopened == nil)
-        #expect(ReopenNotices(channel: .speaker, change: .device).reopened == "vo: the system audio output device changed. Following the new default.")
+        #expect(ReopenNotices(channel: .speaker, change: .device).reopened == "The system audio output device changed. Following the new default.")
     }
 }
 

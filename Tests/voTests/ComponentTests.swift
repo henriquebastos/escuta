@@ -180,7 +180,7 @@ struct ComponentTests {
             FakeDependency("a", present: false, record: recorder.callAsFunction),
             FakeDependency("b", present: true, record: recorder.callAsFunction),
             FakeDependency("c", present: false, record: recorder.callAsFunction),
-        ], notify: notices.callAsFunction)
+        ], notify: { if !$0.text.isEmpty { notices($0.text) } })
 
         #expect(fetched == ["a", "c"])
         #expect(recorder.all == ["check a", "check b", "check c", "fetch a", "fetch c"])
@@ -192,7 +192,7 @@ struct ComponentTests {
         let notices = LineRecorder()
         let fetched = try await resolveDependencies(
             [FakeDependency("a", present: true), FakeDependency("b", present: true)],
-            notify: notices.callAsFunction)
+            notify: { if !$0.text.isEmpty { notices($0.text) } })
         #expect(fetched.isEmpty)
         #expect(notices.all.isEmpty)
     }
@@ -205,7 +205,7 @@ struct ComponentTests {
             try await resolveDependencies([
                 FakeDependency("model", present: false, record: recorder.callAsFunction),
                 FakeDependency("translation", present: nil, record: recorder.callAsFunction),
-            ], notify: notices.callAsFunction)
+            ], notify: { if !$0.text.isEmpty { notices($0.text) } })
         }
         #expect(recorder.all == ["check model", "check translation"])
         #expect(notices.all.isEmpty)

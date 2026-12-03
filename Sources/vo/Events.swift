@@ -233,6 +233,51 @@ extension Event {
     }
 }
 
+// MARK: - Lifecycle events
+
+extension Event {
+    /// A dependency fetch starts. Its stderr line is the one notice of a download.
+    static func downloadStarted(_ names: [String]) -> Event {
+        Event(
+            type: .download,
+            fields: ["state": "start", "dependencies": .array(names.map { .string($0) })],
+            stderr: [.notice(.info, "Downloading \(spokenList(names))… (first run only)", code: "download")]
+        )
+    }
+
+    static func downloadEnded(_ names: [String], seconds: Double) -> Event {
+        Event(type: .download, fields: [
+            "state": "end", "dependencies": .array(names.map { .string($0) }), "seconds": .seconds(seconds),
+        ])
+    }
+
+    static func prepared(engine: String, seconds: Double) -> Event {
+        Event(
+            type: .prepared,
+            fields: ["engine": .string(engine), "seconds": .seconds(seconds)],
+            stderr: [.trace(.trace, String(format: "vo trace: engine=%@ prepare=%.3f", engine, seconds))]
+        )
+    }
+
+    /// A channel can take speech. `trace` is the `VO_TRACE` ready line, which a live
+    /// channel writes here and a file channel when its engine is ready.
+    static func ready(channel: AudioChannel, seconds: Double, sessionStart: Date, trace: String?) -> Event {
+        Event(
+            type: .ready,
+            channel: channel,
+            fields: ["seconds": .seconds(seconds), "session_start": .string(formatEventTimestamp(sessionStart))],
+            stderr: trace.map { [.trace(.trace, $0)] } ?? []
+        )
+    }
+
+    /// One of the other `VO_TRACE` timings, as a `trace` record with `name`.
+    static func trace(_ name: String, channel: AudioChannel? = nil, fields: [String: EventValue] = [:], line: String) -> Event {
+        var fields = fields
+        fields["name"] = .string(name)
+        return Event(type: .trace, channel: channel, fields: fields, stderr: [.trace(.trace, line)])
+    }
+}
+
 // MARK: - Output
 
 /// Where the stdout records go. `write` may block, and it runs on the writer thread.

@@ -581,7 +581,7 @@ Default types:
 | `session` | First record. | `version`, `engine`, `engine_source` (`default`, `config` or `cli`), `options` (each effective engine option as `{"value":V,"source":S}`, by key), `channels`, `src` (list of BCP-47), `dst` (list or null), `input` (a path, `-` or null), `devices` (live only, `{"mic":{"name":N,"pinned":B},...}`), `speaker_apps` (labels), `recording` (path by channel, or null), `transcript` (the `--transcript` path or null), `text_filter` (the command or null). |
 | `download` | A dependency fetch starts or ends. | `state` (`start` or `end`), `dependencies` (names), `seconds` (on `end`). A failed fetch gives no `end`, and an `error` follows. |
 | `prepared` | The engine's `prepare()` ended. | `engine`, `seconds`. |
-| `ready` | A channel can take speech. | `channel`, `seconds`, `session_start`. Live, it comes when the channel's first capture started, and `seconds` is the time to open it. In file mode, it comes when the engine yields `.ready`, and `seconds` is the time from the start of the session. |
+| `ready` | A channel can take speech. | `channel`, `seconds`, `session_start`. Live, it comes when the channel's first capture started, and `seconds` is the time to open it. In file mode, it comes when the input is open and before any audio is fed, with `seconds` 0. The engine's warm-up in file mode is the `trace` record `engine-ready`. |
 | `capture` | A live capture opened, is about to try a reopen, or is lost. A reopen gives one `reopening` per attempt. | `channel`, `state` (`opened`, `reopening` or `lost`), `change` (`device` or `speaker-app`, not on the first `opened`), `attempt` (from 1, on `reopening` and on an `opened` after a reopen), `reason` (on `lost`). |
 | `speaker-app` | The `--speaker-app` tap waits, takes processes, or is rebuilt. | `state` (`waiting`, `tapped` or `rebuilding`), `apps` (labels), `pids`, `seconds` (on a `tapped` at the start of a tap or after a live update). |
 | `speech` | The segmenter opened or ended an utterance (`parakeet`, `whisperkit`, and an external engine in utterance mode). | `channel`, `state` (`start` or `end`), `start` (the utterance start, pre-roll included), `end` and `cut` (`silence`, `maxLength` or `endOfInput`) on `end`. |
@@ -601,7 +601,7 @@ Opt-in types:
 | `vad` | Every 32 ms window that a segmenter scores. | `channel`, `start`, `p`, `rms`. |
 | `latency` | With `VO_TRACE_REALTIME=1`, per segment. | `channel`, `end`, `latency`, `eof`, `text`. |
 | `log` | A line that a child process wrote to stderr. | `source` (`engine` or `text-filter`), `channel` (engine only), `line`. |
-| `trace` | The other `VO_TRACE` timings. | `name`, then the fields of that trace: `speaker-app-update-failed` (`status`), `speaker-app-first-buffer` (`seconds`, `since_change`), `speaker-silence-overlap` (`dropped`), `text-filter` (`id`, `channel`, `seconds`, `dropped`). |
+| `trace` | The other `VO_TRACE` timings. | `name`, then the fields of that trace. They are `engine-ready` (`seconds`, file mode), `speaker-app-update-failed` (`status`), `speaker-app-first-buffer` (`seconds`, `since_change`), `speaker-silence-overlap` (`dropped`), `text-filter` (`id`, `channel`, `seconds`, `dropped`). |
 
 ##### Order and flushing
 
