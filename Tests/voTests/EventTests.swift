@@ -161,6 +161,19 @@ struct EventTests {
         #expect(output.types == ["session", "warning", "end"])
     }
 
+    @Test func aSelectionWithoutSessionHoldsNothing() {
+        let output = RecordingEventOutput()
+        let reporter = EventReporter(output: output, selection: [.segment, .level], gates: .none, stderr: { _ in })
+        reporter.report(Event(type: .session))
+        reporter.report(Event(type: .segment))
+        reporter.report(Event(type: .level))
+        reporter.finish()
+        #expect(output.types == ["segment", "level"])
+        reporter.report(Event(type: .end))
+        reporter.finish()
+        #expect(output.types == ["segment", "level", "end"])
+    }
+
     @Test func aStartupErrorOpensStdoutAfterTheHeldRecords() {
         let output = RecordingEventOutput()
         let reporter = EventReporter(output: output, gates: .none, stderr: { _ in })

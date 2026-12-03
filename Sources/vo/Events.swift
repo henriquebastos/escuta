@@ -358,7 +358,8 @@ final class EventReporter: @unchecked Sendable {
         self.writesStdout = output != nil
         self.stderr = stderr
         self.levelCapacity = max(1, levelCapacity)
-        self.open = !holdsUntilSession
+        // Only a selected `session` can open the queue, so without one nothing waits.
+        self.open = !holdsUntilSession || !self.selection.contains(.session)
         if let output {
             // The thread holds the reporter, which lives for the run.
             let thread = Thread { self.writeLoop(output) }
