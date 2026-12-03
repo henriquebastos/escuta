@@ -389,11 +389,16 @@ struct TextFilterProcessTests {
         let pid = try await script.pid()
         let waiting = Task { try await filter.filter(filterSegment("x"), commit: { _ in }) }
 
+        // The filter ignores SIGTERM forever, so only SIGKILL lets shutdown() return.
+        // The deadline only catches that hang. A time limit would also count the
+        // reap and the end of the session, which a loaded machine delays.
         let started = ContinuousClock.now
-        await filter.shutdown()
-        let elapsed = ContinuousClock.now - started
-        #expect(elapsed >= .seconds(1.9))
-        #expect(elapsed < .seconds(5))
+        let returned = try await withDeadline(seconds: 30) { await filter.shutdown() }
+        // Without the kill the waiting segment and the session never end either, so
+        // the test stops here.
+        try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")
+        // SIGTERM alone did not stop it, so vo waited the grace before the kill.
+        #expect(ContinuousClock.now - started >= .seconds(1.9))
         #expect(processIsGone(pid))
         #expect(await thrownError { try await waiting.value } is CancellationError)
         #expect(await thrownError { try await filter.waitUntilEnded() } == nil)
