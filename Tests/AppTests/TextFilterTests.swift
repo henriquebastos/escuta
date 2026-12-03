@@ -430,8 +430,10 @@ struct TextFilterProcessTests {
         let example = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("examples/text-filter-words/fix-words").path
+        // A FIX_WORDS in the shell that runs the tests would replace the example's rules.
+        let wrapper = try FakeFilterScript("unset FIX_WORDS\nexec '\(example)'")
         let logs = Lines()
-        let filter = TextFilter(command: example, log: { logs.append($0.text) }, trace: { _ in })
+        let filter = TextFilter(command: wrapper.path, log: { logs.append($0.text) }, trace: { _ in })
         let commits = Commits()
         try filter.start()
         try await filter.filter(filterSegment("Um, teh para keet model."), commit: { await commits.commit($0) })

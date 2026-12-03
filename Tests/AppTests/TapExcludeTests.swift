@@ -34,6 +34,12 @@ struct EnvironmentNameTests {
         #expect(read == gates)
     }
 
+    @Test func theOldVOConfigIsIgnored() {
+        let expected: String = "/Users/someone/.config/escuta/config.json"
+        let path = engineConfigFilePath(environment: ["VO_CONFIG": "/y/vo.json"], homeDirectory: "/Users/someone")
+        #expect(path == expected)
+    }
+
     @Test func theOldVONamesOpenNoGate() {
         let old: [String: String] = ["VO_TRACE": "1", "VO_TRACE_VAD": "1", "VO_TRACE_LEVEL": "1", "VO_TRACE_REALTIME": "1"]
         let read = TraceGates(environment: old)

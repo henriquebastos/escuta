@@ -33,6 +33,8 @@ struct NSExceptionBridgeTests {
         } catch {
             let err = error as NSError
             #expect(err.domain == ECNSExceptionErrorDomain)
+            let expectedDomain: String = "io.github.henriquebastos.escuta.NSException"
+            #expect(err.domain == expectedDomain)
             #expect(err.localizedDescription == "boom")
             #expect(err.userInfo[ECNSExceptionNameKey] as? String == NSExceptionName.invalidArgumentException.rawValue)
         }
