@@ -393,7 +393,7 @@ struct TextFilterProcessTests {
         // The deadline only catches that hang. A time limit would also count the
         // reap and the end of the session, which a loaded machine delays.
         let started = ContinuousClock.now
-        let returned = try await withDeadline(seconds: 30) { await filter.shutdown() }
+        let returned: Void? = try await withDeadline(seconds: 30) { await filter.shutdown() }
         // Without the kill the waiting segment and the session never end either, so
         // the test stops here.
         try #require(returned != nil, "shutdown() did not return, so no SIGKILL came")

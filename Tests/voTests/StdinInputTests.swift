@@ -171,7 +171,8 @@ struct RawPCMSourceTests {
 
         #expect(fromRaw.map(\.samples.count) == [4096, 4096, 1000])
         #expect(fromRaw == fromWAV)
-        #expect(fromRaw.map(\.hostTime) == [0, 4096 / 16000.0, 8192 / 16000.0])
+        let hostTimes: [Double] = [0, 4096 / 16000.0, 8192 / 16000.0]
+        #expect(fromRaw.map(\.hostTime) == hostTimes)
         #expect(fromRaw[0].samples.prefix(4) == [-1, Float(32767) / 32768, 0, Float(-1) / 32768])
     }
 
@@ -271,8 +272,8 @@ struct RawPCMSourceTests {
         let reading = Task { try await source.nextBuffer() }
         try await Task.sleep(for: .milliseconds(200))
         source.stop()
-        let result = try #require(try await withDeadline(seconds: 5) { try await reading.value == nil })
-        #expect(result)
+        let ended: Bool? = try await withDeadline(seconds: 5) { try await reading.value == nil }
+        #expect(ended == true)
         // 200 ms at one try per 10 ms is about 20 tries. A spinning loop makes far more.
         #expect(calls.value >= 2)
         #expect(calls.value < 100)
@@ -483,7 +484,8 @@ struct StdinPipelineTests {
         let fromRaw = try await runPipeline(rawPCMDescriptor: fd)
 
         #expect(fromRaw.error == nil)
-        #expect(fromRaw.samples.count == 16000 + 777)
+        let sampleCount: Int = 16000 + 777
+        #expect(fromRaw.samples.count == sampleCount)
         #expect(fromRaw.samples == fromWAV.samples)
         #expect(fromRaw.lines.count == 3)
         #expect(fromRaw.lines.allSatisfy { $0["channel"] as? String == "file" })

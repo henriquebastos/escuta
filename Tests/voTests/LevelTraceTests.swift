@@ -222,7 +222,8 @@ struct LevelTraceTests {
         analysis.finish()
 
         #expect(analysis.windowFrames == 512)
-        #expect(analyzer.windows.map(\.start) == (0..<8).map { Double($0 * 512) / 16000 })
+        let starts: [Double] = (0..<8).map { Double($0 * 512) / 16000 }
+        #expect(analyzer.windows.map(\.start) == starts)
         #expect(analyzer.windows.map(\.samples.count) == [512, 512, 512, 512, 512, 512, 512, 458])
         #expect(analyzer.windows.flatMap(\.samples) == samples)
     }
@@ -304,7 +305,8 @@ struct LevelTraceTests {
         analysis.finish()
 
         #expect(analyzer.windows.map(\.samples.count) == [512, 88])
-        #expect(analyzer.windows.flatMap(\.samples) == (0..<600).map { Float($0) / 1000 })
+        let samples: [Float] = (0..<600).map { Float($0) / 1000 }
+        #expect(analyzer.windows.flatMap(\.samples) == samples)
     }
 
     /// In file mode every window of the engine input gets one line, in order, with the
@@ -464,7 +466,8 @@ struct LevelTraceTests {
         let lines = levels.all
         #expect(lines.count == 32)
         #expect(lines.allSatisfy { $0.hasPrefix("vo trace level: engine=external:fake-engine channel=file start=") })
-        #expect(lines.map { field("start", in: $0) } == (0..<32).map { String(format: "%.3f", Double($0 * 512) / 16000) })
+        let starts: [String] = (0..<32).map { String(format: "%.3f", Double($0 * 512) / 16000) }
+        #expect(lines.map { field("start", in: $0) } == starts)
         // Each window's rms against the Float tone it was converted from, within the
         // s16 quantization.
         for (index, line) in lines.enumerated() {
