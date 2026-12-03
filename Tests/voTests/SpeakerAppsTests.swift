@@ -88,10 +88,10 @@ struct SpeakerAppRebuildTests {
     @Test func theWaitingNoticeIsPrintedOncePerRun() {
         let log = Lines()
         let processes = ProcessList([terminalSay])
-        let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [], listProcesses: { processes.current }, progress: log.append)
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [], listProcesses: { processes.current }, progress: { log.append($0.text) })
         #expect(apps.pidsToTap() == [])
         #expect(apps.pidsToTap() == [])
-        #expect(log.all == ["vo: no audio process of com.google.Chrome is running yet. The speaker channel waits for one."])
+        #expect(log.all == ["No audio process of com.google.Chrome is running yet. The speaker channel waits for one."])
     }
 
     @Test func aNewProcessIsFoundWithItsApp() {
@@ -109,17 +109,17 @@ struct SpeakerAppRebuildTests {
 
     @Test func anUpdateIsAnnouncedWithoutAChangeTime() {
         let log = Lines()
-        let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: log.append)
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: { log.append($0.text) })
         apps.announce(SpeakerAppsAddition(pids: [10], apps: ["com.google.Chrome"]), rebuilding: false)
-        #expect(log.all == ["vo: com.google.Chrome started audio process 10. Added to the speaker tap."])
+        #expect(log.all == ["com.google.Chrome started audio process 10. Added to the speaker tap."])
         #expect(apps.takeSecondsSinceChange() == nil)
     }
 
     @Test func aRebuildIsAnnouncedWithItsChangeTime() {
         let log = Lines()
-        let apps = SpeakerApps(apps: ["com.apple.Safari", "com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: log.append)
+        let apps = SpeakerApps(apps: ["com.apple.Safari", "com.google.Chrome"], excluded: [], listProcesses: { [] }, progress: { log.append($0.text) })
         apps.announce(SpeakerAppsAddition(pids: [10, 20], apps: ["com.apple.Safari", "com.google.Chrome"]), rebuilding: true)
-        #expect(log.all == ["vo: com.apple.Safari, com.google.Chrome started audio process 10, 20. Rebuilding the speaker tap."])
+        #expect(log.all == ["com.apple.Safari, com.google.Chrome started audio process 10, 20. Rebuilding the speaker tap."])
         #expect(apps.takeSecondsSinceChange() != nil)
         #expect(apps.takeSecondsSinceChange() == nil)
     }
@@ -267,12 +267,45 @@ struct SpeakerAppNameTests {
     @Test func theNoticesUseTheLabel() throws {
         let log = Lines()
         let processes = ProcessList([])
-        let apps = SpeakerApps(apps: ["com.google.Chrome"], labels: ["Google Chrome (com.google.Chrome)"], excluded: [], listProcesses: { processes.current }, progress: log.append)
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], labels: ["Google Chrome (com.google.Chrome)"], excluded: [], listProcesses: { processes.current }, progress: { log.append($0.text) })
         #expect(apps.pidsToTap() == [])
         processes.current = [chromeAudioService]
         let addition = try #require(apps.addition(tapped: []))
         #expect(addition.apps == ["Google Chrome (com.google.Chrome)"])
-        #expect(log.all == ["vo: no audio process of Google Chrome (com.google.Chrome) is running yet. The speaker channel waits for one."])
+        #expect(log.all == ["No audio process of Google Chrome (com.google.Chrome) is running yet. The speaker channel waits for one."])
+    }
+}
+
+@Suite("Speaker-app events")
+struct SpeakerAppEventTests {
+    @Test func everyNoticeIsASpeakerAppRecord() {
+        let events = EventList()
+        let apps = SpeakerApps(apps: ["com.google.Chrome"], labels: ["Google Chrome"], excluded: [], listProcesses: { [] }, progress: events.report)
+        _ = apps.pidsToTap()
+        apps.tapStarted(pids: [], seconds: 0.25)
+        apps.announce(SpeakerAppsAddition(pids: [10], apps: ["Google Chrome"]), rebuilding: false, tapped: [9, 10], seconds: 0.004)
+        apps.announce(SpeakerAppsAddition(pids: [11], apps: ["Google Chrome"]), rebuilding: true)
+        apps.updateFailed(status: 560947818)
+        apps.firstBuffer(seconds: 0.5, sinceChange: 0.25)
+
+        let all = events.all
+        #expect(all.map(\.type) == [.speakerApp, .speakerApp, .speakerApp, .speakerApp, .trace, .trace])
+        #expect(all.allSatisfy { $0.channel == .speaker })
+        #expect(all.prefix(4).map { $0.fields["state"] } == ["waiting", "tapped", "tapped", "rebuilding"])
+        #expect(all[0].fields["apps"] == .array(["Google Chrome"]))
+        #expect(all[0].stderr == [.notice(.info, "No audio process of Google Chrome is running yet. The speaker channel waits for one.", code: "speaker-app-waiting")])
+        #expect(all[1].stderr == [.trace(.trace, "vo trace: speaker-app pids= start=0.250")])
+        #expect(all[2].fields["pids"] == .array([.int(10)]))
+        #expect(all[2].fields["tapped"] == .array([.int(9), .int(10)]))
+        #expect(all[2].stderr == [
+            .notice(.info, "Google Chrome started audio process 10. Added to the speaker tap.", code: "speaker-app-added"),
+            .trace(.trace, "vo trace: speaker-app pids=9,10 update=0.004"),
+        ])
+        #expect(all[3].stderr == [.notice(.info, "Google Chrome started audio process 11. Rebuilding the speaker tap.", code: "speaker-app-rebuilding")])
+        #expect(all[4].fields["name"] == "speaker-app-update-failed")
+        #expect(all[4].stderr == [.trace(.trace, "vo trace: speaker-app update failed status=560947818")])
+        #expect(all[5].fields["name"] == "speaker-app-first-buffer")
+        #expect(all[5].stderr == [.trace(.trace, "vo trace: speaker-app first-buffer=0.500 since-change=0.250")])
     }
 }
 

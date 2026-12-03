@@ -333,7 +333,7 @@ final class SpeakerCapture: @unchecked Sendable {
         // A new process of a speaker app goes into the live tap. When Core Audio refuses
         // that, the capture is rebuilt through the same rebind as a device change.
         if let speakerApps {
-            emitTrace(String(format: "vo trace: speaker-app pids=%@ start=%.3f", tappedPIDs.map(String.init).joined(separator: ","), hostTimeNowSeconds() - startedAt))
+            speakerApps.tapStarted(pids: tappedPIDs, seconds: hostTimeNowSeconds() - startedAt)
             let uuid = tapDescription.uuid
             let tapObject = tap
             let tapped = TappedPIDs(tappedPIDs)
@@ -347,13 +347,12 @@ final class SpeakerCapture: @unchecked Sendable {
                     switch update {
                     case .updated(let pids):
                         tapped.pids = pids
-                        speakerApps.announce(addition, rebuilding: false)
-                        emitTrace(String(format: "vo trace: speaker-app pids=%@ update=%.3f", pids.map(String.init).joined(separator: ","), hostTimeNowSeconds() - setAt))
+                        speakerApps.announce(addition, rebuilding: false, tapped: pids, seconds: hostTimeNowSeconds() - setAt)
                         return true
                     case .unchanged:
                         return true
                     case .rebuild(let status):
-                        emitTrace("vo trace: speaker-app update failed status=\(status)")
+                        speakerApps.updateFailed(status: status)
                         speakerApps.announce(addition, rebuilding: true)
                         self?.onSpeakerAppsChanged?()
                         return false
@@ -452,18 +451,18 @@ private func setTapDescription(_ tap: AudioObjectID, _ description: CATapDescrip
 private final class FirstBufferTrace: @unchecked Sendable {
     private let speakerApps: SpeakerApps
     private let startedAt: Double
-    private var done = !traceEnabled
+    private var done: Bool
 
     init(speakerApps: SpeakerApps, startedAt: Double) {
         self.speakerApps = speakerApps
         self.startedAt = startedAt
+        self.done = !speakerApps.traced
     }
 
     func seen() {
         guard !done else { return }
         done = true
-        let sinceChange = speakerApps.takeSecondsSinceChange().map { String(format: " since-change=%.3f", $0) } ?? ""
-        emitTrace(String(format: "vo trace: speaker-app first-buffer=%.3f%@", hostTimeNowSeconds() - startedAt, sinceChange))
+        speakerApps.firstBuffer(seconds: hostTimeNowSeconds() - startedAt, sinceChange: speakerApps.takeSecondsSinceChange())
     }
 }
 
@@ -487,14 +486,22 @@ private final class SilenceFeeder: @unchecked Sendable {
     func admit(_ buffer: AVAudioPCMBuffer, hostTime: Double) -> TimedBuffer? {
         let admission = clock.admit(hostTime: hostTime, frames: Int(buffer.frameLength), sampleRate: format.sampleRate, now: hostTimeNowSeconds())
         guard let admission else {
-            emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", Int(buffer.frameLength)))
+            traceOverlap(dropped: Int(buffer.frameLength))
             return nil
         }
         guard admission.dropFrames > 0 else { return TimedBuffer(buffer: buffer, hostTime: admission.hostTime) }
         // A margin too small for this device shows here.
-        emitTrace(String(format: "vo trace: speaker silence overlap dropped=%d", admission.dropFrames))
+        traceOverlap(dropped: admission.dropFrames)
         guard let rest = buffer.droppingLeadingFrames(AVAudioFrameCount(admission.dropFrames)) else { return nil }
         return TimedBuffer(buffer: rest, hostTime: admission.hostTime)
+    }
+
+    private func traceOverlap(dropped: Int) {
+        report(.trace(
+            "speaker-silence-overlap",
+            channel: .speaker,
+            fields: ["dropped": .int(dropped)],
+            line: String(format: "vo trace: speaker silence overlap dropped=%d", dropped)))
     }
 
     func tick() {

@@ -180,7 +180,7 @@ final class SpeakerApps: @unchecked Sendable {
     private let labels: [String: String]
     private let excluded: Set<pid_t>
     private let listProcesses: @Sendable () -> [AudioProcess]
-    private let progress: @Sendable (String) -> Void
+    private let progress: @Sendable (Event) -> Void
     private let lock = NSLock()
     private var announcedWaiting = false
     private var changeSeenAt: Double?
@@ -194,7 +194,7 @@ final class SpeakerApps: @unchecked Sendable {
         labels: [String]? = nil,
         excluded: Set<pid_t> = Set(parseTapExcludedPIDs(ProcessInfo.processInfo.environment["VO_TAP_EXCLUDE_PIDS"])).union([getpid()]),
         listProcesses: @escaping @Sendable () -> [AudioProcess] = listAudioProcesses,
-        progress: @escaping @Sendable (String) -> Void = emitProgress
+        progress: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
         self.apps = apps
         self.labels = Dictionary(zip(apps, labels ?? apps), uniquingKeysWith: { first, _ in first })
@@ -214,7 +214,10 @@ final class SpeakerApps: @unchecked Sendable {
                 defer { announcedWaiting = true }
                 return !announcedWaiting
             }
-            if first { progress("vo: no audio process of \(label) is running yet. The speaker channel waits for one.") }
+            if first {
+                progress(event("waiting", apps: [label], pids: [], notice: (
+                    "No audio process of \(label) is running yet. The speaker channel waits for one.", "speaker-app-waiting")))
+            }
         }
         return pids
     }
@@ -229,15 +232,59 @@ final class SpeakerApps: @unchecked Sendable {
         return SpeakerAppsAddition(pids: added, apps: owners.sorted().map { labels[$0] ?? $0 })
     }
 
-    /// Says on stderr which app started the new pids, and what the speaker channel does.
-    func announce(_ addition: SpeakerAppsAddition, rebuilding: Bool) {
-        let what = "vo: \(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
+    /// Says which app started the new pids, and what the speaker channel does. After a
+    /// live update, `tapped` is every pid the tap now mixes and `seconds` the time the
+    /// update took, for the `VO_TRACE` line.
+    func announce(_ addition: SpeakerAppsAddition, rebuilding: Bool, tapped: [pid_t] = [], seconds: Double? = nil) {
+        let what = "\(addition.apps.joined(separator: ", ")) started audio process \(addition.pids.map(String.init).joined(separator: ", "))."
         if rebuilding {
             lock.withLock { changeSeenAt = hostTimeNowSeconds() }
-            progress("\(what) Rebuilding the speaker tap.")
+            progress(event("rebuilding", apps: addition.apps, pids: addition.pids, notice: ("\(what) Rebuilding the speaker tap.", "speaker-app-rebuilding")))
         } else {
-            progress("\(what) Added to the speaker tap.")
+            var update = event("tapped", apps: addition.apps, pids: addition.pids, notice: ("\(what) Added to the speaker tap.", "speaker-app-added"))
+            if let seconds {
+                update.fields["seconds"] = .seconds(seconds)
+                update.fields["tapped"] = .array(tapped.map { .int(Int($0)) })
+                update.stderr.append(.trace(.trace, String(format: "vo trace: speaker-app pids=%@ update=%.3f", tapped.map(String.init).joined(separator: ","), seconds)))
+            }
+            progress(update)
         }
+    }
+
+    /// A new tap started with `pids`.
+    func tapStarted(pids: [pid_t], seconds: Double) {
+        var start = event("tapped", apps: apps.map { labels[$0] ?? $0 }, pids: pids, notice: nil)
+        start.fields["seconds"] = .seconds(seconds)
+        start.fields["tapped"] = .array(pids.map { .int(Int($0)) })
+        start.stderr = [.trace(.trace, String(format: "vo trace: speaker-app pids=%@ start=%.3f", pids.map(String.init).joined(separator: ","), seconds))]
+        progress(start)
+    }
+
+    /// Core Audio refused the live update, so the capture is rebuilt.
+    func updateFailed(status: OSStatus) {
+        progress(.trace("speaker-app-update-failed", channel: .speaker, fields: ["status": .int(Int(status))], line: "vo trace: speaker-app update failed status=\(status)"))
+    }
+
+    /// The first buffer of a tap, from its start and from the process change that caused it.
+    func firstBuffer(seconds: Double, sinceChange: Double?) {
+        let since = sinceChange.map { String(format: " since-change=%.3f", $0) } ?? ""
+        progress(.trace(
+            "speaker-app-first-buffer",
+            channel: .speaker,
+            fields: ["seconds": .seconds(seconds), "since_change": sinceChange.map { .seconds($0) } ?? .null],
+            line: String(format: "vo trace: speaker-app first-buffer=%.3f%@", seconds, since)))
+    }
+
+    /// True when a trace of the speaker apps has a reader.
+    var traced: Bool { Events.current.wants(.trace, trace: .trace) }
+
+    private func event(_ state: String, apps: [String], pids: [pid_t], notice: (String, String)?) -> Event {
+        Event(
+            type: .speakerApp,
+            channel: .speaker,
+            fields: ["state": .string(state), "apps": .array(apps.map { .string($0) }), "pids": .array(pids.map { .int(Int($0)) })],
+            stderr: notice.map { [.notice(.info, $0.0, code: $0.1)] } ?? []
+        )
     }
 
     /// Seconds from the last process change to now, for the `VO_TRACE` line of the
