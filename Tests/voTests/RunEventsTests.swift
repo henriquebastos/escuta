@@ -150,6 +150,28 @@ struct RunEventsTests {
         #expect(types.contains("prepared"))
     }
 
+    @Test func levelRecordsComeAfterTheReadyOfTheirChannel() async throws {
+        let engine = try ShellEngine("""
+            cat > /dev/null
+            echo '{"start":0.1,"end":0.5,"text":"hello"}'
+            """)
+        defer { engine.remove() }
+        let output = RecordingEventOutput()
+        let run = startRun(
+            engine: engine, input: try engine.wav(seconds: 1), output: output, process: FakeProcess(),
+            selection: EventType.defaultSelection.union([.level]))
+        try await run.value
+        let types = output.types
+        let ready = try #require(types.firstIndex(of: "ready"))
+        let levels = types.indices.filter { types[$0] == "level" }
+        // 1 s in 32 ms windows, the partial last one included.
+        #expect(levels.count == 32)
+        #expect(levels.allSatisfy { $0 > ready })
+        #expect(output.records[levels[0]]["start"] as? Double == 0)
+        #expect(output.records[levels[0]]["channel"] as? String == "file")
+        #expect(types.last == "end")
+    }
+
     @Test func aStartupErrorBeforeTheSessionGivesErrorThenEnd() async throws {
         let engine = try ShellEngine("cat > /dev/null")
         defer { engine.remove() }

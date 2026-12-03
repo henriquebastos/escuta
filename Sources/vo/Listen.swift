@@ -255,6 +255,11 @@ func runListen(
     }
     configuredPipeline.recordAudio = recording
     configuredPipeline.events = { events.report($0) }
+    if !events.wants(.level, trace: .level) {
+        configuredPipeline.levelTrace = nil
+    } else {
+        configuredPipeline.levelTrace = { @Sendable event in events.report(event) }
+    }
     let pipeline = configuredPipeline
 
     let deviceLabels = input == nil

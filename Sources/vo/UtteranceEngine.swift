@@ -184,7 +184,7 @@ extension UtteranceEngine {
         return AsyncThrowingStream { events in
             let session = Task {
                 do {
-                    let analyzers: [any WindowAnalyzer] = vadTraceEnabled ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
+                    let analyzers: [any WindowAnalyzer] = Events.current.wants(.vad, trace: .vad) ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
                     let channelSegmenter = try await segmenter.channelSegmenter(analyzers: analyzers)
                     let channelRecognizer = try await recognizer.channelRecognizer(channel: channel)
                     try await channelRecognizer.withSession(input: input, ready: { events.yield(.ready) }) {
@@ -193,7 +193,7 @@ extension UtteranceEngine {
                             events: events,
                             segmenter: channelSegmenter,
                             recognize: { try await channelRecognizer.recognize($0) },
-                            trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil,
+                            trace: Events.current.wants(.utterance, trace: .trace) ? { report($0.event(engine: name, channel: channel)) } : nil,
                             yieldsReady: false
                         )
                     }
@@ -242,6 +242,25 @@ struct UtteranceTrace: Sendable {
     /// End of speech to finalized line in a live session, where audio arrives in real
     /// time and the cut is followed by recognition.
     var estimatedLiveLatency: Double { silenceWait + recognizeSeconds }
+
+    /// The `utterance` record, whose stderr line is the `VO_TRACE` line.
+    func event(engine: String, channel: AudioChannel) -> Event {
+        Event(
+            type: .utterance,
+            channel: channel,
+            fields: [
+                "cut": .string("\(utterance.cut)"),
+                "start": .seconds(utterance.start),
+                "speech_end": .seconds(speechEnd),
+                "decided": .seconds(utterance.decidedAt),
+                "silence_wait": .seconds(silenceWait),
+                "asr": .seconds(recognizeSeconds),
+                "est_live": .seconds(estimatedLiveLatency),
+                "text": .string(text),
+            ],
+            stderr: [.trace(.trace, line(engine: engine, channel: channel))]
+        )
+    }
 
     func line(engine: String, channel: AudioChannel) -> String {
         func f(_ x: Double) -> String { String(format: "%.3f", x) }

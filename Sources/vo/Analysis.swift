@@ -42,18 +42,27 @@ final class WindowAnalysis {
     }
 }
 
-/// `VO_TRACE_VAD=1` writes every window's speech probability and level to stderr, about
-/// 31 lines a second per channel, to tune the endpointing options on real audio.
-let vadTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_VAD"] == "1"
-
-/// Writes the `VO_TRACE_VAD` line of each window. vo-dictate reads it for its level meter.
+/// Reports the `vad` record of each window. Its stderr line, shown with
+/// `VO_TRACE_VAD=1`, is the `vo trace vad:` line that vo-dictate reads for its level
+/// meter, about 31 lines a second per channel.
 struct VADTraceAnalyzer: WindowAnalyzer {
     let engine: String
     let channel: AudioChannel
+    var report: @Sendable (Event) -> Void = { vo.report($0) }
 
     func analyze(_ window: AnalyzedWindow) {
-        emitProgress("vo trace vad: engine=\(engine) channel=\(channel.rawValue) "
-            + vadTraceFields(start: window.start, probability: window.speechProbability, frame: window.samples))
+        let rms = windowRMS(window.samples)
+        report(Event(
+            type: .vad,
+            channel: channel,
+            fields: [
+                "start": .seconds(window.start),
+                "p": .number(window.speechProbability, places: 3),
+                "rms": .number(Double(rms), places: 5),
+            ],
+            stderr: [.trace(.vad, "vo trace vad: engine=\(engine) channel=\(channel.rawValue) "
+                + vadTraceFields(start: window.start, probability: window.speechProbability, frame: window.samples))]
+        ))
     }
 }
 
@@ -155,19 +164,22 @@ private func channelZeroSamples(_ buffer: AVAudioPCMBuffer) -> [Float]? {
     return nil
 }
 
-/// `VO_TRACE_LEVEL=1` writes the level of every 32 ms window of each channel's engine
-/// input to stderr, with every engine, so a HUD can show a level meter.
-let levelTraceEnabled = ProcessInfo.processInfo.environment["VO_TRACE_LEVEL"] == "1"
-
-/// Writes the `VO_TRACE_LEVEL` line of each window.
+/// Reports the `level` record of every 32 ms window of each channel's engine input,
+/// with every engine, so a HUD can show a level meter. Its stderr line, shown with
+/// `VO_TRACE_LEVEL=1`, is the `vo trace level:` line.
 struct LevelTraceAnalyzer: InputAnalyzer {
     let engine: String
     let channel: AudioChannel
-    let write: @Sendable (String) -> Void
+    let write: @Sendable (Event) -> Void
 
     func analyze(_ window: InputWindow) {
-        write("vo trace level: engine=\(engine) channel=\(channel.rawValue) "
-            + levelTraceFields(start: window.start, frame: window.samples))
+        write(Event(
+            type: .level,
+            channel: channel,
+            fields: ["start": .seconds(window.start), "rms": .number(Double(windowRMS(window.samples)), places: 5)],
+            stderr: [.trace(.level, "vo trace level: engine=\(engine) channel=\(channel.rawValue) "
+                + levelTraceFields(start: window.start, frame: window.samples))]
+        ))
     }
 }
 

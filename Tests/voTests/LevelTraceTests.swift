@@ -159,7 +159,7 @@ private func makePipeline(engine: some TranscriptionEngine, inputURL: URL?, leve
     )
     pipeline.events = { _ in }
     if let levels {
-        pipeline.levelTrace = { levels.append($0) }
+        pipeline.levelTrace = { levels.append($0.text) }
     } else {
         pipeline.levelTrace = nil
     }

@@ -83,3 +83,40 @@ struct LifecycleEventTests {
         #expect(lost?.stderr.first.map { if case .notice(.warning, _, "capture-lost") = $0 { true } else { false } } == true)
     }
 }
+
+@Suite("Trace events")
+struct TraceEventTests {
+    @Test func aLevelWindowIsALevelRecordWithItsTraceLine() {
+        let events = EventList()
+        let analyzer = LevelTraceAnalyzer(engine: "parakeet", channel: .mic, write: events.report)
+        analyzer.analyze(InputWindow(start: 1.024, samples: [0.3, 0.4]))
+        let level = events.all.first
+        #expect(level?.type == .level)
+        #expect(level?.channel == .mic)
+        #expect(level?.fields == ["start": .seconds(1.024), "rms": .number(Double(windowRMS([0.3, 0.4])), places: 5)])
+        #expect(level?.stderr == [.trace(.level, "vo trace level: engine=parakeet channel=mic start=1.024 rms=0.35355")])
+        #expect(level.map { $0.jsonLine.contains("\"rms\":0.35355") } == true)
+    }
+
+    @Test func aScoredWindowIsAVADRecordWithItsTraceLine() {
+        let events = EventList()
+        let analyzer = VADTraceAnalyzer(engine: "parakeet", channel: .speaker, report: events.report)
+        analyzer.analyze(AnalyzedWindow(start: 0.032, samples: [0.3, 0.4], speechProbability: 0.97))
+        let vad = events.all.first
+        #expect(vad?.type == .vad)
+        #expect(vad?.channel == .speaker)
+        #expect(vad?.fields["p"] == .number(0.97, places: 3))
+        #expect(vad?.stderr == [.trace(.vad, "vo trace vad: engine=parakeet channel=speaker start=0.032 p=0.970 rms=0.35355")])
+    }
+
+    @Test func anUtteranceTraceIsAnUtteranceRecordWithItsTraceLine() {
+        let utterance = Utterance(samples: [], startSample: 1600, endSample: 16000, decidedAtSample: 24000, cut: .silence, sampleRate: 16000)
+        let trace = UtteranceTrace(utterance: utterance, speechEnd: 0.9, recognizeSeconds: 0.2, text: "")
+        let event = trace.event(engine: "parakeet", channel: .file)
+        #expect(event.type == .utterance)
+        #expect(event.fields["cut"] == "silence")
+        #expect(event.fields["text"] == "")
+        #expect(event.fields["est_live"] == .seconds(trace.estimatedLiveLatency))
+        #expect(event.stderr == [.trace(.trace, trace.line(engine: "parakeet", channel: .file))])
+    }
+}

@@ -294,7 +294,8 @@ struct Pipeline {
     /// translation and output.
     var textFilter: TextFilter? = nil
     /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
-    var levelTrace: (@Sendable (String) -> Void)? = levelTraceEnabled ? emitProgress : nil
+    /// Where the `level` records go, nil when no one reads them, so nothing is framed.
+    var levelTrace: (@Sendable (Event) -> Void)? = Events.current.wants(.level, trace: .level) ? reportLevel : nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -687,7 +688,12 @@ struct Pipeline {
                 let start = segment.start.flatMap { $0.isFinite ? $0 : nil }
                 let end = segment.end.flatMap { $0.isFinite ? $0 : nil }
                 if let pacer, let end, let (latency, eof) = pacer.latency(segmentEnd: end) {
-                    emitProgress(String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))
+                    self.events(Event(
+                        type: .latency,
+                        channel: channel,
+                        fields: ["end": .seconds(end), "latency": .seconds(latency), "eof": .bool(eof), "text": .string(segment.text)],
+                        stderr: [.trace(.realtime, String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))]
+                    ))
                 }
                 // With --dst set, a segment in a language that has no lane (an engine
                 // that reports a language other than --src) never gets a translation.
@@ -1212,6 +1218,8 @@ func describeError(_ error: Error) -> String {
     default: return error.localizedDescription
     }
 }
+
+@Sendable private func reportLevel(_ event: Event) { report(event) }
 
 /// The wall clock that file mode puts at offset 0: local 1970-01-01T00:00:00, so two
 /// runs of a file in the same time zone give the same timestamps.
