@@ -248,7 +248,7 @@ struct SummarizerTests {
             onNotice: { _ in },
             responder: { prompt in
                 if prompt.contains("The following is part") {
-                    throw VoError.summarizationFailed(reason: "context window exceeded")
+                    throw AppError.summarizationFailed(reason: "context window exceeded")
                 }
                 await recorder.record(prompt)
                 return "# Final Summary"
@@ -301,7 +301,7 @@ struct SummarizerTests {
         )
         await summarizer.append(Summarizer.TranscriptLine(timestamp: "10:00:00", channel: "mic", text: "Hello"))
 
-        await #expect(throws: VoError.self) {
+        await #expect(throws: AppError.self) {
             _ = try await summarizer.finalize()
         }
     }
@@ -361,7 +361,7 @@ struct SummarizerTests {
                 if prompt.contains("The following is part") {
                     await tracker.recordCall()
                     if prompt.contains("Poisoned 1") {
-                        throw VoError.summarizationFailed(reason: "guardrail violation")
+                        throw AppError.summarizationFailed(reason: "guardrail violation")
                     }
                     return "- Good chunk summary"
                 }
@@ -415,7 +415,7 @@ struct SummarizerTests {
                 if prompt.contains("The following is part") {
                     let c = await counter.increment()
                     if c == 1 {
-                        throw VoError.summarizationFailed(reason: "transient error")
+                        throw AppError.summarizationFailed(reason: "transient error")
                     }
                     return "- Recovered chunk"
                 }
@@ -464,7 +464,7 @@ struct SummarizerTests {
                 if prompt.contains("The following is part") {
                     // Fail on the second batch (Utterance 26..50), succeed on 1st and 3rd
                     if prompt.contains("Utterance 26") {
-                        throw VoError.summarizationFailed(reason: "context overflow")
+                        throw AppError.summarizationFailed(reason: "context overflow")
                     }
                     return "- Chunk summary"
                 }

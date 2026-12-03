@@ -219,7 +219,7 @@ struct ComponentTests {
                 [FakeDependency("Parakeet TDT v3", present: false, fetchError: URLError(.notConnectedToInternet))],
                 notify: { _ in })
             Issue.record("the fetch did not fail")
-        } catch VoError.dependencyUnreachable(let name, _) {
+        } catch AppError.dependencyUnreachable(let name, _) {
             #expect(name == "Parakeet TDT v3")
         } catch {
             Issue.record("expected dependencyUnreachable, got \(error)")
@@ -254,7 +254,7 @@ struct ComponentTests {
         #expect(format.channelCount == 1)
         #expect(format.commonFormat == .pcmFormatFloat32)
 
-        await #expect(throws: VoError.self) {
+        await #expect(throws: AppError.self) {
             try await FakeUtteranceEngine(log: CallLog(), segmenterRate: 8000).inputFormat()
         }
     }

@@ -115,7 +115,7 @@ final class MicCapture: @unchecked Sendable {
         // device settles.
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw VoError.audioDeviceNotReady(channel: .mic, format: "\(inputFormat)")
+            throw AppError.audioDeviceNotReady(channel: .mic, format: "\(inputFormat)")
         }
         let builder = self.builder
         do {
@@ -131,7 +131,7 @@ final class MicCapture: @unchecked Sendable {
                 }
             }
         } catch {
-            throw VoError.audioTapInstallFailed(channel: .mic, underlying: error)
+            throw AppError.audioTapInstallFailed(channel: .mic, underlying: error)
         }
         try engine.start()
 
@@ -278,7 +278,7 @@ final class SpeakerCapture: @unchecked Sendable {
 
         var asbd = try tapStreamFormat(tap)
         guard let format = AVAudioFormat(streamDescription: &asbd) else {
-            throw VoError.noCompatibleAudioFormat
+            throw AppError.noCompatibleAudioFormat
         }
 
         let builder = self.builder

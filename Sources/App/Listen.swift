@@ -628,7 +628,7 @@ func finalizeSession(
                 stderr: !isTTY && resolved != nil ? [.notice(.info, "Saved summary: \(resolved!)", code: "summary-saved")] : []
             ))
         } catch {
-            let errorMsg = (error as? VoError)?.description ?? "Failed to generate summary: \(error.localizedDescription)"
+            let errorMsg = (error as? AppError)?.description ?? "Failed to generate summary: \(error.localizedDescription)"
             if isTTY {
                 print("\u{001B}[31m\(errorMsg)\u{001B}[0m")
             }

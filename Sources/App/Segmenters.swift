@@ -90,7 +90,7 @@ func checkSegmenterOptions(_ options: EngineOptions, configPath: String) throws 
         case .cli:
             throw ValidationError("--engine-option \(threshold.spec.key)=\(threshold.value): \(reason)")
         case .config, .default:
-            throw VoError.invalidConfigFile(
+            throw AppError.invalidConfigFile(
                 path: configPath, reason: "engine \(options.engine.rawValue): \(reason)")
         }
     }

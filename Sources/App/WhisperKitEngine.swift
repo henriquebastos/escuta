@@ -315,7 +315,7 @@ struct WhisperModelFolder: Dependency {
         } catch HubDownloadError.unreachable(let error) {
             throw error
         } catch let error as HubDownloadError {
-            throw VoError.dependencyUnavailable(name: name, reason: error.description)
+            throw AppError.dependencyUnavailable(name: name, reason: error.description)
         }
     }
 }

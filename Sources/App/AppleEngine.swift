@@ -248,7 +248,7 @@ struct AppleEngine: TranscriptionEngine {
 
     private func bestAvailableAudioFormat(for transcribers: [SpeechTranscriber]) async throws -> AVAudioFormat {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: transcribers) else {
-            throw VoError.noCompatibleAudioFormat
+            throw AppError.noCompatibleAudioFormat
         }
         return format
     }
@@ -264,7 +264,7 @@ struct SpeechAsset: Dependency {
     func check() async throws -> Bool {
         let supportedIDs = (await SpeechTranscriber.supportedLocales).map { $0.identifier(.bcp47) }
         guard supportedIDs.contains(locale.identifier(.bcp47)) else {
-            throw VoError.unsupportedSpeechLocale(locale, supported: supportedIDs)
+            throw AppError.unsupportedSpeechLocale(locale, supported: supportedIDs)
         }
         let installed = await SpeechTranscriber.installedLocales
         return installed.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) }

@@ -57,7 +57,7 @@ struct WhisperKitEngineTests {
         do {
             _ = try resolve(config: #"{"engines": {"whisperkit": {"model": 3}}}"#)
             Issue.record("a number is not a model")
-        } catch let error as VoError {
+        } catch let error as AppError {
             #expect(error.description.contains("engine whisperkit: model takes one of tiny,"))
         } catch {
             Issue.record("unexpected \(error)")

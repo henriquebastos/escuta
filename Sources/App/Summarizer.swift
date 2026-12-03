@@ -105,7 +105,7 @@ actor Summarizer {
     nonisolated static func checkAvailability() throws {
         let status = availabilityStatus()
         if !status.available {
-            throw VoError.foundationModelNotAvailable(
+            throw AppError.foundationModelNotAvailable(
                 reason: status.reason ?? "Foundation model is currently unavailable."
             )
         }
@@ -247,7 +247,7 @@ actor Summarizer {
                             await onAppendChunk(chunk)
                         }
                     } else {
-                        let reason = singleLine((error as? VoError)?.description ?? error.localizedDescription)
+                        let reason = singleLine((error as? AppError)?.description ?? error.localizedDescription)
                         onNotice("Chunk summary failed (\(reason)). Skipping batch of \(lines.count) utterances.")
                         currentBatchFailureCount = 0
                         // Only retain a failing tail if no partial summaries exist at all so the
@@ -411,7 +411,7 @@ actor Summarizer {
         } catch {
             currentBatchFailureCount += 1
             if currentBatchFailureCount >= maxChunkAttempts {
-                let reason = singleLine((error as? VoError)?.description ?? error.localizedDescription)
+                let reason = singleLine((error as? AppError)?.description ?? error.localizedDescription)
                 onNotice("Chunk summary failed after \(currentBatchFailureCount) attempts (\(reason)). Skipping batch of \(lines.count) utterances.")
                 currentBatchFailureCount = 0
                 shouldContinue = true
@@ -438,7 +438,7 @@ actor Summarizer {
         do {
             try content.write(toFile: resolved, atomically: true, encoding: .utf8)
         } catch {
-            throw VoError.summarizationFailed(reason: "Could not write summary to \(resolved): \(error.localizedDescription)")
+            throw AppError.summarizationFailed(reason: "Could not write summary to \(resolved): \(error.localizedDescription)")
         }
     }
 
@@ -449,10 +449,10 @@ actor Summarizer {
             do {
                 let content = try await responder(prompt)
                 return content.trimmingCharacters(in: .whitespacesAndNewlines)
-            } catch let voError as VoError {
-                throw voError
+            } catch let appError as AppError {
+                throw appError
             } catch {
-                throw VoError.summarizationFailed(reason: error.localizedDescription)
+                throw AppError.summarizationFailed(reason: error.localizedDescription)
             }
         }
 
@@ -462,9 +462,9 @@ actor Summarizer {
             let response = try await session.respond(to: prompt)
             return response.content.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch let genError as LanguageModelSession.GenerationError {
-            throw VoError.summarizationFailed(reason: genError.localizedDescription)
+            throw AppError.summarizationFailed(reason: genError.localizedDescription)
         } catch {
-            throw VoError.summarizationFailed(reason: error.localizedDescription)
+            throw AppError.summarizationFailed(reason: error.localizedDescription)
         }
     }
 

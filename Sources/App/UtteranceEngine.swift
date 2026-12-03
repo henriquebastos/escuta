@@ -172,7 +172,7 @@ extension UtteranceEngine {
                   interleaved: false
               )
         else {
-            throw VoError.noCompatibleAudioFormat
+            throw AppError.noCompatibleAudioFormat
         }
         return format
     }

@@ -398,13 +398,13 @@ struct EngineConfigFile {
             return EngineConfigFile(path: path, exists: false, sections: [:])
         }
         guard !isDirectory.boolValue else {
-            throw VoError.invalidConfigFile(path: path, reason: "it is a directory, not a JSON file.")
+            throw AppError.invalidConfigFile(path: path, reason: "it is a directory, not a JSON file.")
         }
         let data: Data
         do {
             data = try Data(contentsOf: URL(fileURLWithPath: path))
         } catch {
-            throw VoError.invalidConfigFile(path: path, reason: "it could not be read (\(describeError(error))).")
+            throw AppError.invalidConfigFile(path: path, reason: "it could not be read (\(describeError(error))).")
         }
         return try parse(data, path: path)
     }
@@ -418,24 +418,24 @@ struct EngineConfigFile {
             // debug description says where.
             var detail = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? describeError(error)
             if detail.hasSuffix(".") { detail.removeLast() }
-            throw VoError.invalidConfigFile(path: path, reason: "it is not valid JSON (\(detail)).")
+            throw AppError.invalidConfigFile(path: path, reason: "it is not valid JSON (\(detail)).")
         }
         guard let object = root as? [String: Any] else {
-            throw VoError.invalidConfigFile(path: path, reason: "the top level must be a JSON object, got \(JSONScalar(root)).")
+            throw AppError.invalidConfigFile(path: path, reason: "the top level must be a JSON object, got \(JSONScalar(root)).")
         }
         let defaultEngine = try parseDefaults(object["defaults"], path: path)
         guard let enginesValue = object["engines"] else {
             return EngineConfigFile(path: path, exists: true, defaultEngine: defaultEngine, sections: [:])
         }
         guard let engines = enginesValue as? [String: Any] else {
-            throw VoError.invalidConfigFile(
+            throw AppError.invalidConfigFile(
                 path: path, reason: "\"engines\" must be an object keyed by engine name, got \(JSONScalar(enginesValue)).")
         }
         var sections: [EngineKind: Any] = [:]
         for (name, section) in engines {
             guard let engine = EngineKind(rawValue: name) else {
                 let known = EngineKind.allCases.map(\.rawValue).joined(separator: ", ")
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: "\"engines\" names unknown engine \"\(name)\". Known engines: \(known).")
             }
             sections[engine] = section
@@ -448,19 +448,19 @@ struct EngineConfigFile {
     private static func parseDefaults(_ value: Any?, path: String) throws -> EngineSelection? {
         guard let value else { return nil }
         guard let defaults = value as? [String: Any] else {
-            throw VoError.invalidConfigFile(
+            throw AppError.invalidConfigFile(
                 path: path, reason: "\"defaults\" must be an object, got \(JSONScalar(value)).")
         }
         var engine: EngineSelection?
         for key in defaults.keys.sorted() {
             guard key == "engine" else {
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: "\"defaults\" has no key \"\(key)\". Known keys: engine.")
             }
             let raw = defaults[key]!
             guard case .string(let text) = JSONScalar(raw), let selection = EngineSelection(argument: text) else {
                 let allowed = EngineSelection.allValueStrings.joined(separator: ", ")
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: "\"defaults\": engine takes one of \(allowed), got \(JSONScalar(raw)).")
             }
             engine = selection
@@ -478,7 +478,7 @@ struct EngineConfigFile {
         guard let section = sections[engine] else { return [:] }
         let prefix = "engine \(engine.rawValue)"
         guard let options = section as? [String: Any] else {
-            throw VoError.invalidConfigFile(
+            throw AppError.invalidConfigFile(
                 path: path,
                 reason: withOptionsHelp(
                     "\(prefix) must be an object of options, got \(JSONScalar(section)).", engine: engine))
@@ -487,13 +487,13 @@ struct EngineConfigFile {
         var values: [String: EngineOptionValue] = [:]
         for key in options.keys.sorted() {
             guard let spec = schema.first(where: { $0.key == key }) else {
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: withOptionsHelp(unknownOptionReason(key, engine: engine), engine: engine))
             }
             do {
                 values[key] = try spec.accept(json: options[key]!)
             } catch {
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: withOptionsHelp("\(prefix): \(error.reason)", engine: engine))
             }
         }
@@ -509,12 +509,12 @@ extension EngineConfigFile {
         guard let section = sections[engine] else { return [] }
         let prefix = "engine \(engine.rawValue)"
         guard let options = section as? [String: Any] else {
-            throw VoError.invalidConfigFile(
+            throw AppError.invalidConfigFile(
                 path: path, reason: "\(prefix) must be an object of options, got \(JSONScalar(section)).")
         }
         return try options.keys.sorted().map { key in
             if let problem = passthroughKeyProblem(key) {
-                throw VoError.invalidConfigFile(path: path, reason: "\(prefix): \(problem)")
+                throw AppError.invalidConfigFile(path: path, reason: "\(prefix): \(problem)")
             }
             switch JSONScalar(options[key]!) {
             case .string(let value):
@@ -527,7 +527,7 @@ extension EngineConfigFile {
                 }
                 return (key, String(value))
             case let other:
-                throw VoError.invalidConfigFile(
+                throw AppError.invalidConfigFile(
                     path: path, reason: "\(prefix): \(key) takes a string, a number or a boolean, got \(other).")
             }
         }

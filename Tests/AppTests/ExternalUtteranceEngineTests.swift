@@ -153,7 +153,7 @@ private struct Outcome {
     }
 
     var failureReason: String? {
-        guard case .externalEngineFailed(_, _, let reason, _)? = error as? VoError else { return nil }
+        guard case .externalEngineFailed(_, _, let reason, _)? = error as? AppError else { return nil }
         return reason
     }
 }
@@ -278,7 +278,7 @@ struct ExternalUtteranceOptionsTests {
             "--engine-option mode=stream: vo sets --mode itself when segmenter is set.") == true)
         #expect(cliMessage(["segmenter=silero", "max-utterance=29", "cut-lookback=5"]) == nil)
 
-        #expect(throws: VoError.self) {
+        #expect(throws: AppError.self) {
             _ = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","vad-threshold":2}}}"#, [])
         }
     }
@@ -292,7 +292,7 @@ struct ExternalUtteranceOptionsTests {
         do {
             _ = try resolve(config: #"{"engines":{"external":{"segmenter":"silero","mode":"stream"}}}"#, [])
             Issue.record("mode beside segmenter in the config file was accepted")
-        } catch VoError.invalidConfigFile(let path, let reason) {
+        } catch AppError.invalidConfigFile(let path, let reason) {
             #expect(path == "/tmp/vo-test-config.json")
             #expect(reason.hasPrefix("engine external: vo sets --mode itself when segmenter is set."))
         }
@@ -486,7 +486,7 @@ struct ExternalUtteranceProcessTests {
         send([[Float](repeating: 0.1, count: 16000)], to: input)
         let outcome = await collect(engine(script, log: { logs.append($0.text) }).transcribe(channel: .speaker, input: input))
         #expect(outcome.texts.isEmpty)
-        let error = try #require(outcome.error as? VoError)
+        let error = try #require(outcome.error as? AppError)
         guard case .externalEngineFailed(let name, let channel, let reason, let tail) = error else {
             Issue.record("unexpected error \(error)")
             return

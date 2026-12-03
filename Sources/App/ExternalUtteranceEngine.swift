@@ -33,7 +33,7 @@ func externalEngineOptions(_ options: [PassthroughEngineOption], configPath: Str
     func problem(_ reason: String, _ option: PassthroughEngineOption) -> Error {
         switch option.source {
         case .config:
-            VoError.invalidConfigFile(path: configPath, reason: "engine external: \(reason)\n\(externalUtteranceOptionsHelp)")
+            AppError.invalidConfigFile(path: configPath, reason: "engine external: \(reason)\n\(externalUtteranceOptionsHelp)")
         case .cli, .default:
             ValidationError("--engine-option \(option.key)=\(option.value): \(reason)\n\(externalUtteranceOptionsHelp)")
         }
@@ -380,7 +380,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         // goes out, so no later utterance gets the wrong text. One that arrives after
         // that record is caught only by the count at exit.
         if let counts = state.strayCounts {
-            throw VoError.externalEngineFailed(
+            throw AppError.externalEngineFailed(
                 engine: engineName, channel: channel, reason: tooManyAnswers(counts), stderrTail: stderrTail.lines)
         }
         let number = state.willSend()
@@ -413,7 +413,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
             reason = tooManyAnswers(counts)
         }
         if let reason {
-            throw VoError.externalEngineFailed(
+            throw AppError.externalEngineFailed(
                 engine: engineName, channel: channel, reason: reason, stderrTail: stderrTail.lines)
         }
     }
@@ -426,7 +426,7 @@ private final class ExternalChannelRecognizer: ChannelRecognizer, @unchecked Sen
         await stderrPump.value
         if process.terminationRequested && !stoppedHere { return ExternalEngineStopped() }
         let why = stoppedHere ? "kept running with its \(closedPipe) closed" : describeWaitStatus(status)
-        return VoError.externalEngineFailed(
+        return AppError.externalEngineFailed(
             engine: engineName, channel: channel, reason: "\(why) \(reason)", stderrTail: stderrTail.lines)
     }
 

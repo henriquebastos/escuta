@@ -312,17 +312,17 @@ struct ExternalEngineCommandTests {
         #expect(try resolveExternalEngineExecutable(script.path, searchPath: nil) == script.path)
         #expect(try resolveExternalEngineExecutable("fake-engine", searchPath: "/nonexistent:\(dir)") == script.path)
 
-        #expect(throws: VoError.self) { try resolveExternalEngineExecutable("\(dir)/missing", searchPath: nil) }
-        #expect(throws: VoError.self) { try resolveExternalEngineExecutable(dir, searchPath: nil) }
-        #expect(throws: VoError.self) { try resolveExternalEngineExecutable(plain, searchPath: nil) }
-        #expect(throws: VoError.self) { try resolveExternalEngineExecutable("fake-engine", searchPath: "/nonexistent") }
+        #expect(throws: AppError.self) { try resolveExternalEngineExecutable("\(dir)/missing", searchPath: nil) }
+        #expect(throws: AppError.self) { try resolveExternalEngineExecutable(dir, searchPath: nil) }
+        #expect(throws: AppError.self) { try resolveExternalEngineExecutable(plain, searchPath: nil) }
+        #expect(throws: AppError.self) { try resolveExternalEngineExecutable("fake-engine", searchPath: "/nonexistent") }
 
         func message(_ command: String, _ searchPath: String?) -> String? {
             do {
                 _ = try resolveExternalEngineExecutable(command, searchPath: searchPath)
                 return nil
             } catch {
-                return (error as? VoError)?.description
+                return (error as? AppError)?.description
             }
         }
         #expect(message("\(dir)/missing", nil) == "External engine \(dir)/missing does not exist.")
@@ -334,7 +334,7 @@ struct ExternalEngineCommandTests {
 
     /// The command is a dependency, so a run fails on it before any capture opens.
     @Test func dependencyCheckFailsForACommandThatCannotRun() async throws {
-        await #expect(throws: VoError.self) {
+        await #expect(throws: AppError.self) {
             try await resolveDependencies(ExternalEngine(command: "/nonexistent/engine", language: "und").dependencies)
         }
         #expect(try await resolveDependencies(ExternalEngine(command: "/bin/sh", language: "und").dependencies).isEmpty)
@@ -423,7 +423,7 @@ struct ExternalEngineProcessTests {
         let outcome = await collect(engine.transcribe(channel: .speaker, input: input))
 
         #expect(outcome.texts == ["before"])
-        let error = try #require(outcome.error as? VoError)
+        let error = try #require(outcome.error as? AppError)
         guard case .externalEngineFailed(let name, let channel, let reason, let tail) = error else {
             Issue.record("unexpected error \(error)")
             return
@@ -444,7 +444,7 @@ struct ExternalEngineProcessTests {
         let input = PCMInput(capacity: nil)
         send([[1]], to: input, finish: false)
         let outcome = await collect(engine.transcribe(channel: .mic, input: input))
-        guard case .externalEngineFailed(_, _, let reason, let tail)? = outcome.error as? VoError else {
+        guard case .externalEngineFailed(_, _, let reason, let tail)? = outcome.error as? AppError else {
             Issue.record("expected externalEngineFailed, got \(String(describing: outcome.error))")
             return
         }
@@ -461,7 +461,7 @@ struct ExternalEngineProcessTests {
         let input = PCMInput(capacity: 8)
         send(Array(repeating: [Int16](repeating: 7, count: 16000), count: 40), to: input)
         let outcome = await collect(engine.transcribe(channel: .file, input: input))
-        guard case .externalEngineFailed(_, _, let reason, let tail)? = outcome.error as? VoError else {
+        guard case .externalEngineFailed(_, _, let reason, let tail)? = outcome.error as? AppError else {
             Issue.record("expected externalEngineFailed, got \(String(describing: outcome.error))")
             return
         }

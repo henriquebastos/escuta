@@ -68,7 +68,7 @@ struct SegmenterTests {
         do {
             _ = try resolve(config: #"{"engines": {"parakeet": {"energy-threshold": -35}}}"#)
             Issue.record("energy-threshold in the file with the default segmenter resolved")
-        } catch let error as VoError {
+        } catch let error as AppError {
             #expect(error.description.contains(configPath))
             #expect(error.description.contains("engine parakeet: energy-threshold applies only to segmenter=energy, "
                 + "and the segmenter is silero (default)."))
@@ -78,7 +78,7 @@ struct SegmenterTests {
     /// The same rule for `vad-threshold`, the threshold of Silero.
     @Test func refusesTheVadThresholdWithEnergy() throws {
         #expect(throws: ValidationError.self) { try resolve(cli: ["segmenter=energy", "vad-threshold=0.5"]) }
-        #expect(throws: VoError.self) {
+        #expect(throws: AppError.self) {
             try resolve(config: #"{"engines": {"parakeet": {"segmenter": "energy", "vad-threshold": 0.5}}}"#)
         }
         #expect(throws: ValidationError.self) {

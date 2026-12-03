@@ -117,7 +117,7 @@ private func processIsGone(_ pid: pid_t) -> Bool {
 
 /// The reason of a `textFilterFailed`, or nil for any other outcome.
 private func failureReason(_ error: Error?) -> String? {
-    guard case .textFilterFailed(_, let reason, _)? = error as? VoError else { return nil }
+    guard case .textFilterFailed(_, let reason, _)? = error as? AppError else { return nil }
     return reason
 }
 
@@ -194,7 +194,7 @@ struct TextFilterLineTests {
                 _ = try TextFilter(command: command, searchPath: searchPath).executablePath()
                 return nil
             } catch {
-                return (error as? VoError)?.description
+                return (error as? AppError)?.description
             }
         }
         #expect(message("\(dir)/missing", nil) == "Text filter \(dir)/missing does not exist.")
@@ -204,16 +204,16 @@ struct TextFilterLineTests {
 
     /// The command is a dependency, so a run fails on it before any capture opens.
     @Test func dependencyCheckFailsForACommandThatCannotRun() async throws {
-        await #expect(throws: VoError.self) {
+        await #expect(throws: AppError.self) {
             try await resolveDependencies([TextFilter(command: "/nonexistent/filter").dependency])
         }
         #expect(try await resolveDependencies([TextFilter(command: "/bin/cat").dependency]).isEmpty)
     }
 
     @Test func failureMessageNamesTheFilterAndItsStderr() {
-        let withTail = VoError.textFilterFailed(filter: "fix.sh", reason: "exited with status 3", stderrTail: ["a", "b"])
+        let withTail = AppError.textFilterFailed(filter: "fix.sh", reason: "exited with status 3", stderrTail: ["a", "b"])
         #expect(withTail.description == "Text filter fix.sh exited with status 3.\nIts last stderr lines:\n  a\n  b")
-        let without = VoError.textFilterFailed(filter: "fix.sh", reason: "answered id 7 where vo expected id 0", stderrTail: [])
+        let without = AppError.textFilterFailed(filter: "fix.sh", reason: "answered id 7 where vo expected id 0", stderrTail: [])
         #expect(without.description == "Text filter fix.sh answered id 7 where vo expected id 0. It wrote nothing to stderr.")
     }
 }
@@ -325,9 +325,9 @@ struct TextFilterProcessTests {
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         try filter.start()
         let error = await thrownError { try await filter.filter(filterSegment("x"), commit: { _ in }) }
-        let voError = try #require(error as? VoError)
-        guard case .textFilterFailed(let name, let reason, let tail) = voError else {
-            Issue.record("unexpected error \(voError)")
+        let appError = try #require(error as? AppError)
+        guard case .textFilterFailed(let name, let reason, let tail) = appError else {
+            Issue.record("unexpected error \(appError)")
             return
         }
         #expect(name == script.path)
@@ -491,7 +491,7 @@ private struct ScriptedEngine: TranscriptionEngine {
     var chunkDelay: Duration? = nil
     var holdsStreamOpen = false
     /// Thrown after `.ready`, before any input is read.
-    var failure: VoError? = nil
+    var failure: AppError? = nil
     var pauseAfter: Double? = nil
     let resume = Gate()
     let consumed = ConsumedSeconds()
@@ -685,7 +685,7 @@ struct TextFilterPipelineTests {
         let engine = ScriptedEngine(segments: [TranscriptSegment(text: "x", start: nil, end: nil, lang: nil, confidence: nil)])
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let run = try await runFiltered(engine: engine, filter: filter, script: script)
-        guard case .textFilterFailed(_, let reason, let tail)? = run.error as? VoError else {
+        guard case .textFilterFailed(_, let reason, let tail)? = run.error as? AppError else {
             Issue.record("expected textFilterFailed, got \(String(describing: run.error))")
             return
         }
@@ -730,7 +730,7 @@ struct TextFilterPipelineTests {
             try await runFiltered(engine: engine, filter: filter, script: script).error
         }
         let error = try #require(outcome, "run() did not return after the engine failed")
-        guard case .dependencyUnavailable(let name, _)? = error as? VoError else {
+        guard case .dependencyUnavailable(let name, _)? = error as? AppError else {
             Issue.record("expected the engine's error, got \(String(describing: error))")
             return
         }
@@ -851,7 +851,7 @@ struct ParkPathTests {
     @Test func cancellationIsNotReported() {
         #expect(errorToReportWhileParked(nil) == nil)
         #expect(errorToReportWhileParked(CancellationError()) == nil)
-        let failure = VoError.textFilterFailed(filter: "f", reason: "exited with status 1", stderrTail: [])
-        #expect(errorToReportWhileParked(failure) is VoError)
+        let failure = AppError.textFilterFailed(filter: "f", reason: "exited with status 1", stderrTail: [])
+        #expect(errorToReportWhileParked(failure) is AppError)
     }
 }

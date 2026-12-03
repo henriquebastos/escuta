@@ -39,7 +39,7 @@ struct DefaultReportTests {
     @Test func aSkippedSummaryPartIsAWarning() async throws {
         let events = await collectingRunEvents {
             let summarizer = Summarizer(updateIntervalSeconds: 60, maxChunkAttempts: 1, responder: { prompt in
-                if prompt.contains("The following is part") { throw VoError.summarizationFailed(reason: "guardrail") }
+                if prompt.contains("The following is part") { throw AppError.summarizationFailed(reason: "guardrail") }
                 return "# Summary"
             })
             for i in 1...25 {

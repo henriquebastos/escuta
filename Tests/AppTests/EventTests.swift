@@ -268,7 +268,7 @@ struct ReporterLifetimeTests {
         let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
         FailedRunTranscript.set(TranscriptOutcome(path: "/tmp/kept.jsonl", notice: "Kept it at /tmp/kept.jsonl"))
         await #expect(throws: ExitCode.failure) {
-            try await runReportingFailure(reporter) { throw VoError.noCompatibleAudioFormat }
+            try await runReportingFailure(reporter) { throw AppError.noCompatibleAudioFormat }
         }
         #expect(output.records.last?["transcript"] as? String == "/tmp/kept.jsonl")
         #expect(FailedRunTranscript.take().path == nil)

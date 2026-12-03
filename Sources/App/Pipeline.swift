@@ -901,7 +901,7 @@ struct Pipeline {
     ///   - the engine input ends when the file hits EOF, which makes the engine finalize
     ///     its trailing speech and finish its event stream, so this function returns
     ///     without external cancel.
-    ///     A mid-stream read failure surfaces as a thrown VoError.inputFileReadFailed
+    ///     A mid-stream read failure surfaces as a thrown AppError.inputFileReadFailed
     ///     via `try await resampler.value` at the end, instead of the silent truncation
     ///     a `break`-on-error feeder would produce.
     private func runFileChannel(
@@ -912,21 +912,21 @@ struct Pipeline {
         let inputFormat = try await engine.inputFormat()
 
         let source: any PullAudioSource
-        let readFailed: @Sendable (Error) -> VoError
+        let readFailed: @Sendable (Error) -> AppError
         if let rawPCMDescriptor {
             do {
                 source = try RawPCMSource(fileDescriptor: rawPCMDescriptor)
             } catch {
-                throw VoError.standardInputSetupFailed(underlying: error)
+                throw AppError.standardInputSetupFailed(underlying: error)
             }
-            readFailed = { VoError.standardInputReadFailed(underlying: $0) }
+            readFailed = { AppError.standardInputReadFailed(underlying: $0) }
         } else if let inputURL {
             do {
                 source = try FileSource(url: inputURL)
             } catch {
-                throw VoError.inputFileOpenFailed(url: inputURL, underlying: error)
+                throw AppError.inputFileOpenFailed(url: inputURL, underlying: error)
             }
-            readFailed = { VoError.inputFileReadFailed(url: inputURL, underlying: $0) }
+            readFailed = { AppError.inputFileReadFailed(url: inputURL, underlying: $0) }
         } else {
             preconditionFailure("file mode needs inputURL or rawPCMDescriptor")
         }
@@ -951,7 +951,7 @@ struct Pipeline {
         // exactly like runChannel does for live capture, and send into the bounded
         // input. `send` suspends when the input is full, so file reads are paced by
         // the engine's drain rate end-to-end. A read failure rethrows as
-        // VoError.inputFileReadFailed; either way the input is finished, so the engine
+        // AppError.inputFileReadFailed; either way the input is finished, so the engine
         // has consumed everything before it finalizes.
         let pacer = realtimeTraceEnabled ? RealtimePacer() : nil
         let makeAnalysis = inputAnalysisFactory(channel: .file)
@@ -1072,13 +1072,13 @@ struct TranslationModel: Dependency {
         case .installed:
             return true
         case .supported:
-            throw VoError.translationModelNotInstalled(source: source, target: target)
+            throw AppError.translationModelNotInstalled(source: source, target: target)
         case .unsupported:
-            throw VoError.unsupportedTranslationPair(source: source, target: target)
+            throw AppError.unsupportedTranslationPair(source: source, target: target)
         @unknown default:
             // A status we don't recognize is not a confirmed install, so fail fast
             // rather than letting an unverified pair reach the per-chunk translate path.
-            throw VoError.translationModelNotInstalled(source: source, target: target)
+            throw AppError.translationModelNotInstalled(source: source, target: target)
         }
     }
 }
@@ -1150,7 +1150,7 @@ func reopenCapture(
             lastError = error
         }
     }
-    // Flattened because a VoError description spans several lines, and this notice shares
+    // Flattened because a AppError description spans several lines, and this notice shares
     // stderr with a JSONL consumer's own logging, where one event has to stay one line.
     let reason = lastError.map { singleLine(describeError($0)) }
     events(Event(
@@ -1197,13 +1197,13 @@ struct ReopenNotices {
     }
 }
 
-/// Render an `Error` for the user. `VoError` and `CoreAudioError` carry their actionable
+/// Render an `Error` for the user. `AppError` and `CoreAudioError` carry their actionable
 /// text in `description` and conform to no error protocol Foundation knows about, so
 /// `localizedDescription` would flatten exactly the reason we want to show into NSError's
 /// "The operation couldn't be completed." Mirrors `describe` in `SessionLog.swift`.
 func describeError(_ error: Error) -> String {
     switch error {
-    case let e as VoError: return e.description
+    case let e as AppError: return e.description
     case let e as CoreAudioError: return e.description
     default: return error.localizedDescription
     }
@@ -1375,7 +1375,7 @@ func convertBuffer(_ source: AVAudioPCMBuffer, to dstFormat: AVAudioFormat) -> A
     return error == nil ? dst : nil
 }
 
-enum VoError: Error, CustomStringConvertible {
+enum AppError: Error, CustomStringConvertible {
     case noCompatibleAudioFormat
     case unsupportedSpeechLocale(Locale, supported: [String])
     case translationModelNotInstalled(source: Locale, target: Locale)
@@ -1516,7 +1516,7 @@ enum VoError: Error, CustomStringConvertible {
     }
 }
 
-extension VoError: ReportableError {
+extension AppError: ReportableError {
     /// The stable code, the message without advice, and the advice as `hint`, for the
     /// `error` record. `description` keeps the full text for the human views.
     var errorReport: ErrorReport {

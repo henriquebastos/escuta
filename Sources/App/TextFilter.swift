@@ -9,7 +9,7 @@ import Darwin
 /// with `audio` only when the segment has a span. The command answers each line with one
 /// line, `{"id":N,"text":"..."}`, in the same order. An empty text drops the segment.
 /// Its stderr lines go to vo's stderr as `[text-filter] <line>`. Any other answer, or an
-/// exit before vo closed its stdin, fails the run with `VoError.textFilterFailed`.
+/// exit before vo closed its stdin, fails the run with `AppError.textFilterFailed`.
 ///
 /// The filter answers in the order vo wrote, which is one order across the channels, so
 /// `commit` runs in that order, one segment at a time. The caller assigns `seq` inside
@@ -33,7 +33,7 @@ final class TextFilter: @unchecked Sendable {
     private var inputClosed = false
     /// Set by `shutdown()`, so a filter that never started stays stopped.
     private var stopped = false
-    private var failure: VoError?
+    private var failure: AppError?
     private var ended = false
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private let stderrTail = LineTail(capacity: 5)
@@ -64,10 +64,10 @@ final class TextFilter: @unchecked Sendable {
     func executablePath() throws -> String {
         do {
             return try resolveExternalEngineExecutable(command, searchPath: searchPath)
-        } catch VoError.externalEngineNotFound(_, let searchedPATH) {
-            throw VoError.textFilterNotFound(command: command, searchedPATH: searchedPATH)
-        } catch VoError.externalEngineNotExecutable(let path) {
-            throw VoError.textFilterNotExecutable(path: path)
+        } catch AppError.externalEngineNotFound(_, let searchedPATH) {
+            throw AppError.textFilterNotFound(command: command, searchedPATH: searchedPATH)
+        } catch AppError.externalEngineNotExecutable(let path) {
+            throw AppError.textFilterNotExecutable(path: path)
         }
     }
 
@@ -87,8 +87,8 @@ final class TextFilter: @unchecked Sendable {
             let process: ExternalEngineProcess
             do {
                 process = try ExternalEngineProcess.spawn(executable: path, arguments: [])
-            } catch VoError.externalEngineStartFailed(_, let reason) {
-                throw VoError.textFilterFailed(filter: command, reason: "could not start (\(reason))", stderrTail: [])
+            } catch AppError.externalEngineStartFailed(_, let reason) {
+                throw AppError.textFilterFailed(filter: command, reason: "could not start (\(reason))", stderrTail: [])
             }
             self.process = process
             self.lines = lines
@@ -259,7 +259,7 @@ final class TextFilter: @unchecked Sendable {
             return
         }
 
-        let taken: Result<Pending, VoError> = lock.withLock {
+        let taken: Result<Pending, AppError> = lock.withLock {
             guard let head = pending.first else {
                 return .failure(filterFailure("answered id \(id) while no segment waited for an answer"))
             }
@@ -289,12 +289,12 @@ final class TextFilter: @unchecked Sendable {
         continuation.resume()
     }
 
-    private func filterFailure(_ reason: String) -> VoError {
+    private func filterFailure(_ reason: String) -> AppError {
         .textFilterFailed(filter: command, reason: reason, stderrTail: stderrTail.lines)
     }
 
     /// Record the first failure, fail every waiting segment, and stop the command.
-    private func fail(_ error: VoError, process: ExternalEngineProcess) {
+    private func fail(_ error: AppError, process: ExternalEngineProcess) {
         end(throwing: error, markEnded: false)
         process.requestTermination()
         Task { await process.terminate(grace: Self.terminationGrace) }
@@ -302,7 +302,7 @@ final class TextFilter: @unchecked Sendable {
 
     /// Fail or cancel every waiting segment and wake the waiters. `markEnded` is false
     /// for a failure seen while the command still runs, which ends once it is reaped.
-    private func end(throwing error: VoError?, markEnded: Bool = true) {
+    private func end(throwing error: AppError?, markEnded: Bool = true) {
         let (waiting, waiters, outcome): ([Pending], [CheckedContinuation<Void, Never>], Error) = lock.withLock {
             if failure == nil, let error { failure = error }
             if markEnded { ended = true }

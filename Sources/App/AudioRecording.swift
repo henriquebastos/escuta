@@ -53,7 +53,7 @@ struct AudioRecording: Sendable, Equatable {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
-            throw VoError.audioRecordingFailed(path: directory.path, reason: error.localizedDescription)
+            throw AppError.audioRecordingFailed(path: directory.path, reason: error.localizedDescription)
         }
         var recorders: [AudioChannel: WAVRecorder] = [:]
         do {
@@ -119,7 +119,7 @@ actor WAVRecorder {
         guard descriptor >= 0 else {
             let code = errno
             let reason = code == EEXIST ? "the file exists" : String(cString: strerror(code))
-            throw VoError.audioRecordingFailed(path: url.path, reason: reason)
+            throw AppError.audioRecordingFailed(path: url.path, reason: reason)
         }
         self.url = url
         self.descriptor = descriptor

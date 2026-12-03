@@ -27,7 +27,7 @@ extension Dependency {
 /// Check every dependency, then fetch the missing ones in order, between one `download`
 /// event that names them all, whose stderr line is the one notice, and one at the end. Every check runs before the first fetch, so a dependency the run
 /// cannot have fails the run before any download. A network failure becomes
-/// `VoError.dependencyUnreachable` with the dependency's name. Returns the names of the
+/// `AppError.dependencyUnreachable` with the dependency's name. Returns the names of the
 /// fetched dependencies.
 @discardableResult
 func resolveDependencies(
@@ -48,7 +48,7 @@ func resolveDependencies(
         do {
             try await dependency.fetch()
         } catch let error as URLError {
-            throw VoError.dependencyUnreachable(name: dependency.name, underlying: error)
+            throw AppError.dependencyUnreachable(name: dependency.name, underlying: error)
         }
     }
     notify(.downloadEnded(names, seconds: (ContinuousClock.now - started) / .seconds(1)))

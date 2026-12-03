@@ -339,7 +339,7 @@ struct RawPCMSourceTests {
 
     /// A failure to set up the source names stdin and what failed, not a read.
     @Test func setupFailureNamesTheWakePipe() {
-        let message = VoError.standardInputSetupFailed(underlying: RawPCMSourceError.wakePipe(errno: EMFILE)).description
+        let message = AppError.standardInputSetupFailed(underlying: RawPCMSourceError.wakePipe(errno: EMFILE)).description
         #expect(message.contains("stdin"))
         #expect(message.contains("pipe that lets Ctrl-C stop the read"))
         #expect(message.contains(String(cString: strerror(EMFILE))))
@@ -519,7 +519,7 @@ struct StdinPipelineTests {
         let fd = open(FileManager.default.temporaryDirectory.path, O_RDONLY)
         defer { close(fd) }
         let result = try await runPipeline(rawPCMDescriptor: fd)
-        let error = try #require(result.error as? VoError)
+        let error = try #require(result.error as? AppError)
         guard case .standardInputReadFailed = error else {
             Issue.record("expected standardInputReadFailed, got \(error)")
             return

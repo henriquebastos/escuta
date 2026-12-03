@@ -31,13 +31,13 @@ private func effective(_ options: EngineOptions) -> [String: String] {
     Dictionary(uniqueKeysWithValues: options.resolved.map { ($0.spec.key, "\($0.value) \($0.source.rawValue)") })
 }
 
-/// The description of the VoError `body` throws, or nil when it throws something
+/// The description of the AppError `body` throws, or nil when it throws something
 /// else or nothing.
 private func configError(_ body: () throws -> Any) -> String? {
     do {
         _ = try body()
         return nil
-    } catch let error as VoError {
+    } catch let error as AppError {
         return error.description
     } catch {
         return nil

@@ -7,8 +7,8 @@ private struct Underlying: LocalizedError {
     var errorDescription: String? { "disk on fire" }
 }
 
-/// One value of every `VoError` case.
-private let everyVoError: [VoError] = [
+/// One value of every `AppError` case.
+private let everyAppError: [AppError] = [
     .noCompatibleAudioFormat,
     .unsupportedSpeechLocale(Locale(identifier: "en-XX"), supported: ["en-US", "en-GB"]),
     .translationModelNotInstalled(source: Locale(identifier: "en-US"), target: Locale(identifier: "ja-JP")),
@@ -53,23 +53,23 @@ func documentedEventCodes() throws -> Set<String> {
 
 @Suite("Error reports")
 struct ErrorReportTests {
-    @Test func everyVoErrorHasAStableDocumentedCode() throws {
+    @Test func everyAppErrorHasAStableDocumentedCode() throws {
         let documented = try documentedEventCodes()
-        let codes = everyVoError.map(\.errorReport.code)
+        let codes = everyAppError.map(\.errorReport.code)
         #expect(Set(codes).count == codes.count)
         for code in codes { #expect(documented.contains(code), "\(code) is not in the code table") }
     }
 
     @Test func theAdviceMovesToTheHint() {
-        let report = VoError.translationModelNotInstalled(source: Locale(identifier: "en-US"), target: Locale(identifier: "ja-JP")).errorReport
+        let report = AppError.translationModelNotInstalled(source: Locale(identifier: "en-US"), target: Locale(identifier: "ja-JP")).errorReport
         #expect(report.message == "Translation model for en-US → ja-JP is not installed.")
         #expect(report.hint?.contains("System Settings > General > Language & Region > Translation Languages") == true)
-        let locale = VoError.unsupportedSpeechLocale(Locale(identifier: "en-XX"), supported: ["en-US", "en-GB", "ja-JP"]).errorReport
+        let locale = AppError.unsupportedSpeechLocale(Locale(identifier: "en-XX"), supported: ["en-US", "en-GB", "ja-JP"]).errorReport
         #expect(locale.hint == "Try one of these regional variants: en-GB, en-US.")
     }
 
     @Test func aChildFailureCarriesItsStderrLines() throws {
-        let event = Event.failure(VoError.externalEngineFailed(engine: "external:eng", channel: .mic, reason: "exited with status 3", stderrTail: ["boom", "bang"]))
+        let event = Event.failure(AppError.externalEngineFailed(engine: "external:eng", channel: .mic, reason: "exited with status 3", stderrTail: ["boom", "bang"]))
         let record = try #require(JSONSerialization.jsonObject(with: Data(event.jsonLine.utf8)) as? [String: Any])
         #expect(record["type"] as? String == "error")
         #expect(record["code"] as? String == "external-engine-failed")

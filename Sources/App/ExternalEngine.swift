@@ -66,7 +66,7 @@ struct ExternalEngine: TranscriptionEngine {
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatInt16, sampleRate: Self.sampleRate, channels: 1, interleaved: true
         ) else {
-            throw VoError.noCompatibleAudioFormat
+            throw AppError.noCompatibleAudioFormat
         }
         return format
     }
@@ -171,7 +171,7 @@ private func runExternalEngineSession(
     if status == 0 {
         reason += " before its input ended"
     }
-    events.finish(throwing: VoError.externalEngineFailed(
+    events.finish(throwing: AppError.externalEngineFailed(
         engine: name, channel: channel, reason: reason, stderrTail: stderrTail.lines))
 }
 
@@ -234,10 +234,10 @@ func resolveExternalEngineExecutable(_ command: String, searchPath: String?) thr
             ? expanded
             : (files.currentDirectoryPath as NSString).appendingPathComponent(expanded)
         guard isFile(path) else {
-            throw VoError.externalEngineNotFound(command: command, searchedPATH: false)
+            throw AppError.externalEngineNotFound(command: command, searchedPATH: false)
         }
         guard files.isExecutableFile(atPath: path) else {
-            throw VoError.externalEngineNotExecutable(path: path)
+            throw AppError.externalEngineNotExecutable(path: path)
         }
         return path
     }
@@ -252,9 +252,9 @@ func resolveExternalEngineExecutable(_ command: String, searchPath: String?) thr
         nonExecutable = nonExecutable ?? path
     }
     if let nonExecutable {
-        throw VoError.externalEngineNotExecutable(path: nonExecutable)
+        throw AppError.externalEngineNotExecutable(path: nonExecutable)
     }
-    throw VoError.externalEngineNotFound(command: command, searchedPATH: true)
+    throw AppError.externalEngineNotFound(command: command, searchedPATH: true)
 }
 
 // MARK: - Stdout lines
@@ -394,7 +394,7 @@ final class ExternalEngineProcess: @unchecked Sendable {
         guard pipe(&stdinPipe) == 0, pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
             let reason = String(cString: strerror(errno))
             closeAll()
-            throw VoError.externalEngineStartFailed(path: executable, reason: reason)
+            throw AppError.externalEngineStartFailed(path: executable, reason: reason)
         }
 
         var actions: posix_spawn_file_actions_t?
@@ -425,7 +425,7 @@ final class ExternalEngineProcess: @unchecked Sendable {
         for fd in [stdinPipe[0], stdoutPipe[1], stderrPipe[1]] { close(fd) }
         guard rc == 0 else {
             for fd in [stdinPipe[1], stdoutPipe[0], stderrPipe[0]] { close(fd) }
-            throw VoError.externalEngineStartFailed(path: executable, reason: String(cString: strerror(rc)))
+            throw AppError.externalEngineStartFailed(path: executable, reason: String(cString: strerror(rc)))
         }
         // A child that dies while vo writes its stdin would otherwise raise SIGPIPE,
         // which kills vo. The write fails with EPIPE instead, and the exit is reported.

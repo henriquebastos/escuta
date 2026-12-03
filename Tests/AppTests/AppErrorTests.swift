@@ -2,12 +2,12 @@ import Foundation
 import Testing
 @testable import App
 
-@Suite("VoError messages")
-struct VoErrorTests {
+@Suite("AppError messages")
+struct AppErrorTests {
     /// An unsupported locale whose language has supported regional variants should
     /// suggest exactly those variants and nothing from other languages.
     @Test func unsupportedLocaleSuggestsRegionalVariants() {
-        let err = VoError.unsupportedSpeechLocale(
+        let err = AppError.unsupportedSpeechLocale(
             Locale(identifier: "en"),
             supported: ["en-US", "en-GB", "ja-JP"]
         )
@@ -21,7 +21,7 @@ struct VoErrorTests {
 
     /// When no regional variant matches, fall back to pointing at `--doctor`.
     @Test func unsupportedLocaleWithoutNearbyPointsToDoctor() {
-        let err = VoError.unsupportedSpeechLocale(
+        let err = AppError.unsupportedSpeechLocale(
             Locale(identifier: "xx"),
             supported: ["en-US", "ja-JP"]
         )
@@ -34,7 +34,7 @@ struct VoErrorTests {
     /// A supported-but-not-downloaded translation pair names both locales and the
     /// System Settings path the user must follow, since a CLI can't trigger the download.
     @Test func translationModelNotInstalledNamesPairAndInstallPath() {
-        let err = VoError.translationModelNotInstalled(
+        let err = AppError.translationModelNotInstalled(
             source: Locale(identifier: "en-US"),
             target: Locale(identifier: "ja-JP")
         )
@@ -47,7 +47,7 @@ struct VoErrorTests {
 
     /// An unsupported translation pair names both locales and points at `--doctor`.
     @Test func unsupportedTranslationPairPointsToDoctor() {
-        let err = VoError.unsupportedTranslationPair(
+        let err = AppError.unsupportedTranslationPair(
             source: Locale(identifier: "en-US"),
             target: Locale(identifier: "xx")
         )
@@ -67,7 +67,7 @@ struct VoErrorTests {
             code: NSFileReadNoSuchFileError,
             userInfo: [NSLocalizedDescriptionKey: "No such file"]
         )
-        let err = VoError.inputFileOpenFailed(url: url, underlying: underlying)
+        let err = AppError.inputFileOpenFailed(url: url, underlying: underlying)
         let msg = err.description
 
         #expect(msg.contains("Could not open"))
@@ -85,7 +85,7 @@ struct VoErrorTests {
             code: -50,
             userInfo: [NSLocalizedDescriptionKey: "I/O error"]
         )
-        let err = VoError.inputFileReadFailed(url: url, underlying: underlying)
+        let err = AppError.inputFileReadFailed(url: url, underlying: underlying)
         let msg = err.description
 
         #expect(msg.contains("Read failure"))
@@ -97,7 +97,7 @@ struct VoErrorTests {
     /// A device caught mid-switch names the channel and the format it reported, and says
     /// the condition is transient, so the user retries instead of hunting for a setting.
     @Test func audioDeviceNotReadyNamesChannelAndFormat() {
-        let err = VoError.audioDeviceNotReady(channel: .mic, format: "2 ch, 44100 Hz, Float32")
+        let err = AppError.audioDeviceNotReady(channel: .mic, format: "2 ch, 44100 Hz, Float32")
         let msg = err.description
 
         #expect(msg.contains("microphone input device"))
@@ -107,16 +107,16 @@ struct VoErrorTests {
 
     /// Every engine throws this from `inputFormat()`, so it must not name one engine's API.
     @Test func noCompatibleAudioFormatNamesNoEngine() {
-        let msg = VoError.noCompatibleAudioFormat.description
+        let msg = AppError.noCompatibleAudioFormat.description
         #expect(msg.contains("transcription engine"))
         #expect(!msg.contains("SpeechTranscriber"))
     }
 
     /// The reason attached to a stderr notice has to be the error's own actionable text.
-    /// VoError and CoreAudioError conform to no Foundation error protocol, so
+    /// AppError and CoreAudioError conform to no Foundation error protocol, so
     /// localizedDescription would replace it with NSError's generic wording.
     @Test func describeErrorPrefersTheTypesOwnDescription() {
-        let vo = VoError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
+        let vo = AppError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
         #expect(describeError(vo) == vo.description)
         #expect(!describeError(vo).contains("operation couldn"))
 
@@ -136,7 +136,7 @@ struct VoErrorTests {
     /// before it is embedded in one. `audioDeviceNotReady`, the likeliest reason a reopen
     /// keeps failing, is exactly such a description.
     @Test func singleLineCollapsesAMultiLineDescription() {
-        let err = VoError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
+        let err = AppError.audioDeviceNotReady(channel: .mic, format: "0 ch, 0 Hz")
         #expect(err.description.contains("\n"))
 
         let flattened = singleLine(err.description)
@@ -154,7 +154,7 @@ struct VoErrorTests {
             code: 0,
             userInfo: [NSLocalizedDescriptionKey: "Failed to create tap due to format mismatch"]
         )
-        let err = VoError.audioTapInstallFailed(channel: .mic, underlying: underlying)
+        let err = AppError.audioTapInstallFailed(channel: .mic, underlying: underlying)
         let msg = err.description
 
         #expect(msg.contains("microphone input device"))
@@ -163,7 +163,7 @@ struct VoErrorTests {
 
     /// FoundationModels availability error names the reason and points to System Settings / doctor.
     @Test func foundationModelNotAvailableNamesReasonAndSettings() {
-        let err = VoError.foundationModelNotAvailable(reason: "Apple Intelligence is turned off.")
+        let err = AppError.foundationModelNotAvailable(reason: "Apple Intelligence is turned off.")
         let msg = err.description
 
         #expect(msg.contains("Apple Intelligence"))
@@ -174,7 +174,7 @@ struct VoErrorTests {
 
     /// Summarization failure includes the specific failure reason.
     @Test func summarizationFailedIncludesReason() {
-        let err = VoError.summarizationFailed(reason: "Context window exceeded")
+        let err = AppError.summarizationFailed(reason: "Context window exceeded")
         let msg = err.description
 
         #expect(msg.contains("Failed to generate summary"))
@@ -184,7 +184,7 @@ struct VoErrorTests {
     /// An unreachable download names the dependency and the network error, and says one
     /// online run is needed, also for a cache that predates the pinned revisions.
     @Test func dependencyUnreachableAsksForAnOnlineRun() {
-        let err = VoError.dependencyUnreachable(name: "Parakeet TDT v3", underlying: URLError(.notConnectedToInternet))
+        let err = AppError.dependencyUnreachable(name: "Parakeet TDT v3", underlying: URLError(.notConnectedToInternet))
         let msg = err.description
 
         #expect(msg.hasPrefix("Could not download Parakeet TDT v3: "))
@@ -194,7 +194,7 @@ struct VoErrorTests {
     }
 
     @Test func dependencyUnavailableNamesTheDependencyAndReason() {
-        let err = VoError.dependencyUnavailable(name: "Whisper tiny", reason: "it is gone.")
+        let err = AppError.dependencyUnavailable(name: "Whisper tiny", reason: "it is gone.")
         #expect(err.description == "Could not download Whisper tiny: it is gone.")
     }
 }

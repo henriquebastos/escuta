@@ -440,7 +440,7 @@ struct AudioRecordingTests {
         let folder = scratch.appendingPathComponent("rec", isDirectory: true)
         let recording = try AudioRecording.validate(folder.path, channels: [.file])
         let missing = scratch.appendingPathComponent("missing.wav")
-        await #expect(throws: VoError.self) {
+        await #expect(throws: AppError.self) {
             try await pipeline(engine: OnsetEngine(), renderer: NullRenderer(), inputURL: missing, recording: recording).run()
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
