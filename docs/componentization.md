@@ -609,7 +609,7 @@ Opt-in types:
 - `session` is first. It is written before the dependency check, so a cold run streams its `download` records. It has no timeline origin, because `sessionStart` is taken after the downloads. Each `ready` carries the origin as `session_start`, with the same value on every channel, and it comes before any `level`, `speech` or `segment` record of its channel. In file mode `session_start` is the file anchor, local 1970-01-01T00:00:00.
 - A `warning` that comes before `session` (a failed re-exec, a `--speaker-app` notice) waits in the queue until `session` or a startup `error` is written. stderr gets it at once.
 - `level` records are bounded. When the queue holds 64 of them, the oldest one is dropped. Other records are never dropped. So a slow reader cannot stall the capture or the drain with the level, and it still gets every segment.
-- The reporter is flushed on every exit path: the end of the input, the drain, a second Ctrl-C (exit 130), a startup error and the park path. The flush after a second Ctrl-C waits at most 1 s.
+- The reporter is flushed on every exit path. These are the end of the input, the drain, a second Ctrl-C (exit 130), a startup error and the park path. The flush after a second Ctrl-C waits at most 1 s. A reader that is that far behind can then lose records, `end` included, and the last line can be cut in the middle.
 
 ##### Stderr
 
