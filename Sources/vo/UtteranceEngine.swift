@@ -288,12 +288,13 @@ func runUtteranceSession(
     if yieldsReady { events.yield(.ready) }
     var segmenter = segmenter
 
-    // An opening comes before the utterances the same input closed only when it was
-    // decided first. On a tie, the forced cut closed one utterance and opened the next.
+    // An utterance's own opening has its start, and a later opening starts at or after
+    // its end, so the start orders them. The decision sample does not, because a
+    // pre-roll as long as the limit opens and force-cuts an utterance in one frame.
     func emit(_ utterances: [Utterance], after openings: [UtteranceOpening]) async throws {
         var openings = openings[...]
         for utterance in utterances {
-            while let opening = openings.first, opening.decidedAtSample < utterance.decidedAtSample {
+            while let opening = openings.first, opening.startSample <= utterance.startSample {
                 events.yield(.speech(.started(start: opening.start)))
                 openings = openings.dropFirst()
             }

@@ -324,6 +324,49 @@ struct ComponentTests {
         ])
     }
 
+    /// A pre-roll as long as the limit makes the segmenter open and force-cut an
+    /// utterance in one frame. Its start still comes before its end.
+    @Test func aLongPreRollKeepsEachStartBeforeItsEnd() async throws {
+        var settings = UtteranceSegmenter.Settings()
+        settings.sampleRate = 100
+        settings.frameSize = 10
+        settings.preRollSeconds = 2
+        settings.postRollSeconds = 0
+        settings.maxUtteranceSeconds = 1
+        settings.cutLookbackSeconds = 0
+        settings.minSilenceSeconds = 0.2
+        settings.minSilenceFloorSeconds = 0.2
+        // 3 s of silence fills the pre-roll, then 1.5 s of speech and silence.
+        let script: [Double] = Array(repeating: 0, count: 30) + Array(repeating: 1, count: 15) + Array(repeating: 0, count: 5)
+        final class Index: @unchecked Sendable { var next = 0 }
+        let index = Index()
+        let segmenter = DetectorSegmenter(settings: settings) { _ in
+            defer { index.next += 1 }
+            return index.next < script.count ? script[index.next] : 0
+        }
+        let input = PCMInput(capacity: nil)
+        await input.send(try chunk(frames: 500, rate: 100))
+        await input.finish()
+        let (stream, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
+        try await runUtteranceSession(input: input, events: continuation, segmenter: segmenter, recognize: { _ in
+            RecognizedUtterance(text: "", tokens: [])
+        })
+        continuation.finish()
+        var boundaries: [(started: Bool, start: Double)] = []
+        for try await event in stream {
+            switch event {
+            case .speech(.started(let start)): boundaries.append((true, start))
+            case .speech(.ended(let start, _, _)): boundaries.append((false, start))
+            default: break
+            }
+        }
+        #expect(boundaries.count >= 4)
+        #expect(boundaries.map(\.started) == Array([true, false].repeated(boundaries.count / 2)))
+        for pair in stride(from: 0, to: boundaries.count - 1, by: 2) {
+            #expect(boundaries[pair].start == boundaries[pair + 1].start)
+        }
+    }
+
     /// Both presets are utterance engines made of the Silero segmenter, and their
     /// recognizers set the endpointing limit.
     @Test func presetsComposeTheSileroSegmenter() throws {
@@ -478,4 +521,8 @@ struct ComponentTests {
         #expect(summaryText(source: "hello", target: "") == "hello")
         #expect(summaryText(source: "hello", target: nil) == "hello")
     }
+}
+
+private extension Array {
+    func repeated(_ count: Int) -> [Element] { (0..<count).flatMap { _ in self } }
 }
