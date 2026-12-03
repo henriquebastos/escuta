@@ -13,8 +13,8 @@ use hf_hub::{Cache, Repo, RepoType};
 
 use crate::segmenter::BoxError;
 
-pub const MODEL_ENV: &str = "VO_ENGINE_RS_MODEL";
-pub const WHISPER_MODEL_ENV: &str = "VO_ENGINE_RS_WHISPER_MODEL";
+pub const MODEL_ENV: &str = "ENGINE_RS_MODEL";
+pub const WHISPER_MODEL_ENV: &str = "ENGINE_RS_WHISPER_MODEL";
 
 /// A Hugging Face model repository at a fixed revision. The revision plus
 /// the SHA-256 checks mean an upstream re-export cannot change a model under

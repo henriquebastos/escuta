@@ -1,4 +1,4 @@
-//! Example external engine for vo. See README.md for the contract.
+//! Example external engine for Escuta. See README.md for the contract.
 
 mod cli;
 mod model;
@@ -180,7 +180,7 @@ fn fetch_model(asr: Asr) -> ExitCode {
 
 /// Core ML compiles the encoder for the Neural Engine the first time a binary
 /// loads it, 40 s to 2 min for large-v3-turbo on an M3 Pro, and caches the result
-/// per binary. Loading here once keeps that out of the first run, where vo
+/// per binary. Loading here once keeps that out of the first run, where Escuta
 /// starts both channels at the same time.
 fn compile_encoder(path: &Path) -> Result<(), BoxError> {
     whisper::route_logs();
@@ -210,7 +210,7 @@ impl From<String> for Failure {
     }
 }
 
-/// vo cuts the utterances (`--mode utterance`), so the energy VAD does not run
+/// Escuta cuts the utterances (`--mode utterance`), so the energy VAD does not run
 /// and each record is recognized whole.
 fn run_utterances(channel: &str, recognizer: &mut dyn Recognizer) -> Result<(), Failure> {
     let mut stdout = io::stdout().lock();
@@ -237,7 +237,7 @@ fn run(channel: &str, recognizer: &mut dyn Recognizer) -> Result<(), Failure> {
     let mut segmenter = Segmenter::new(SegmenterConfig::live());
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    // The model is loaded and warm, so vo can start its translation warm-up
+    // The model is loaded and warm, so Escuta can start its translation warm-up
     // without competing with ours.
     write_line(&mut stdout, output::READY_LINE)?;
     // 4096 bytes is 128 ms of audio, and read returns early with whatever

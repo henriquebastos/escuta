@@ -44,7 +44,7 @@ pub fn language(lang: &str) -> Language {
 }
 
 /// whisper.cpp and ggml print every load step and every timing to stderr,
-/// which vo would forward line by line, so only warnings and errors pass.
+/// which Escuta would forward line by line, so only warnings and errors pass.
 pub fn route_logs() {
     // SAFETY: the callback is a plain function that only reads the C string
     // it is given, and it needs no user data.

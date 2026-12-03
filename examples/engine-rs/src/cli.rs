@@ -2,7 +2,7 @@
 //! [--asr parakeet|whisper] [--whisper-model <name>] [--model <path>]`, in any
 //! order, or
 //! `--fetch-model` with only the model choice. Unknown `--key value` pairs are
-//! kept aside so main can log and skip them, because vo may pass engine
+//! kept aside so main can log and skip them, because Escuta may pass engine
 //! options that way later.
 
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ segment on stdout, after one {\"ready\":true} line once the model is
 loaded.
 
 --mode stream (the default) cuts the PCM stream into utterances with an energy
-VAD. --mode utterance takes vo's utterances instead, each one a JSON header
+VAD. --mode utterance takes Escuta's utterances instead, each one a JSON header
 line {\"start\":S,\"end\":E,\"samples\":N} and N samples, and answers each
 with exactly one JSON line.
 
@@ -29,7 +29,7 @@ small-q5_1, large-v3-turbo, large-v3-turbo-q8_0 and large-v3-turbo-q5_0 (the
 default). --lang und makes Whisper detect the language of each utterance.
 
 --model is Parakeet's model folder or Whisper's model file. It defaults to
-$VO_ENGINE_RS_MODEL for Parakeet and $VO_ENGINE_RS_WHISPER_MODEL for Whisper,
+$ENGINE_RS_MODEL for Parakeet and $ENGINE_RS_WHISPER_MODEL for Whisper,
 then to the pinned snapshot of istupakov/parakeet-tdt-0.6b-v3-onnx or
 ggerganov/whisper.cpp in the Hugging Face cache ($HF_HUB_CACHE, else
 $HF_HOME/hub, else $XDG_CACHE_HOME/huggingface/hub, else
@@ -43,7 +43,7 @@ loads the model once. A run never downloads.";
 pub enum Channel {
     Mic,
     Speaker,
-    /// vo's `--input` mode.
+    /// Escuta's `--input` mode.
     File,
 }
 
@@ -62,7 +62,7 @@ impl Channel {
 pub enum Mode {
     /// Continuous PCM, cut by the engine's own VAD.
     Stream,
-    /// vo's framed utterances, one answer line each.
+    /// Escuta's framed utterances, one answer line each.
     Utterance,
 }
 

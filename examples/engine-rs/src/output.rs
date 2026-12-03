@@ -1,4 +1,4 @@
-//! One JSON object per stdout line, as vo's external engine contract asks.
+//! One JSON object per stdout line, as Escuta's external engine contract asks.
 //! `lang` is written only when the recognizer detected it, and `confidence`
 //! is left out, because neither recognizer here reports one.
 

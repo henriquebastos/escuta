@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""A vo text filter that applies a word replacement list.
+"""An Escuta text filter that applies a word replacement list.
 
-vo writes one JSON line per segment to stdin and reads one answer line per segment
-from stdout. The rules come from $VO_WORDS, or else from words.txt next to this file.
+Escuta writes one JSON line per segment to stdin and reads one answer line per segment
+from stdout. The rules come from $FIX_WORDS, or else from words.txt next to this file.
 """
 
 import json
@@ -37,19 +37,19 @@ def apply(rules, text):
     text = re.sub(r" ([,.;:!?])", r"\1", text)
     text = re.sub(r"([,.;:!?])[,;:]+", r"\1", text)
     text = re.sub(r"^[,.;:!?]\s*", "", text.strip())
-    # Punctuation alone is an empty segment, which vo drops.
+    # Punctuation alone is an empty segment, which Escuta drops.
     return text.strip() if re.search(r"\w", text) else ""
 
 
 def main():
     default = os.path.join(os.path.dirname(os.path.realpath(__file__)), "words.txt")
-    path = os.environ.get("VO_WORDS", default)
+    path = os.environ.get("FIX_WORDS", default)
     rules = load_rules(path)
     print(f"{len(rules)} rules from {path}", file=sys.stderr, flush=True)
     for line in sys.stdin:
         segment = json.loads(line)
         answer = {"id": segment["id"], "text": apply(rules, segment["text"])}
-        # vo waits for each answer before it sends the next segment of a channel, so
+        # Escuta waits for each answer before it sends the next segment of a channel, so
         # every answer is flushed at once.
         print(json.dumps(answer, ensure_ascii=False), flush=True)
 

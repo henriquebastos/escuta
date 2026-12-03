@@ -1,4 +1,4 @@
-//! vo's utterance mode (`--mode utterance`). vo cuts the input itself and
+//! Escuta's utterance mode (`--mode utterance`). Escuta cuts the input itself and
 //! sends each utterance as one record, a JSON header line
 //! `{"start":S,"end":E,"samples":N}` and then exactly N samples of 16 kHz mono
 //! s16le. The engine answers each record with exactly one JSON line, in
@@ -19,7 +19,7 @@ pub const EMPTY_ANSWER: &str = "{\"text\":\"\"}\n";
 /// and would otherwise allocate whatever it claims.
 const MAX_SAMPLES: usize = 600 * SAMPLE_RATE;
 
-/// vo's header is under 100 bytes. A longer line is not a header, and would
+/// Escuta's header is under 100 bytes. A longer line is not a header, and would
 /// otherwise grow until stdin ends.
 const MAX_HEADER_BYTES: u64 = 4096;
 
@@ -30,7 +30,7 @@ struct Header {
     samples: usize,
 }
 
-/// One utterance as vo framed it. Times are seconds on vo's input timeline.
+/// One utterance as Escuta framed it. Times are seconds on Escuta's input timeline.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub start: f64,
@@ -88,7 +88,7 @@ pub fn read_record(reader: &mut impl BufRead) -> Result<Option<Record>, String> 
 }
 
 /// Recognizes one record whole. The answer is one segment, or none when the
-/// recognizer heard nothing. Pieces are joined, because vo expects exactly
+/// recognizer heard nothing. Pieces are joined, because Escuta expects exactly
 /// one line per utterance.
 pub fn answer(record: &Record, recognizer: &mut dyn Recognizer) -> Result<Answered, BoxError> {
     let started = Instant::now();
