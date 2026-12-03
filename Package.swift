@@ -12,7 +12,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         // No traits. The default TTS trait adds a SwiftPM resource bundle that a bare
-        // Mach-O cannot ship, NemoTextProcessing adds a Rust staticlib, and vo needs
+        // Mach-O cannot ship, NemoTextProcessing adds a Rust staticlib, and Escuta needs
         // only ASR and VAD. FluidAudio honours the opt-out from tools 6.2 on.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
         // Only the WhisperKit product is linked. It brings ArgmaxCore, which vendors its
