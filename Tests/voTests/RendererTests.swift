@@ -432,20 +432,16 @@ struct RendererEventTests {
             translationEnabled: false, out: FileHandle(forWritingAtPath: "/dev/null")!, events: reporter
         )
         await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: nil))
-        final class Done: @unchecked Sendable {
-            let lock = NSLock()
-            var value = false
-        }
-        let done = Done()
+        let done = EndFlag()
         let flushed = Task.detached {
             await renderer.flush()
-            done.lock.withLock { done.value = true }
+            done.set()
         }
         let deadline = ContinuousClock.now + .seconds(2)
-        while !done.lock.withLock({ done.value }), ContinuousClock.now < deadline {
+        while !done.isSet, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let flushedInTime = done.lock.withLock { done.value }
+        let flushedInTime = done.isSet
         #expect(reporter.finish(timeout: .milliseconds(10)) == false)
         // Unblocked either way, so a flush that waits for the reader still ends.
         output.unblock()
