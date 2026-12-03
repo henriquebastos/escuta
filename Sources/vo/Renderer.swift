@@ -89,6 +89,8 @@ actor StreamRenderer: Renderer {
     private let sourceColumnPad: String
     private let sinks: [any TranscriptSink]
     private let isSummaryView: Bool
+    /// Where JSONL mode writes its segment and partial records.
+    private let events: EventReporter
 
     private var commitQueue: [Pair] = []
     private var volatileTexts: [AudioChannel: String] = [:]
@@ -113,10 +115,18 @@ actor StreamRenderer: Renderer {
         showChannelLabel: Bool = true,
         out: FileHandle = .standardOutput,
         sinks: [any TranscriptSink] = [],
-        isSummaryView: Bool = false
+        isSummaryView: Bool = false,
+        events: EventReporter? = nil
     ) {
         self.mode = mode
         self.out = out
+        // A renderer without the run's reporter (a test) writes its records to `out`.
+        self.events = events ?? EventReporter(
+            output: mode == .jsonl ? FileDescriptorEventOutput(descriptor: out.fileDescriptor) : nil,
+            gates: .none,
+            holdsUntilSession: false,
+            stderr: { _ in }
+        )
         self.engineName = engineName
         self.sourceLang = sourceLang
         self.targetLang = targetLang
@@ -136,6 +146,9 @@ actor StreamRenderer: Renderer {
             if isSummaryView { return }
             volatileTexts[channel] = text
             if mode == .tty { redrawLiveRegion() }
+            if events.selects(.partial) {
+                events.report(Event(type: .partial, channel: channel, fields: ["text": .string(text)]))
+            }
 
         case .finalized(let channel, let seq, let source, let timing, let confidence, let srcLangOverride, let dstLangOverride, let awaitsTranslation):
             volatileTexts[channel] = ""
@@ -174,6 +187,7 @@ actor StreamRenderer: Renderer {
 
     func flush() async {
         for sink in sinks { await sink.flush() }
+        events.finish()
         try? out.synchronize()
     }
 
@@ -219,7 +233,7 @@ actor StreamRenderer: Renderer {
 
     /// True when stdout or a sink reads the JSONL record of a chunk.
     private var needsRecord: Bool {
-        mode == .jsonl || sinks.contains { $0.needsRecord }
+        (mode == .jsonl && events.selects(.segment)) || sinks.contains { $0.needsRecord }
     }
 
     private func commitToSinks(_ chunk: CommittedChunk) {
@@ -231,11 +245,11 @@ actor StreamRenderer: Renderer {
         // mode with no transcript sink (e.g. `vo < /dev/null` where stdout is a TTY
         // but stdin isn't, so SessionLog is never opened) the serialized bytes
         // would just be thrown away.
-        let jsonl: String? = needsRecord
-            ? buildJSONL(seq: seq, channel: channel, source: source, target: nil, timing: timing, confidence: confidence, includeTarget: false, srcLangOverride: srcLangOverride, dstLangOverride: nil)
+        let record: Event? = needsRecord
+            ? segmentEvent(seq: seq, channel: channel, source: source, target: nil, timing: timing, confidence: confidence, includeTarget: false, srcLangOverride: srcLangOverride, dstLangOverride: nil)
             : nil
 
-        commitToSinks(CommittedChunk(seq: seq, channel: channel, timestamp: timing.timestamp, source: source, target: nil, record: jsonl))
+        commitToSinks(CommittedChunk(seq: seq, channel: channel, timestamp: timing.timestamp, source: source, target: nil, record: record?.jsonLine))
 
         if isSummaryView {
             return
@@ -245,16 +259,16 @@ actor StreamRenderer: Renderer {
         case .tty:
             writeLine("\(ttyHeader(timing.timestamp, channel))\(source)")
         case .jsonl:
-            if let jsonl { writeLine(jsonl) }
+            if let record { events.report(record) }
         }
     }
 
     private func emitCommittedPair(pair: Pair, target: String?) {
-        let jsonl: String? = needsRecord
-            ? buildJSONL(seq: pair.seq, channel: pair.channel, source: pair.source, target: target, timing: pair.timing, confidence: pair.confidence, includeTarget: translationEnabled, srcLangOverride: pair.srcLangOverride, dstLangOverride: pair.dstLangOverride)
+        let record: Event? = needsRecord
+            ? segmentEvent(seq: pair.seq, channel: pair.channel, source: pair.source, target: target, timing: pair.timing, confidence: pair.confidence, includeTarget: translationEnabled, srcLangOverride: pair.srcLangOverride, dstLangOverride: pair.dstLangOverride)
             : nil
 
-        commitToSinks(CommittedChunk(seq: pair.seq, channel: pair.channel, timestamp: pair.timing.timestamp, source: pair.source, target: target, record: jsonl))
+        commitToSinks(CommittedChunk(seq: pair.seq, channel: pair.channel, timestamp: pair.timing.timestamp, source: pair.source, target: target, record: record?.jsonLine))
 
         if isSummaryView {
             return
@@ -283,7 +297,7 @@ actor StreamRenderer: Renderer {
                 writeLine("\(sourceColumnPad)\u{001B}[38;5;240m(no translation)\u{001B}[0m")
             }
         case .jsonl:
-            if let jsonl { writeLine(jsonl) }
+            if let record { events.report(record) }
         }
     }
 
@@ -299,7 +313,7 @@ actor StreamRenderer: Renderer {
         return aCode == bCode
     }
 
-    private func buildJSONL(
+    private func segmentEvent(
         seq: Int,
         channel: AudioChannel,
         source: String,
@@ -309,23 +323,25 @@ actor StreamRenderer: Renderer {
         includeTarget: Bool,
         srcLangOverride: String?,
         dstLangOverride: String?
-    ) -> String? {
-        var obj: [String: Any] = jsonlBase(seq: seq, channel: channel, timing: timing)
+    ) -> Event {
+        var fields: [String: EventValue] = ["seq": .int(seq), "engine": .string(engineName)]
+        if let start = timing.audioStart, let end = timing.audioEnd {
+            fields["audio"] = .object(["start": .seconds(start), "end": .seconds(end)])
+        }
         let srcLang = srcLangOverride ?? self.sourceLang
         let dstLang = dstLangOverride ?? self.targetLang
-        var srcObj: [String: Any] = ["lang": srcLang, "text": source]
+        var srcObject: [String: EventValue] = ["lang": .string(srcLang), "text": .string(source)]
         if let confidence {
-            srcObj["confidence"] = [
-                "mean": StreamRenderer.decimal3(confidence.mean),
-                "min": StreamRenderer.decimal3(confidence.min),
-            ]
+            srcObject["confidence"] = .object([
+                "mean": .number(confidence.mean, places: 3),
+                "min": .number(confidence.min, places: 3),
+            ])
         }
-        obj["src"] = srcObj
+        fields["src"] = .object(srcObject)
         if includeTarget {
-            obj["dst"] = target.map { ["lang": dstLang, "text": $0] }
-                ?? ["lang": dstLang, "text": NSNull()]
+            fields["dst"] = .object(["lang": .string(dstLang), "text": .optional(target)])
         }
-        return jsonString(obj)
+        return Event(type: .segment, timestamp: timing.timestamp, channel: channel, fields: fields)
     }
 
     // MARK: - TTY formatting helpers
@@ -362,46 +378,6 @@ actor StreamRenderer: Renderer {
             ? "\(ttyTimestamp(timestamp, channel: channel)) \(ttyChannel(channel))  "
             : "\(ttyTimestamp(timestamp, channel: channel))   "
     }
-
-    private func jsonlBase(seq: Int, channel: AudioChannel, timing: ChunkTiming) -> [String: Any] {
-        var obj: [String: Any] = [
-            "seq": seq,
-            "engine": engineName,
-            "channel": channel.rawValue,
-            "timestamp": StreamRenderer.iso8601.string(from: timing.timestamp)
-        ]
-        if let start = timing.audioStart, let end = timing.audioEnd {
-            obj["audio"] = [
-                "start": StreamRenderer.decimal3(start),
-                "end": StreamRenderer.decimal3(end),
-            ]
-        }
-        return obj
-    }
-
-    private func jsonString(_ obj: [String: Any]) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    // JSONSerialization renders a Double at full binary precision, so a value meant to
-    // be 0.948 or 21.54 leaks as 0.94799999999999995 / 21.539999999999999. Re-encode it
-    // as a base-10 Decimal rounded to three places, which serializes cleanly. Callers
-    // must pass a finite value: confidence is 0..1, and audio offsets are
-    // finiteness-guarded at the source (Pipeline), so Int(_:) here never traps.
-    private static func decimal3(_ x: Double) -> Decimal {
-        Decimal(Int((x * 1000).rounded())) / 1000
-    }
-
-    // ISO8601DateFormatter's `string(from:)` is documented as thread-safe.
-    // Use local timezone so JSONL timestamps match what the user sees in TTY mode.
-    // Users who want UTC can override via TZ=UTC.
-    nonisolated(unsafe) private static let iso8601: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        f.timeZone = .current
-        return f
-    }()
 
     // 24-hour HH:mm:ss formatter for TTY timestamps, in local timezone. The summary
     // sink labels its lines with it too.
