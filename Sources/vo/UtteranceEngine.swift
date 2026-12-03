@@ -109,9 +109,10 @@ struct RecognizedToken: Sendable {
 /// only picks its components. The session loop, the format and the trace lines are
 /// the same for every utterance engine.
 protocol UtteranceEngine: TranscriptionEngine {
-    associatedtype SegmenterComponent: Segmenter
     associatedtype RecognizerComponent: UtteranceRecognizer
-    var segmenter: SegmenterComponent { get }
+    /// An existential, because the `segmenter` option picks it at run time
+    /// (`makeSegmenter`).
+    var segmenter: any Segmenter { get }
     var recognizer: RecognizerComponent { get }
 }
 

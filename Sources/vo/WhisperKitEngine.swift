@@ -5,7 +5,7 @@ import Foundation
 
 /// Transcription engine over a Whisper model through Argmax's WhisperKit (Core ML on the
 /// Neural Engine), cut into utterances by Silero VAD. A preset of the Silero segmenter
-/// and the WhisperKit recognizer.
+/// and the WhisperKit recognizer. The `segmenter` option picks another segmenter.
 ///
 /// Whisper is an offline model, so each channel cuts its input into utterances the way
 /// `ParakeetEngine` does and transcribes each one whole. There are no volatile
@@ -32,9 +32,10 @@ struct WhisperKitEngine: UtteranceEngine {
     ]
         // A longer utterance takes longer to decode, so the default stays at 14 s.
         + endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: WhisperKitRecognizer.maxUtteranceSeconds)
+        + segmenterOptionSchema()
 
     let name = EngineKind.whisperkit.rawValue
-    let segmenter: SileroSegmenter
+    let segmenter: any Segmenter
     let recognizer: WhisperKitRecognizer
 
     /// Throws a `ValidationError` when Whisper does not know the language of `source`,
@@ -57,7 +58,7 @@ struct WhisperKitEngine: UtteranceEngine {
         } else {
             language = nil
         }
-        segmenter = SileroSegmenter(settings: UtteranceSegmenter.Settings(endpointing: options))
+        segmenter = makeSegmenter(SegmenterKind(options: options), options: options)
         recognizer = WhisperKitRecognizer(model: model, language: language)
     }
 }
