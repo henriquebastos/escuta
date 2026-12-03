@@ -4,7 +4,8 @@ import Foundation
 import FluidAudio
 
 /// Transcription engine over FluidAudio's Parakeet TDT 0.6b v3, cut into utterances by
-/// Silero VAD. A preset of the Silero segmenter and the Parakeet recognizer.
+/// Silero VAD. A preset of the Silero segmenter and the Parakeet recognizer. The
+/// `segmenter` option picks another segmenter.
 ///
 /// Parakeet TDT is an offline model, so each channel scores its input with Silero VAD
 /// every 32 ms, cuts an utterance at a pause (or near `max-utterance`), and transcribes
@@ -16,16 +17,17 @@ struct ParakeetEngine: UtteranceEngine {
     static let optionSchema = endpointingOptionSchema(
         maxUtterance: ParakeetRecognizer.maxUtteranceSeconds,
         maxUtteranceLimit: ParakeetRecognizer.maxUtteranceSeconds)
+        + segmenterOptionSchema()
 
     let name = EngineKind.parakeet.rawValue
-    let segmenter: SileroSegmenter
+    let segmenter: any Segmenter
     let recognizer: ParakeetRecognizer
 
     /// `hint` is `--src`, passed to the decoder as a script filter when FluidAudio has
     /// one for its language.
     init(hint: Locale?, options: EngineOptions) {
         precondition(options.engine == .parakeet)
-        segmenter = SileroSegmenter(settings: UtteranceSegmenter.Settings(endpointing: options))
+        segmenter = makeSegmenter(SegmenterKind(options: options), options: options)
         recognizer = ParakeetRecognizer(
             language: hint.flatMap { $0.language.languageCode }.flatMap { Language(rawValue: $0.identifier) }
         )

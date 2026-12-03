@@ -137,11 +137,13 @@ private func gatherDoctorReport(engine cliEngine: EngineSelection?, engineOption
     let (engine, engineSource) = resolveEngineSelection(cli: cliEngine, configFile: configFile)
     let engineOptions = engineOptionsReports(
         configFile: configFile, selected: engine.kind, assignments: engineOptionAssignments)
-    let models = await collectAppleModelReports(locales: doctorSpeechLocales(src: src))
+    let models = (await collectAppleModelReports(locales: doctorSpeechLocales(src: src))
         + parakeetCachedModels.map { inspectCachedModel($0, engine: .parakeet) }
         + whisperKitModelReports(model: doctorWhisperKitModel(engineOptions), hub: HubDownloader().hub)
         + [inspectCachedModel(sileroCachedModel, engine: .whisperkit)]
         + [externalModelReport()]
+        + doctorExternalSegmenterModelReports(engineOptions))
+        .map { doctorSegmenterModelReport($0, reports: engineOptions) }
     // Reading the process list registers doctor as a Core Audio client, which adds its
     // own process object to the list, so the report leaves that object out. Nothing
     // else changes.

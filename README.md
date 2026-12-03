@@ -324,11 +324,28 @@ The config file is `$VO_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/vo/config.
 | `cut-lookback` | 3 | 0 to 5 | Span before `max-utterance` searched for the best point for that cut. 0 cuts at the limit |
 | `pre-roll` | 0.5 | 0 to 2 | Audio kept before the detected start of speech |
 | `post-roll` | 0.1 | 0 to 1 | Audio kept after the start of the pause that ends an utterance |
-| `vad-threshold` | 0.6 | 0.1 to 0.99 | Silero speech probability (not a time) that starts speech. A pause starts 0.15 below it. Lower hears quieter speech |
+| `vad-threshold` | 0.6 | 0.1 to 0.99 | Silero speech probability (not a time) that starts speech with `segmenter=silero`. A pause starts 0.15 below it. Lower hears quieter speech |
+| `segmenter` | `silero` | `silero`, `energy` | What decides that a 32 ms window is speech (see Segmenters) |
+| `energy-threshold` | -40 | -80 to -10 | Level in dBFS of a window that starts speech with `segmenter=energy`. A pause starts 3 dB below it |
 
 [docs/bench/parakeet-endpointing.md](docs/bench/parakeet-endpointing.md) explains how the defaults were chosen.
 
 `external` accepts any key and passes it to its command (see External engines). The one exception is `segmenter`, which selects utterance mode, and with it the endpointing keys above, which `vo` then reads itself.
+
+#### Segmenters
+
+`parakeet` and `whisperkit` cut the input into utterances before they transcribe it, and so does `external:<cmd>` in utterance mode. The `segmenter` option picks what scores each 32 ms window. The endpointing options above apply to both segmenters.
+
+- **`silero`** (the default) uses the Silero VAD model, which tells speech from noise.
+- **`energy`** compares the level of the window with `energy-threshold`. It needs no model, so vo does not download or load Silero. It cannot tell speech from other sound of the same level, and the right threshold depends on the input gain. On the project's corpus it cut more sentences in the middle, and the word error rate of `parakeet` went from 1.4% to 2.1% ([docs/bench/segmenters.md](docs/bench/segmenters.md)).
+
+```console
+$ vo --engine-option segmenter=energy --engine-option energy-threshold=-45
+```
+
+Each segmenter has its own threshold option. vo refuses the threshold of the segmenter that the run does not use, such as `energy-threshold` with `silero`. A config file that sets `energy-threshold` must also set `"segmenter": "energy"`. With both in the file, `--engine-option segmenter=silero` still picks Silero for one run.
+
+To find a threshold for your input, run vo with `VO_TRACE_LEVEL=1` and read the `rms=` values on stderr while you speak and while you are silent. The level in dBFS is 20·log10(rms), so `rms=0.01000` is -40 dBFS. Put the threshold between the two levels.
 
 #### External engines
 
@@ -349,7 +366,7 @@ The JSONL `engine` field is `external:<basename of cmd>`, so it does not depend 
 
 ##### Utterance mode
 
-With `--engine-option segmenter=silero`, `vo` cuts the audio with the Silero VAD segmenter of its `parakeet` engine, and the command only recognizes each utterance. `vo` starts it with `--mode utterance` added. The endpointing options in the table above then apply, and `vo` does not pass them to the command. `max-utterance` takes up to 29 s, with a default of 14 s.
+With `--engine-option segmenter=silero` or `segmenter=energy`, `vo` cuts the audio with that segmenter, as for `parakeet` (see Segmenters), and the command only recognizes each utterance. `vo` starts it with `--mode utterance` added. The endpointing options in the table above and `energy-threshold` then apply, and `vo` does not pass them to the command. `max-utterance` takes up to 29 s, with a default of 14 s.
 
 - stdin carries one record per utterance. A record is a JSON header line, such as `{"start":1.5,"end":4.2,"samples":43200}`, then exactly that many samples of 16 kHz mono s16le. The times are seconds on the session timeline.
 - stdout carries exactly one JSON line per utterance, in order, such as `{"text":"Hello.","start":1.6,"end":3.9}`. `lang`, `confidence`, `start` and `end` are optional. Without times, the segment gets the header's span. `{"text":""}` gives no segment.
@@ -391,7 +408,7 @@ $ vo --text-filter /bin/cat   # answers every segment unchanged
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--engine` | `parakeet` | Transcription engine, `apple`, `parakeet`, `whisperkit`, or `external:<cmd>` (see Transcription engines). Without it, `defaults.engine` from the config file applies |
-| `--engine-option <key=value>` | (none) | Set an option of the selected engine. Repeatable, overrides the config file (see Engine options). With `external:<cmd>`, `segmenter=silero` selects utterance mode (see Utterance mode) |
+| `--engine-option <key=value>` | (none) | Set an option of the selected engine, such as `segmenter=energy`. Repeatable, overrides the config file (see Engine options). With `external:<cmd>`, `segmenter` selects utterance mode (see Utterance mode) |
 | `--src` | system locale (`apple`), `und` (others) | Source locale(s), BCP-47. Comma-separated for auto-detect (e.g. `en-US,ja-JP`); each entry must be in `SpeechTranscriber.supportedLocales`. `parakeet`, `whisperkit` and `external` take one optional locale |
 | `--dst` | (none) | Target locale(s), BCP-47. Comma-separated and position-paired with `--src` (e.g. `--src en-US,ja-JP --dst ja-JP,en-US` for bidirectional interpretation). Omit to skip translation |
 | `--no-mic` | (off, mic on) | Disable microphone capture |

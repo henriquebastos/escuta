@@ -9,36 +9,25 @@ import Foundation
 
 // MARK: - Options
 
-/// Keys of an external engine's options that vo reads itself.
+/// Keys of an external engine's options that vo reads itself. `segmenter`
+/// (`SegmenterOptionKey.segmenter`) selects utterance mode.
 enum ExternalEngineOptionKey {
-    /// Selects utterance mode and the segmenter that runs in front of the command.
-    static let segmenter = "segmenter"
     /// vo passes `--mode utterance` itself in utterance mode.
     static let mode = "mode"
 }
 
-/// The segmenters an external engine can run behind.
-enum ExternalSegmenterKind: String, CaseIterable, Sendable {
-    case silero
-}
-
-/// vo's options of an external engine in utterance mode, the segmenter and its
-/// endpointing options. Every other key passes through to the command.
-let externalUtteranceOptionSchema: [EngineOptionSpec] = [
-    EngineOptionSpec(
-        key: ExternalEngineOptionKey.segmenter,
-        kind: .choice(default: ExternalSegmenterKind.silero.rawValue, allowed: ExternalSegmenterKind.allCases.map(\.rawValue)),
-        summary: "Runs this segmenter in front of the command, which then gets one utterance at a time (--mode utterance)."
-    ),
-] + endpointingOptionSchema(
+/// vo's options of an external engine in utterance mode, the endpointing options and
+/// the segmenter registry's. Every other key passes through to the command.
+let externalUtteranceOptionSchema: [EngineOptionSpec] = endpointingOptionSchema(
     maxUtterance: ExternalUtteranceRecognizer.defaultMaxUtteranceSeconds,
-    maxUtteranceLimit: ExternalUtteranceRecognizer.maxUtteranceLimitSeconds)
+    maxUtteranceLimit: ExternalUtteranceRecognizer.maxUtteranceLimitSeconds
+) + segmenterOptionSchema()
 
 /// Split an external engine's options. Without `segmenter` every option passes through,
 /// as before utterance mode existed. With it, `segmenter` and the endpointing keys are
 /// vo's, checked against `externalUtteranceOptionSchema` and never passed on.
 func externalEngineOptions(_ options: [PassthroughEngineOption], configPath: String) throws -> EngineOptions {
-    guard options.contains(where: { $0.key == ExternalEngineOptionKey.segmenter }) else {
+    guard options.contains(where: { $0.key == SegmenterOptionKey.segmenter }) else {
         return EngineOptions(engine: .external, resolved: [], passthrough: options)
     }
     func problem(_ reason: String, _ option: PassthroughEngineOption) -> Error {
@@ -66,7 +55,9 @@ func externalEngineOptions(_ options: [PassthroughEngineOption], configPath: Str
     if let mode = passthrough.first(where: { $0.key == ExternalEngineOptionKey.mode }) {
         throw problem("vo sets --mode itself when segmenter is set.", mode)
     }
-    return EngineOptions(engine: .external, resolved: resolved, passthrough: passthrough)
+    let engineOptions = EngineOptions(engine: .external, resolved: resolved, passthrough: passthrough)
+    try checkSegmenterOptions(engineOptions, configPath: configPath)
+    return engineOptions
 }
 
 private var externalUtteranceOptionsHelp: String {
@@ -80,26 +71,31 @@ private var externalUtteranceOptionsHelp: String {
 
 extension EngineOptions {
     /// The segmenter of an external engine in utterance mode, nil in stream mode.
-    var externalSegmenter: ExternalSegmenterKind? {
-        guard engine == .external,
-              let option = resolved.first(where: { $0.spec.key == ExternalEngineOptionKey.segmenter }),
-              case .string(let name) = option.value
-        else { return nil }
-        return ExternalSegmenterKind(rawValue: name)
+    var externalSegmenter: SegmenterKind? {
+        guard engine == .external, resolved.contains(where: { $0.spec.key == SegmenterOptionKey.segmenter }) else {
+            return nil
+        }
+        return SegmenterKind(options: self)
     }
 }
 
 /// The engine of `--engine external:<cmd>`: the stream engine, or the utterance engine
 /// when the options name a segmenter.
 func makeExternalEngine(command: String, language: String, options: EngineOptions) -> any TranscriptionEngine {
-    switch options.externalSegmenter {
-    case nil:
+    guard let kind = options.externalSegmenter else {
         return ExternalEngine(command: command, language: language, options: options.passthrough)
-    case .silero:
-        return ExternalUtteranceEngine(
-            segmenter: SileroSegmenter(settings: UtteranceSegmenter.Settings(endpointing: options)),
-            recognizer: ExternalUtteranceRecognizer(command: command, language: language, options: options.passthrough))
     }
+    return ExternalUtteranceEngine(
+        segmenter: makeSegmenter(kind, options: options),
+        recognizer: ExternalUtteranceRecognizer(command: command, language: language, options: options.passthrough))
+}
+
+/// The Silero cache under `external`, only in utterance mode, the one mode that can use
+/// it. `doctorSegmenterModelReport` then notes it as unused with `segmenter=energy`.
+func doctorExternalSegmenterModelReports(_ reports: [EngineOptionsReport]) -> [ModelReport] {
+    let external = reports.first { $0.engine == .external }
+    guard external?.options.contains(where: { $0.spec.key == SegmenterOptionKey.segmenter }) == true else { return [] }
+    return [inspectCachedModel(sileroCachedModel, engine: .external)]
 }
 
 // MARK: - Engine
@@ -107,11 +103,11 @@ func makeExternalEngine(command: String, language: String, options: EngineOption
 /// An external engine in utterance mode, the preset of a vo segmenter and
 /// `ExternalUtteranceRecognizer`. Its name is the stream engine's, so the JSONL
 /// `engine` field does not depend on the mode.
-struct ExternalUtteranceEngine<SegmenterComponent: Segmenter>: UtteranceEngine {
+struct ExternalUtteranceEngine: UtteranceEngine {
     /// Open schema, as in stream mode. `externalEngineOptions` reads vo's keys.
     static var optionSchema: [EngineOptionSpec] { [] }
 
-    let segmenter: SegmenterComponent
+    let segmenter: any Segmenter
     let recognizer: ExternalUtteranceRecognizer
 
     var name: String { recognizer.engineName }

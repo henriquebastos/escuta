@@ -167,7 +167,7 @@ private func engine(
     options: [PassthroughEngineOption] = [],
     windowSamples: Int = 16000,
     log: @escaping @Sendable (String) -> Void = { _ in }
-) -> ExternalUtteranceEngine<FixedWindowSegmenter> {
+) -> ExternalUtteranceEngine {
     ExternalUtteranceEngine(
         segmenter: FixedWindowSegmenter(windowSamples: windowSamples),
         recognizer: ExternalUtteranceRecognizer(command: script.path, language: language, options: options, log: log))
@@ -224,8 +224,8 @@ struct ExternalUtteranceOptionsTests {
 
         let engine = try #require(
             makeExternalEngine(command: "/bin/sh", language: "en-US", options: resolved)
-                as? ExternalUtteranceEngine<SileroSegmenter>)
-        #expect(engine.segmenter.settings.minSilenceSeconds == 0.4)
+                as? ExternalUtteranceEngine)
+        #expect((engine.segmenter as? SileroSegmenter)?.settings.minSilenceSeconds == 0.4)
         #expect(engine.name == "external:sh")
         #expect(engine.dependencies.map(\.name) == ["Silero VAD", "external engine /bin/sh"])
         #expect(engine.recognizer.arguments(channel: .speaker)
@@ -260,7 +260,7 @@ struct ExternalUtteranceOptionsTests {
         #expect(range.hasPrefix("--engine-option max-utterance=40: max-utterance takes a number from 1 to 29, got 40."))
         #expect(range.contains("Options vo reads from engine external when segmenter is set:"))
         #expect(cliMessage(["segmenter=webrtc"])?.hasPrefix(
-            "--engine-option segmenter=webrtc: segmenter takes one of silero, got \"webrtc\".") == true)
+            "--engine-option segmenter=webrtc: segmenter takes one of silero, energy, got \"webrtc\".") == true)
         #expect(cliMessage(["segmenter=silero", "mode=stream"])?.hasPrefix(
             "--engine-option mode=stream: vo sets --mode itself when segmenter is set.") == true)
         #expect(cliMessage(["segmenter=silero", "max-utterance=29", "cut-lookback=5"]) == nil)
@@ -292,9 +292,42 @@ struct ExternalUtteranceOptionsTests {
             configFile: file, selected: .external, assignments: ["segmenter=silero", "beam=4"])
         let external = try #require(reports.first { $0.engine == .external })
         #expect(external.error == nil)
-        #expect(external.options.first?.spec.key == "segmenter")
-        #expect(external.options.count == 1 + endpointingOptionSchema(maxUtterance: 14, maxUtteranceLimit: 29).count)
+        #expect(external.options.map(\.spec.key) == externalUtteranceOptionSchema.map(\.key))
+        #expect(external.options.contains { $0.spec.key == "segmenter" && $0.source == .cli })
         #expect(external.passthrough.map(\.key) == ["beam"])
+    }
+
+    /// The energy segmenter of the registry works for external too. It needs no Silero
+    /// model, and the threshold of the unused segmenter is refused.
+    @Test func theEnergySegmenterNeedsNoSilero() throws {
+        let resolved = try resolve(["segmenter=energy", "energy-threshold=-45", "min-silence=0.3", "beam=4"])
+        #expect(resolved.externalSegmenter == .energy)
+        #expect(resolved.passthrough.map(\.key) == ["beam"])
+        let engine = try #require(
+            makeExternalEngine(command: "/bin/sh", language: "und", options: resolved) as? ExternalUtteranceEngine)
+        let segmenter = try #require(engine.segmenter as? EnergySegmenter)
+        #expect(segmenter.settings.minSilenceSeconds == 0.3)
+        #expect(segmenter.settings.speechThreshold == energyScore(decibels: -45))
+        #expect(engine.dependencies.map(\.name) == ["external engine /bin/sh"])
+
+        #expect(throws: ValidationError.self) { _ = try resolve(["segmenter=energy", "vad-threshold=0.5"]) }
+        #expect(throws: ValidationError.self) { _ = try resolve(["segmenter=silero", "energy-threshold=-45"]) }
+    }
+
+    /// `--doctor` lists the Silero cache under external only in utterance mode, and notes
+    /// it as unused with the energy segmenter.
+    @Test func doctorListsSileroInUtteranceModeOnly() throws {
+        let file = try EngineConfigFile.parse(Data("{}".utf8), path: "/tmp/vo-test-config.json")
+        func externalSilero(_ assignments: [String]) -> [ModelReport] {
+            let reports = engineOptionsReports(configFile: file, selected: .external, assignments: assignments)
+            return doctorExternalSegmenterModelReports(reports).map { doctorSegmenterModelReport($0, reports: reports) }
+        }
+        #expect(externalSilero(["beam=4"]).isEmpty)
+        let silero = externalSilero(["segmenter=silero"])
+        #expect(silero.map(\.engine) == [.external])
+        #expect(silero.map(\.name) == [sileroCachedModel.name])
+        #expect(silero.first?.note != "Not used with segmenter=energy.")
+        #expect(externalSilero(["segmenter=energy"]).first?.note == "Not used with segmenter=energy.")
     }
 }
 
