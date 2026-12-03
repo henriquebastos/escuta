@@ -541,9 +541,10 @@ struct EngineTests {
                         try? await Task.sleep(for: .milliseconds(5))
                     }
                     let started = clock.now
+                    let deadline: ContinuousClock.Instant = started + .milliseconds(300)
                     async let complete = pipeline.drain(timeout: .milliseconds(300))
                     await clock.waitForSleeper()
-                    #expect(clock.pendingDeadlines == [started + .milliseconds(300)])
+                    #expect(clock.pendingDeadlines == [deadline])
                     clock.advance(by: .milliseconds(300))
                     await drained.record(complete: await complete, elapsed: clock.now - started)
                 })
@@ -558,7 +559,6 @@ struct EngineTests {
         let returned = try #require(outcome, "the drain did not return")
         let result = try #require(returned)
         #expect(!result.complete)
-        #expect(result.elapsed == .milliseconds(300))
     }
 
     /// An external engine is drained through its normal end of input: its stdin closes

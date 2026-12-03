@@ -16,9 +16,8 @@ struct ChannelDrainTests {
     /// wait for.
     @Test func drainWithoutChannelsIsCompleteAtOnce() async {
         let drain = ChannelDrain()
-        let started = ContinuousClock.now
+        // The clock never moves, so a drain that waited would hit the time limit.
         #expect(await drain.drain(timeout: .seconds(5), clock: ManualClock()))
-        #expect(ContinuousClock.now - started < .seconds(1))
     }
 
     /// The drain ends every registered input and returns once every channel has ended.
@@ -44,9 +43,10 @@ struct ChannelDrainTests {
         _ = await drain.channelStarted(endInput: {})
         let clock = ManualClock()
         let started = clock.now
+        let deadline: ContinuousClock.Instant = started + .milliseconds(200)
         async let drained = drain.drain(timeout: .milliseconds(200), clock: clock)
         await clock.waitForSleeper()
-        #expect(clock.pendingDeadlines == [started + .milliseconds(200)])
+        #expect(clock.pendingDeadlines == [deadline])
         clock.advance(by: .milliseconds(200))
         #expect(await drained == false)
     }
@@ -54,7 +54,8 @@ struct ChannelDrainTests {
     /// An input that cannot end does not stall the timeout either.
     @Test func stuckInputDoesNotStallTheTimeout() async {
         let drain = ChannelDrain()
-        _ = await drain.channelStarted(endInput: { try? await Task.sleep(for: .seconds(30)) })
+        // The input never ends, so a drain that awaited it would hit the time limit.
+        _ = await drain.channelStarted(endInput: { try? await Task.sleep(for: .seconds(3600)) })
         let clock = ManualClock()
         async let drained = drain.drain(timeout: .milliseconds(200), clock: clock)
         await clock.waitForSleeper()

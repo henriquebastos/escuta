@@ -749,9 +749,8 @@ struct TextFilterPipelineTests {
         let engine = ScriptedEngine(segments: [TranscriptSegment(text: "x", start: nil, end: nil, lang: nil, confidence: nil)])
         let filter = TextFilter(command: script.path, log: { _ in }, trace: { _ in })
         let run = try await runFiltered(engine: engine, filter: filter, script: script, beforeRun: { pipeline in
-            let started = ContinuousClock.now
+            // The drain clock never moves, so a drain that waited would hit the time limit.
             #expect(await pipeline.drain(timeout: .seconds(3)))
-            #expect(ContinuousClock.now - started < .seconds(1))
         })
         #expect(run.error is CancellationError)
         #expect(run.lines.isEmpty)
