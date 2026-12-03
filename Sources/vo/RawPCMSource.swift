@@ -51,7 +51,7 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
     init(
         fileDescriptor: Int32 = STDIN_FILENO,
         chunkFrames: Int = 4096,
-        notice: @escaping @Sendable (String) -> Void = emitProgress,
+        notice: @escaping @Sendable (String) -> Void = { report(.warning("stdin-partial-sample", $0, hint: "Send whole 16-bit little-endian samples.", channel: .file)) },
         read: @escaping ReadFunction = { Darwin.read($0, $1, $2) }
     ) throws {
         var fds: [Int32] = [0, 0]
@@ -125,7 +125,7 @@ final class RawPCMSource: PullAudioSource, @unchecked Sendable {
             }
         }
         if ended, count % Self.bytesPerSample != 0 {
-            notice("vo: stdin ended inside a sample, so its last byte was dropped. --input - takes 16-bit samples.")
+            notice("stdin ended inside a sample, so its last byte was dropped. --input - takes 16-bit samples.")
         }
         let frames = count / Self.bytesPerSample
         guard frames > 0,

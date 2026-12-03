@@ -343,3 +343,119 @@ struct RendererTests {
         #expect(dst(objs[0])?["lang"] as? String == "ja-JP")
     }
 }
+
+/// Keeps the records a sink gets.
+private final class RecordSink: TranscriptSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: [String] = []
+    var needsRecord: Bool { true }
+    func commit(_ chunk: CommittedChunk) { if let record = chunk.record { lock.withLock { kept.append(record) } } }
+    var records: [String] { lock.withLock { kept } }
+}
+
+@Suite("StreamRenderer records")
+struct RendererEventTests {
+    private func render(
+        mode: StreamRenderer.Mode = .jsonl,
+        selection: Set<EventType>,
+        _ body: (StreamRenderer) async -> Void
+    ) async -> (stdout: RecordingEventOutput, sink: RecordSink) {
+        let output = RecordingEventOutput()
+        let sink = RecordSink()
+        let reporter = EventReporter(output: mode == .jsonl ? output : nil, selection: selection, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        let renderer = StreamRenderer(
+            mode: mode,
+            engineName: "test-engine",
+            sourceLang: "en-US",
+            targetLang: "ja-JP",
+            translationEnabled: true,
+            out: FileHandle(forWritingAtPath: "/dev/null")!,
+            sinks: [sink],
+            events: reporter
+        )
+        await body(renderer)
+        await renderer.handle(.eof)
+        await renderer.flush()
+        // The renderer leaves the run's reporter to its owner.
+        reporter.finish()
+        return (output, sink)
+    }
+
+    @Test func aSegmentKeepsItsFieldsAndGetsTheVersionAndType() async throws {
+        let (stdout, sink) = await render(selection: EventType.defaultSelection) { renderer in
+            await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: ChunkConfidence(mean: 0.948, min: 0.5)))
+            await renderer.handle(.translated(seq: 0, target: "こんにちは。"))
+        }
+        let record = try #require(stdout.records.first)
+        #expect(stdout.records.count == 1)
+        #expect(record["v"] as? Int == 1)
+        #expect(record["type"] as? String == "segment")
+        #expect(record["seq"] as? Int == 0)
+        #expect(record["engine"] as? String == "test-engine")
+        #expect(record["channel"] as? String == "mic")
+        #expect(record["timestamp"] as? String == formatEventTimestamp(timing.timestamp))
+        #expect((record["audio"] as? [String: Any])?["start"] as? Double == 0.124)
+        #expect(src(record)?["text"] as? String == "Hello.")
+        #expect((src(record)?["confidence"] as? [String: Any])?["mean"] as? Double == 0.948)
+        #expect(dst(record)?["text"] as? String == "こんにちは。")
+        // The transcript file gets the stdout line itself.
+        #expect(sink.records == stdout.lines)
+    }
+
+    @Test func theTranscriptKeepsSegmentsThatStdoutDoesNotSelect() async {
+        let (stdout, sink) = await render(selection: [.level]) { renderer in
+            await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: nil))
+        }
+        #expect(stdout.lines.isEmpty)
+        #expect(sink.records.count == 1)
+        #expect(sink.records.first?.contains("\"type\":\"segment\"") == true)
+    }
+
+    @Test func aPartialIsARecordOnlyWhenSelected() async {
+        let preview = { (renderer: StreamRenderer) async in
+            await renderer.handle(.volatile(channel: .speaker, text: "hel"))
+        }
+        let unselected = await render(selection: EventType.defaultSelection, preview)
+        #expect(unselected.stdout.lines.isEmpty)
+        let selected = await render(selection: [.partial], preview)
+        #expect(selected.stdout.types == ["partial"])
+        #expect(selected.stdout.records.first?["text"] as? String == "hel")
+        #expect(selected.stdout.records.first?["channel"] as? String == "speaker")
+        #expect(selected.sink.records.isEmpty)
+    }
+
+    @Test func flushDoesNotWaitForAStalledReaderOfTheRunsReporter() async throws {
+        let output = RecordingEventOutput(blocked: true)
+        let reporter = EventReporter(output: output, gates: .none, holdsUntilSession: false, stderr: { _ in })
+        let renderer = StreamRenderer(
+            mode: .jsonl, engineName: "test-engine", sourceLang: "en-US", targetLang: "",
+            translationEnabled: false, out: FileHandle(forWritingAtPath: "/dev/null")!, events: reporter
+        )
+        await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: nil))
+        let done = EndFlag()
+        let flushed = Task.detached {
+            await renderer.flush()
+            done.set()
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !done.isSet, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let flushedInTime = done.isSet
+        #expect(reporter.finish(timeout: .milliseconds(10)) == false)
+        // Unblocked either way, so a flush that waits for the reader still ends.
+        output.unblock()
+        await flushed.value
+        #expect(flushedInTime)
+        #expect(reporter.finish(timeout: .seconds(5)))
+    }
+
+    @Test func theTTYViewWritesNoRecord() async {
+        let (stdout, sink) = await render(mode: .tty, selection: Set(EventType.allCases)) { renderer in
+            await renderer.handle(.volatile(channel: .mic, text: "hel"))
+            await renderer.handle(.finalized(channel: .mic, seq: 0, source: "Hello.", timing: timing, confidence: nil))
+        }
+        #expect(stdout.lines.isEmpty)
+        #expect(sink.records.count == 1)
+    }
+}

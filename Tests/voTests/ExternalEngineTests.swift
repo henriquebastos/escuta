@@ -417,7 +417,7 @@ struct ExternalEngineProcessTests {
         """#)
         defer { script.remove() }
         let logs = LogLines()
-        let engine = ExternalEngine(command: script.path, language: "und", log: { logs.append($0) })
+        let engine = ExternalEngine(command: script.path, language: "und", log: { logs.append($0.text) })
         let input = PCMInput(capacity: nil)
         send([[1, 2]], to: input, finish: false)
         let outcome = await collect(engine.transcribe(channel: .speaker, input: input))
@@ -469,6 +469,30 @@ struct ExternalEngineProcessTests {
         #expect(tail == ["gone"])
     }
 
+    /// The child's stderr lines are log records, and a skipped stdout line is a warning.
+    @Test func childOutputBecomesLogAndWarningRecords() async throws {
+        let script = try FakeEngineScript(#"""
+        echo 'loading model' >&2
+        echo 'not json'
+        cat > /dev/null
+        """#)
+        defer { script.remove() }
+        let events = EventList()
+        let engine = ExternalEngine(command: script.path, language: "und", log: events.report)
+        let input = PCMInput(capacity: 8)
+        send([[1]], to: input)
+        _ = await collect(engine.transcribe(channel: .speaker, input: input))
+
+        let log = try #require(events.all.first { $0.type == .log })
+        #expect(log.channel == .speaker)
+        #expect(log.fields["source"] == "engine")
+        #expect(log.fields["line"] == "loading model")
+        #expect(log.stderr == [.child("[engine speaker] loading model")])
+        let warning = try #require(events.all.first { $0.type == .warning })
+        #expect(warning.fields["code"] == "engine-line-skipped")
+        #expect(warning.channel == .speaker)
+    }
+
     /// Malformed lines are skipped with one warning each and do not stop the engine.
     @Test func malformedLinesAreSkippedWithOneWarningEach() async throws {
         let script = try FakeEngineScript(#"""
@@ -482,7 +506,7 @@ struct ExternalEngineProcessTests {
         """#)
         defer { script.remove() }
         let logs = LogLines()
-        let engine = ExternalEngine(command: script.path, language: "und", log: { logs.append($0) })
+        let engine = ExternalEngine(command: script.path, language: "und", log: { logs.append($0.text) })
         let input = PCMInput(capacity: 8)
         send([[1]], to: input)
         let outcome = await collect(engine.transcribe(channel: .file, input: input))
@@ -491,8 +515,8 @@ struct ExternalEngineProcessTests {
         #expect(outcome.texts == ["ok"])
         let warnings = logs.all
         #expect(warnings.count == 4)
-        #expect(warnings.allSatisfy { $0.hasPrefix("vo: external:fake-engine on the file channel wrote a stdout line vo skipped, ") })
-        #expect(warnings.first == "vo: external:fake-engine on the file channel wrote a stdout line vo skipped, it is not JSON: not json")
+        #expect(warnings.allSatisfy { $0.hasPrefix("external:fake-engine on the file channel wrote a stdout line vo skipped, ") })
+        #expect(warnings.first == "external:fake-engine on the file channel wrote a stdout line vo skipped, it is not JSON: not json")
     }
 
     /// A child that takes a while to load before it reads stdin loses no audio, even

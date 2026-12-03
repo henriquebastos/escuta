@@ -24,6 +24,9 @@ final class SessionLog: @unchecked Sendable {
     /// `defer` in `Listen.swift` checks this so the safety-net discard does not destroy the
     /// very recovery file we just promised to preserve.
     fileprivate(set) var preservedForRecovery: Bool = false
+    /// Where the transcript is once resolved, for the `end` record. Nil while it is
+    /// unresolved, and when it was discarded.
+    fileprivate(set) var finalPath: String?
 
     private let fileHandle: FileHandle
     private var hasContent: Bool = false
@@ -40,9 +43,10 @@ final class SessionLog: @unchecked Sendable {
     /// Open the session log. If `explicitPath` is non-nil we write directly there; otherwise
     /// a temp file is created and cleaned up by `resolveSessionLog` on exit.
     ///
-    /// If `explicitPath` already exists and the user (in TTY mode) declines to overwrite,
-    /// this prints a message and calls `Foundation.exit(0)` since there's nothing left to do.
-    static func open(explicitPath: String?, prompt: PromptInput = .standardInput) throws -> SessionLog {
+    /// A directory target, or an existing file the user (in TTY mode) declines to
+    /// overwrite, throws, so the run ends with an `error` and an `end` record.
+    /// `question` is where the overwrite question goes, nil when nobody can answer it.
+    static func open(explicitPath: String?, prompt: PromptInput = .standardInput, question: PromptQuestionOutput? = nil) throws -> SessionLog {
         let stamp = filenameStamp(Date())
 
         if let explicitPath {
@@ -52,12 +56,10 @@ final class SessionLog: @unchecked Sendable {
             // target produced two prints ("is a directory; ..." plus "Aborted: ...
             // already exists.") that contradicted each other.
             if isDirectory(resolved) {
-                print("Cannot write transcript to \(resolved): path is a directory.")
-                Foundation.exit(0)
+                throw SessionLogError.destinationIsDirectory(path: resolved)
             }
-            if !confirmOverwriteIfNeeded(path: resolved, prompt: prompt) {
-                print("Aborted: \(resolved) already exists.")
-                Foundation.exit(0)
+            if !confirmOverwriteIfNeeded(path: resolved, prompt: prompt, question: question) {
+                throw SessionLogError.overwriteDeclined(path: resolved)
             }
             guard FileManager.default.createFile(atPath: resolved, contents: nil) else {
                 throw SessionLogError.createFailed(path: resolved)
@@ -193,6 +195,7 @@ func resolveSessionLog(
     // Explicit mode: file was already written to the user's path. Nothing to move,
     // nothing to discard.
     if sessionLog.isExplicit {
+        sessionLog.finalPath = sessionLog.path
         if sessionLog.isEmpty {
             // No utterances captured. Leave an empty file rather than silently delete
             // something the user explicitly named.
@@ -226,18 +229,20 @@ func resolveSessionLog(
             print("\(resolvedTarget) is a directory; choose a file path instead.")
             continue
         }
-        if !confirmOverwriteIfNeeded(path: resolvedTarget, prompt: prompt) {
+        if !confirmOverwriteIfNeeded(path: resolvedTarget, prompt: prompt, question: canPromptForLog(prompt) ? .standardOutput : nil) {
             continue
         }
 
         do {
             try sessionLog.move(to: target)
+            sessionLog.finalPath = resolvedTarget
             return "Saved transcript: \(target)"
         } catch {
             // Move failed (bad path, permission, etc.). Keep the temp file so the user
             // can recover it manually, and mark it so the Listen.swift safety-net defer
             // will not discard the file we just told the user we preserved.
             sessionLog.preservedForRecovery = true
+            sessionLog.finalPath = sessionLog.path
             return "Failed to save transcript to \(target): \(describe(error))\n  Transcript preserved at: \(sessionLog.path)"
         }
     }
@@ -245,6 +250,7 @@ func resolveSessionLog(
 
 private func keepUnresolved(_ sessionLog: SessionLog) -> String {
     sessionLog.preservedForRecovery = true
+    sessionLog.finalPath = sessionLog.path
     return "No terminal to ask where to save the transcript. Kept it at \(sessionLog.path)"
 }
 
@@ -259,27 +265,66 @@ func releaseUnresolvedSessionLog(_ sessionLog: SessionLog, keep: Bool) -> String
     return nil
 }
 
+/// Where a transcript question goes. Only humans read it, so it stays outside the events.
+enum PromptQuestionOutput: Sendable {
+    case standardOutput
+    case standardError
+    /// Tests read the question here.
+    case custom(@Sendable (String) -> Void)
+
+    /// The overwrite question of `--transcript`, nil when no terminal can answer. In
+    /// JSONL mode stdout carries the records, so the question goes to stderr, also when
+    /// stdout is a terminal (`--json`).
+    static func forOverwrite(canPrompt: Bool, isTTY: Bool) -> PromptQuestionOutput? {
+        guard canPrompt else { return nil }
+        return isTTY ? .standardOutput : .standardError
+    }
+
+    func ask(_ question: String) {
+        switch self {
+        case .standardOutput:
+            print(question, terminator: "")
+            // stdout is line-buffered on a TTY, so a no-newline prompt would otherwise
+            // sit in the buffer until readLine returns, and the user would never see it.
+            fflush(stdout)
+        case .standardError:
+            FileHandle.standardError.write(Data(question.utf8))
+        case .custom(let write):
+            write(question)
+        }
+    }
+}
+
 /// Prompt for overwrite confirmation if `path` already exists. Returns `true` to proceed,
-/// `false` to abort. In non-TTY contexts we proceed silently (matching existing semantics
-/// of file creation), since there is no human to ask.
+/// `false` to abort. With no `question` output nobody can answer, so it proceeds
+/// silently (matching existing semantics of file creation).
 ///
-/// Callers must check `isDirectory(_:)` first — this helper only handles the file-exists
-/// case and the dir branch was removed to keep failure messages single-purpose.
-private func confirmOverwriteIfNeeded(path: String, prompt: PromptInput) -> Bool {
+/// Callers must check `isDirectory(_:)` first. This helper only handles the file-exists
+/// case, and the dir branch was removed to keep failure messages single-purpose.
+private func confirmOverwriteIfNeeded(path: String, prompt: PromptInput, question: PromptQuestionOutput?) -> Bool {
     guard FileManager.default.fileExists(atPath: path) else { return true }
-    guard canPromptForLog(prompt) else { return true }
-    print("\(path) already exists. Overwrite? [y/N]: ", terminator: "")
-    // stdout is line-buffered on a TTY, so a no-newline prompt would otherwise
-    // sit in the buffer until readLine returns — the user would never see it.
-    fflush(stdout)
+    guard let question else { return true }
+    question.ask("\(path) already exists. Overwrite? [y/N]: ")
     guard let line = prompt.readLine() else { return false }
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return trimmed == "y" || trimmed == "yes"
 }
 
-enum SessionLogError: Error, CustomStringConvertible {
+enum SessionLogError: Error, CustomStringConvertible, ReportableError {
     case destinationIsDirectory(path: String)
     case createFailed(path: String)
+    case overwriteDeclined(path: String)
+
+    var errorReport: ErrorReport {
+        switch self {
+        case .destinationIsDirectory(let path):
+            ErrorReport(code: "transcript-path-is-directory", message: "Cannot write transcript to \(path): path is a directory.", hint: "Give a file path to --transcript.")
+        case .createFailed(let path):
+            ErrorReport(code: "transcript-create-failed", message: "Could not create transcript file at \(path).", hint: "Check that the parent directory exists and is writable.")
+        case .overwriteDeclined(let path):
+            ErrorReport(code: "transcript-exists", message: "Aborted: \(path) already exists.", hint: "Answer y to overwrite it, or give another path to --transcript.")
+        }
+    }
 
     var description: String {
         switch self {
@@ -287,6 +332,8 @@ enum SessionLogError: Error, CustomStringConvertible {
             return "Cannot write transcript to \(path): path is a directory."
         case .createFailed(let path):
             return "Could not create transcript file at \(path) (check that the parent directory exists and is writable)."
+        case .overwriteDeclined(let path):
+            return "Aborted: \(path) already exists."
         }
     }
 }

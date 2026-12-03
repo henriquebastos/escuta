@@ -18,6 +18,13 @@ protocol ChannelSegmenter {
     mutating func append(_ samples: [Float]) async throws -> [Utterance]
     /// The input ended. Returns the utterance that was still open, if any.
     mutating func finish() async throws -> [Utterance]
+    /// The utterances opened since the last call, for the `speech` records.
+    mutating func takeOpenings() -> [UtteranceOpening]
+}
+
+extension ChannelSegmenter {
+    /// A segmenter that does not report its openings gives only the ends.
+    mutating func takeOpenings() -> [UtteranceOpening] { [] }
 }
 
 /// The segmenter kind. It holds what the channels share, such as a loaded VAD model,
@@ -64,6 +71,10 @@ struct DetectorSegmenter: ChannelSegmenter {
 
     mutating func finish() async throws -> [Utterance] {
         try await segmenter.finish(detect: detect)
+    }
+
+    mutating func takeOpenings() -> [UtteranceOpening] {
+        segmenter.takeOpenings()
     }
 }
 
@@ -173,7 +184,7 @@ extension UtteranceEngine {
         return AsyncThrowingStream { events in
             let session = Task {
                 do {
-                    let analyzers: [any WindowAnalyzer] = vadTraceEnabled ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
+                    let analyzers: [any WindowAnalyzer] = Events.current.wants(.vad, trace: .vad) ? [VADTraceAnalyzer(engine: name, channel: channel)] : []
                     let channelSegmenter = try await segmenter.channelSegmenter(analyzers: analyzers)
                     let channelRecognizer = try await recognizer.channelRecognizer(channel: channel)
                     try await channelRecognizer.withSession(input: input, ready: { events.yield(.ready) }) {
@@ -182,7 +193,7 @@ extension UtteranceEngine {
                             events: events,
                             segmenter: channelSegmenter,
                             recognize: { try await channelRecognizer.recognize($0) },
-                            trace: traceEnabled ? { emitTrace($0.line(engine: name, channel: channel)) } : nil,
+                            trace: Events.current.wants(.utterance, trace: .trace) ? { report($0.event(engine: name, channel: channel)) } : nil,
                             yieldsReady: false
                         )
                     }
@@ -232,6 +243,25 @@ struct UtteranceTrace: Sendable {
     /// time and the cut is followed by recognition.
     var estimatedLiveLatency: Double { silenceWait + recognizeSeconds }
 
+    /// The `utterance` record, whose stderr line is the `VO_TRACE` line.
+    func event(engine: String, channel: AudioChannel) -> Event {
+        Event(
+            type: .utterance,
+            channel: channel,
+            fields: [
+                "cut": .string("\(utterance.cut)"),
+                "start": .seconds(utterance.start),
+                "speech_end": .seconds(speechEnd),
+                "decided": .seconds(utterance.decidedAt),
+                "silence_wait": .seconds(silenceWait),
+                "asr": .seconds(recognizeSeconds),
+                "est_live": .seconds(estimatedLiveLatency),
+                "text": .string(text),
+            ],
+            stderr: [.trace(.trace, line(engine: engine, channel: channel))]
+        )
+    }
+
     func line(engine: String, channel: AudioChannel) -> String {
         func f(_ x: Double) -> String { String(format: "%.3f", x) }
         return "vo trace: engine=\(engine) channel=\(channel.rawValue) cut=\(utterance.cut) "
@@ -258,30 +288,45 @@ func runUtteranceSession(
     if yieldsReady { events.yield(.ready) }
     var segmenter = segmenter
 
-    func emit(_ utterances: [Utterance]) async throws {
+    // An utterance's own opening has its start, and a later opening starts at or after
+    // its end, so the start orders them. The decision sample does not, because a
+    // pre-roll as long as the limit opens and force-cuts an utterance in one frame.
+    func emit(_ utterances: [Utterance], after openings: [UtteranceOpening]) async throws {
+        var openings = openings[...]
         for utterance in utterances {
-            let started = ContinuousClock.now
-            let recognized = try await recognize(utterance)
-            let elapsed = ContinuousClock.now - started
-            let segment = transcriptSegment(for: utterance, recognized: recognized)
-            if let segment { events.yield(.finalized(segment)) }
-            // An utterance without text is traced too, with empty text, because it is
-            // how a false start (the VAD opening on noise) shows up.
-            if let trace {
-                trace(UtteranceTrace(
-                    utterance: utterance,
-                    speechEnd: segment?.end ?? utterance.end,
-                    recognizeSeconds: elapsed / .seconds(1),
-                    text: segment?.text ?? ""
-                ))
+            while let opening = openings.first, opening.startSample <= utterance.startSample {
+                events.yield(.speech(.started(start: opening.start)))
+                openings = openings.dropFirst()
             }
+            events.yield(.speech(.ended(start: utterance.start, end: utterance.end, cut: utterance.cut)))
+            try await transcribe(utterance)
+        }
+        for opening in openings { events.yield(.speech(.started(start: opening.start))) }
+    }
+
+    func transcribe(_ utterance: Utterance) async throws {
+        let started = ContinuousClock.now
+        let recognized = try await recognize(utterance)
+        let elapsed = ContinuousClock.now - started
+        let segment = transcriptSegment(for: utterance, recognized: recognized)
+        if let segment { events.yield(.finalized(segment)) }
+        // An utterance without text is traced too, with empty text, because it is
+        // how a false start (the VAD opening on noise) shows up.
+        if let trace {
+            trace(UtteranceTrace(
+                utterance: utterance,
+                speechEnd: segment?.end ?? utterance.end,
+                recognizeSeconds: elapsed / .seconds(1),
+                text: segment?.text ?? ""
+            ))
         }
     }
 
     try await withTaskCancellationHandler {
         for await chunk in input {
             if Task.isCancelled { break }
-            try await emit(segmenter.append(monoSamples(chunk.buffer)))
+            let closed = try await segmenter.append(monoSamples(chunk.buffer))
+            try await emit(closed, after: segmenter.takeOpenings())
         }
     } onCancel: {
         // Live input never ends on its own, so a cancelled session has to close it to
@@ -289,7 +334,8 @@ func runUtteranceSession(
         Task { await input.finish() }
     }
     if Task.isCancelled { return }
-    try await emit(segmenter.finish())
+    let closed = try await segmenter.finish()
+    try await emit(closed, after: segmenter.takeOpenings())
 }
 
 /// Map a recognized utterance onto the input timeline. Token timings give the span of

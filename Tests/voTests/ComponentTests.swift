@@ -7,8 +7,8 @@ import Testing
 // engine, the window analyzers, and the transcript sinks behind the renderer.
 
 /// Engine-format buffer of `frames` samples of silence.
-private func chunk(frames: Int) throws -> PCMChunk {
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+private func chunk(frames: Int, rate: Double = 16000) throws -> PCMChunk {
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
     let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
     buffer.frameLength = AVAudioFrameCount(frames)
     memset(buffer.floatChannelData![0], 0, frames * MemoryLayout<Float>.size)
@@ -180,7 +180,7 @@ struct ComponentTests {
             FakeDependency("a", present: false, record: recorder.callAsFunction),
             FakeDependency("b", present: true, record: recorder.callAsFunction),
             FakeDependency("c", present: false, record: recorder.callAsFunction),
-        ], notify: notices.callAsFunction)
+        ], notify: { if !$0.text.isEmpty { notices($0.text) } })
 
         #expect(fetched == ["a", "c"])
         #expect(recorder.all == ["check a", "check b", "check c", "fetch a", "fetch c"])
@@ -192,7 +192,7 @@ struct ComponentTests {
         let notices = LineRecorder()
         let fetched = try await resolveDependencies(
             [FakeDependency("a", present: true), FakeDependency("b", present: true)],
-            notify: notices.callAsFunction)
+            notify: { if !$0.text.isEmpty { notices($0.text) } })
         #expect(fetched.isEmpty)
         #expect(notices.all.isEmpty)
     }
@@ -205,7 +205,7 @@ struct ComponentTests {
             try await resolveDependencies([
                 FakeDependency("model", present: false, record: recorder.callAsFunction),
                 FakeDependency("translation", present: nil, record: recorder.callAsFunction),
-            ], notify: notices.callAsFunction)
+            ], notify: { if !$0.text.isEmpty { notices($0.text) } })
         }
         #expect(recorder.all == ["check model", "check translation"])
         #expect(notices.all.isEmpty)
@@ -274,10 +274,97 @@ struct ComponentTests {
             case .ready: ready += 1
             case .volatile: Issue.record("an utterance engine gives no volatile text")
             case .finalized(let segment): texts.append(segment.text)
+            case .speech: break
             }
         }
         #expect(ready == 1)
         #expect(texts == ["16000 samples"])
+    }
+
+    /// The session reports each utterance's start and end before its segment, and a
+    /// start decided with a forced cut after the end it decided.
+    @Test func speechBoundariesComeBeforeTheirSegments() async throws {
+        var settings = UtteranceSegmenter.Settings()
+        settings.sampleRate = 100
+        settings.frameSize = 10
+        settings.preRollSeconds = 0
+        settings.postRollSeconds = 0
+        settings.maxUtteranceSeconds = 1
+        settings.cutLookbackSeconds = 0
+        settings.minSilenceSeconds = 0.2
+        settings.minSilenceFloorSeconds = 0.2
+        // 1.5 s of speech, then silence: a forced cut at 1 s and a silence cut.
+        let script: [Double] = Array(repeating: 1, count: 15) + Array(repeating: 0, count: 5)
+        final class Index: @unchecked Sendable { var next = 0 }
+        let index = Index()
+        let segmenter = DetectorSegmenter(settings: settings) { _ in
+            defer { index.next += 1 }
+            return index.next < script.count ? script[index.next] : 0
+        }
+        let input = PCMInput(capacity: nil)
+        await input.send(try chunk(frames: 200, rate: 100))
+        await input.finish()
+        let (stream, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
+        try await runUtteranceSession(input: input, events: continuation, segmenter: segmenter, recognize: { utterance in
+            RecognizedUtterance(text: "\(utterance.startSample)", tokens: [])
+        })
+        continuation.finish()
+        var kinds: [String] = []
+        for try await event in stream {
+            switch event {
+            case .ready: kinds.append("ready")
+            case .speech(.started(let start)): kinds.append("start \(start)")
+            case .speech(.ended(let start, let end, let cut)): kinds.append("end \(start)-\(end) \(cut)")
+            case .finalized(let segment): kinds.append("text \(segment.text)")
+            case .volatile: kinds.append("volatile")
+            }
+        }
+        #expect(kinds == [
+            "ready", "start 0.0", "end 0.0-1.0 maxLength", "text 0", "start 1.0", "end 1.0-1.5 silence", "text 100",
+        ])
+    }
+
+    /// A pre-roll as long as the limit makes the segmenter open and force-cut an
+    /// utterance in one frame. Its start still comes before its end.
+    @Test func aLongPreRollKeepsEachStartBeforeItsEnd() async throws {
+        var settings = UtteranceSegmenter.Settings()
+        settings.sampleRate = 100
+        settings.frameSize = 10
+        settings.preRollSeconds = 2
+        settings.postRollSeconds = 0
+        settings.maxUtteranceSeconds = 1
+        settings.cutLookbackSeconds = 0
+        settings.minSilenceSeconds = 0.2
+        settings.minSilenceFloorSeconds = 0.2
+        // 3 s of silence fills the pre-roll, then 1.5 s of speech and silence.
+        let script: [Double] = Array(repeating: 0, count: 30) + Array(repeating: 1, count: 15) + Array(repeating: 0, count: 5)
+        final class Index: @unchecked Sendable { var next = 0 }
+        let index = Index()
+        let segmenter = DetectorSegmenter(settings: settings) { _ in
+            defer { index.next += 1 }
+            return index.next < script.count ? script[index.next] : 0
+        }
+        let input = PCMInput(capacity: nil)
+        await input.send(try chunk(frames: 500, rate: 100))
+        await input.finish()
+        let (stream, continuation) = AsyncThrowingStream<EngineEvent, Error>.makeStream()
+        try await runUtteranceSession(input: input, events: continuation, segmenter: segmenter, recognize: { _ in
+            RecognizedUtterance(text: "", tokens: [])
+        })
+        continuation.finish()
+        var boundaries: [(started: Bool, start: Double)] = []
+        for try await event in stream {
+            switch event {
+            case .speech(.started(let start)): boundaries.append((true, start))
+            case .speech(.ended(let start, _, _)): boundaries.append((false, start))
+            default: break
+            }
+        }
+        #expect(boundaries.count >= 4)
+        #expect(boundaries.map(\.started) == Array([true, false].repeated(boundaries.count / 2)))
+        for pair in stride(from: 0, to: boundaries.count - 1, by: 2) {
+            #expect(boundaries[pair].start == boundaries[pair + 1].start)
+        }
     }
 
     /// Both presets are utterance engines made of the Silero segmenter, and their
@@ -434,4 +521,8 @@ struct ComponentTests {
         #expect(summaryText(source: "hello", target: "") == "hello")
         #expect(summaryText(source: "hello", target: nil) == "hello")
     }
+}
+
+private extension Array {
+    func repeated(_ count: Int) -> [Element] { (0..<count).flatMap { _ in self } }
 }

@@ -121,6 +121,7 @@ struct ParakeetEngineTests {
             case .ready: kinds.append(.ready)
             case .volatile: kinds.append(.volatile)
             case .finalized(let segment): kinds.append(.finalized(segment.text))
+            case .speech: break
             }
         }
         #expect(kinds == [.ready, .finalized("only")])

@@ -1,5 +1,16 @@
 import Foundation
 
+/// The segmenter opened an utterance.
+struct UtteranceOpening: Sendable, Equatable {
+    /// Absolute start, pre-roll included, as the utterance will have it.
+    let startSample: Int
+    /// Input position when the segmenter decided.
+    let decidedAtSample: Int
+    let sampleRate: Int
+
+    var start: Double { Double(startSample) / Double(sampleRate) }
+}
+
 /// One stretch of speech cut from the input, ready for an offline recognizer.
 struct Utterance: Sendable {
     enum Cut: Equatable, Sendable {
@@ -109,6 +120,8 @@ struct UtteranceSegmenter {
     /// Probabilities of the open utterance's frames since `frameStart`, for a forced cut.
     private var probabilities: [Double] = []
     private var frameStart = 0
+    /// Utterances opened since the last `takeOpenings()`.
+    private var openings: [UtteranceOpening] = []
 
     init(settings: Settings = Settings()) {
         precondition(settings.sampleRate > 0 && settings.frameSize > 0)
@@ -123,6 +136,14 @@ struct UtteranceSegmenter {
 
     /// Whether an utterance is open. Exposed for tests and tracing.
     var isInSpeech: Bool { openStart != nil }
+
+    /// The utterances opened since the last call, in order. An opening and the
+    /// utterances `append` returned are ordered by their decision points, and a forced
+    /// cut that goes on in speech closes one utterance before it opens the next.
+    mutating func takeOpenings() -> [UtteranceOpening] {
+        defer { openings = [] }
+        return openings
+    }
 
     /// Feed samples and return the utterances they closed, in order.
     mutating func append(_ samples: [Float], detect: Detect) async rethrows -> [Utterance] {
@@ -166,6 +187,7 @@ struct UtteranceSegmenter {
         var closed: [Utterance] = []
         if openStart == nil, probability >= settings.speechThreshold {
             openStart = max(start - preRollSamples, audioStart)
+            openings.append(UtteranceOpening(startSample: openStart!, decidedAtSample: cursor, sampleRate: settings.sampleRate))
             speechStart = start
             pauseStart = nil
             probabilities = []
@@ -248,6 +270,7 @@ struct UtteranceSegmenter {
         } else {
             // The speaker is still talking, so the next utterance starts at the cut.
             openStart = cut
+            openings.append(UtteranceOpening(startSample: cut, decidedAtSample: cursor, sampleRate: settings.sampleRate))
             speechStart = cut
             pauseStart = pauseStart.map { max($0, cut) }
             let dropped = probabilities.indices.prefix { frameBounds($0).upperBound <= cut }.count

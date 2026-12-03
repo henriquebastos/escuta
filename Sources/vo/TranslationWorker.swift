@@ -93,7 +93,7 @@ struct TranslationWorker: Sendable {
                     }
                 }
             case .stalled(let remaining):
-                onNotice("vo: translation made no progress for \(seconds(stallTimeout))s. Restarting the translation session.")
+                onNotice("Translation made no progress for \(seconds(stallTimeout))s. Restarting the translation session.")
                 guard let fresh = await makePreparedBackend() else { return }
                 backend = fresh
                 for item in remaining {
@@ -122,7 +122,7 @@ struct TranslationWorker: Sendable {
         case .ready:
             return backend
         case .timedOut:
-            onNotice("vo: translation warm-up made no progress for \(seconds(stallTimeout))s. Restarting the translation session.")
+            onNotice("Translation warm-up made no progress for \(seconds(stallTimeout))s. Restarting the translation session.")
             return makeBackend()
         case .cancelled:
             return nil

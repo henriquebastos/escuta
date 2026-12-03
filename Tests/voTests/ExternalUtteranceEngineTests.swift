@@ -179,7 +179,7 @@ private func engine(
     language: String = "und",
     options: [PassthroughEngineOption] = [],
     windowSamples: Int = 16000,
-    log: @escaping @Sendable (String) -> Void = { _ in }
+    log: @escaping @Sendable (Event) -> Void = { _ in }
 ) -> ExternalUtteranceEngine {
     ExternalUtteranceEngine(
         segmenter: FixedWindowSegmenter(windowSamples: windowSamples),
@@ -444,7 +444,10 @@ struct ExternalUtteranceProcessTests {
 
         #expect(outcome.error == nil)
         #expect(outcome.readyCount == 1)
-        if case .ready = outcome.events.first {} else { Issue.record("first event is not .ready") }
+        // A speech boundary is vo's own and may come first. Of the command's events,
+        // .ready is first.
+        let fromCommand = outcome.events.filter { if case .speech = $0 { false } else { true } }
+        if case .ready = fromCommand.first {} else { Issue.record("first event is not .ready") }
         #expect(outcome.texts == ["olá", "three"])
         let first = try #require(outcome.segments.first)
         #expect(first.start == 0.25)
@@ -481,7 +484,7 @@ struct ExternalUtteranceProcessTests {
         let logs = LogLines()
         let input = PCMInput(capacity: 8)
         send([[Float](repeating: 0.1, count: 16000)], to: input)
-        let outcome = await collect(engine(script, log: { logs.append($0) }).transcribe(channel: .speaker, input: input))
+        let outcome = await collect(engine(script, log: { logs.append($0.text) }).transcribe(channel: .speaker, input: input))
         #expect(outcome.texts.isEmpty)
         let error = try #require(outcome.error as? VoError)
         guard case .externalEngineFailed(let name, let channel, let reason, let tail) = error else {
@@ -627,11 +630,11 @@ struct ExternalUtteranceProcessTests {
         let logs = LogLines()
         let input = PCMInput(capacity: 8)
         send([[Float](repeating: 0.1, count: 32000)], to: input)
-        let outcome = await collect(engine(script, log: { logs.append($0) }).transcribe(channel: .file, input: input))
+        let outcome = await collect(engine(script, log: { logs.append($0.text) }).transcribe(channel: .file, input: input))
         #expect(outcome.error == nil)
         #expect(outcome.texts == ["u2"])
         #expect(logs.all == [
-            "vo: external:fake-engine on the file channel wrote an answer vo cannot read, it is not JSON, so its utterance has no segment: not json",
+            "external:fake-engine on the file channel wrote an answer vo cannot read, it is not JSON, so its utterance has no segment: not json",
         ])
     }
 

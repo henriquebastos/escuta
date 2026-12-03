@@ -22,7 +22,9 @@ func runListen(
     transcript: String?,
     summary: Bool = false,
     summaryOut: String? = nil,
-    summaryPrompt: String? = nil
+    summaryPrompt: String? = nil,
+    events: EventReporter = Events.current,
+    hooks: RunHooks = .process
 ) async throws {
     let speakerAppTargets = try validateSpeakerApps(speakerAppArguments, speaker: speaker, fileInput: input != nil)
     let inputURL: URL?
@@ -77,8 +79,9 @@ func runListen(
         }
     }
 
-    let configFile = try EngineConfigFile.load(path: EngineConfigFile.userPath)
-    let selection = resolveEngineSelection(cli: cliEngine, configFile: configFile).selection
+    let configFile = try EngineConfigFile.load(path: hooks.configPath ?? EngineConfigFile.userPath)
+    let engineSelection = resolveEngineSelection(cli: cliEngine, configFile: configFile)
+    let selection = engineSelection.selection
     let engineKind = selection.kind
     let engineOptions = try resolveEngineOptions(
         engine: engineKind,
@@ -114,12 +117,11 @@ func runListen(
     // After the re-exec, so the notices are printed once.
     var speakerApps: SpeakerApps?
     if !speakerAppTargets.isEmpty {
-        if !responsibleProcessLookupAvailable {
-            emitProgress("vo: this macOS cannot tell which app a helper process belongs to, so --speaker-app takes only processes whose own bundle ID is the app's or under it. Helpers such as Safari's WebKit processes are missed.")
-        }
-        for target in speakerAppTargets where target.name == nil && !isInstalledApp(bundleID: target.bundleID) {
-            emitProgress("vo: no installed app has the name or bundle ID \(target.bundleID). vo still follows the processes whose bundle ID matches it.")
-        }
+        let warnings = speakerAppStartupWarnings(
+            speakerAppTargets,
+            lookupAvailable: responsibleProcessLookupAvailable,
+            isInstalled: isInstalledApp(bundleID:))
+        for warning in warnings { events.report(warning) }
         speakerApps = SpeakerApps(targets: speakerAppTargets)
     }
 
@@ -152,7 +154,11 @@ func runListen(
     let prompt = PromptInput.forRun(stdinCarriesAudio: stdinCarriesAudio)
     let savePolicy = transcriptSavePolicy(isTTY: isTTY, isSummaryView: isSummaryView, canPrompt: canPromptForLog(prompt), stdinCarriesAudio: stdinCarriesAudio)
     let canSaveTranscript = transcript != nil || savePolicy != .none
-    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(explicitPath: transcript, prompt: prompt) : nil
+    let sessionLog: SessionLog? = canSaveTranscript ? try SessionLog.open(
+        explicitPath: transcript,
+        prompt: prompt,
+        question: .forOverwrite(canPrompt: canPromptForLog(prompt), isTTY: isTTY)
+    ) : nil
 
     // If we throw out of this function before finalizeSession runs (e.g. the pipeline
     // errors mid-stream), make sure no temp file is left behind. In explicit mode we
@@ -162,9 +168,10 @@ func runListen(
     // we want the user to find.
     // With the .keep policy the run's transcript is kept on this path too, since a
     // failed `--input -` run with no terminal would otherwise lose it without a word.
+    // The `end` record that Vo.run writes after an error names the kept transcript.
     defer {
         if let sessionLog, let status = releaseUnresolvedSessionLog(sessionLog, keep: savePolicy == .keep) {
-            emitProgress(status)
+            FailedRunTranscript.set(TranscriptOutcome(path: sessionLog.finalPath, notice: status))
         }
     }
 
@@ -212,7 +219,8 @@ func runListen(
         translationEnabled: targetLocales != nil,
         showChannelLabel: showChannelLabel,
         sinks: transcriptSinks,
-        isSummaryView: isSummaryView
+        isSummaryView: isSummaryView,
+        events: events
     )
 
     if let summarizer, isSummaryView {
@@ -235,10 +243,21 @@ func runListen(
     )
     configuredPipeline.speakerApps = speakerApps
     if stdinCarriesAudio { configuredPipeline.rawPCMDescriptor = STDIN_FILENO }
-    configuredPipeline.textFilter = textFilterCommand.map { TextFilter(command: $0) }
+    configuredPipeline.textFilter = textFilterCommand.map {
+        TextFilter(command: $0, log: { events.report($0) }, trace: { events.report($0) })
+    }
     configuredPipeline.recordAudio = recording
+    configuredPipeline.events = { events.report($0) }
+    if !events.wants(.level, trace: .level) {
+        configuredPipeline.levelTrace = nil
+    } else {
+        configuredPipeline.levelTrace = { @Sendable event in events.report(event) }
+    }
     let pipeline = configuredPipeline
 
+    let deviceLabels = input == nil
+        ? resolvedCaptureDeviceLabels(mic: mic, speaker: speaker, selected: selectedDevices)
+        : (mic: nil, speaker: nil)
     let startedAt = Date()
     if isTTY {
         if input != nil {
@@ -249,7 +268,6 @@ func runListen(
                 recording: recording
             )
         } else {
-            let deviceLabels = resolvedCaptureDeviceLabels(mic: mic, speaker: speaker, selected: selectedDevices)
             printBanner(
                 sourceLocales: sourceLocales,
                 targetLocales: targetLocales,
@@ -264,55 +282,78 @@ func runListen(
         if isSummaryView {
             await renderer.renderInitialSummaryView()
         }
-    } else if let recording {
-        // stdout carries only JSONL, so the recording is named on stderr.
-        emitProgress("vo: \(recording.bannerLine)")
     }
+    // First record. Without a TTY the session's stderr line names the recording, which
+    // the TTY banner shows instead.
+    events.report(sessionEvent(
+        engine: engine.name,
+        engineSource: engineSelection.source,
+        options: engineOptions,
+        channels: input != nil ? [.file] : [mic ? .mic : nil, speaker ? .speaker : nil].compactMap { $0 },
+        sourceLocales: sourceLocales,
+        targetLocales: targetLocales,
+        input: input,
+        devices: input == nil ? deviceLabels : nil,
+        speakerApps: speakerAppTargets.map(\.label),
+        recording: recording,
+        recordingNotice: !isTTY,
+        transcript: transcript,
+        textFilter: textFilterCommand
+    ))
 
-    // The Ctrl-C drain ends the engine inputs, which lets pipeline.run() below return,
-    // and a file can reach EOF on its own. The gate makes exactly one of the handler and
-    // the natural completion path finalize (a double run would print the save prompt
-    // and summary twice and have two readLine calls fighting over stdin).
+    // The drain ends the engine inputs, which lets pipeline.run() below return, and a
+    // file can reach EOF on its own. The gate makes exactly one of the handler and the
+    // natural completion path finalize (a double run would print the save prompt and
+    // summary twice and have two readLine calls fighting over stdin).
     let finalizeGate = FinalizeGate()
+    let interrupts = InterruptFilter()
 
-    let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-    signalSource.setEventHandler {
-        Task {
-            // Claimed before the drain, so the natural path that the drain releases
-            // parks instead of finalizing, and a Ctrl-C during the drain exits hard.
-            guard await finalizeGate.claim() else {
-                // Finalization is already underway (a repeat Ctrl-C, during the drain
-                // or at the save prompt). Abort hard but leave the temp file in place
-                // so the captured session is still recoverable.
+    // SIGTERM drains as Ctrl-C does, so a process manager (or the re-exec launcher,
+    // which forwards both) gets the last sentence and the `end` record too.
+    let signalSources = hooks.installInterruptHandler { signalNumber in
+            // A terminal Ctrl-C reaches vo and its re-exec launcher, which forwards
+            // it, so one press arrives twice within a few milliseconds.
+            guard interrupts.accept(signalNumber) else { return }
+            Task {
+                // Claimed before the drain, so the natural path that the drain releases
+                // parks instead of finalizing, and an interrupt during the drain exits hard.
+                guard await finalizeGate.claim() else {
+                    // Finalization is already underway (a repeat interrupt, during the
+                    // drain or at the save prompt). Abort hard but leave the temp file in
+                    // place so the captured session is still recoverable.
+                    await pipeline.cancel()
+                    events.report(.end(.interrupted, drained: false))
+                    events.finish(timeout: .seconds(1))
+                    hooks.exit(130)
+                    return
+                }
+                // Stop the audio sources before the save prompt blocks, and let the engines
+                // finalize what they still hold, so the last sentence before Ctrl-C reaches
+                // the transcript. Capture stopping first also means the mic is off while
+                // the user reads the prompt.
+                let drainStarted = ContinuousClock.now
+                let drained = await pipeline.drain(timeout: Pipeline.drainTimeout)
+                let drainSeconds = (ContinuousClock.now - drainStarted) / .seconds(1)
                 await pipeline.cancel()
-                Foundation.exit(130)
+                await renderer.handle(.eof)
+                await renderer.flush()
+                let count = await renderer.utteranceCount
+                let outcome = await finalizeSession(
+                    events: events,
+                    sessionLog: sessionLog,
+                    savePolicy: savePolicy,
+                    prompt: prompt,
+                    isTTY: isTTY,
+                    count: count,
+                    duration: Date().timeIntervalSince(startedAt),
+                    summarizer: summarizer,
+                    isSummaryView: isSummaryView
+                )
+                events.report(.end(.interrupted, drained: drained, drainSeconds: drainSeconds, transcript: outcome.path, transcriptNotice: outcome.notice))
+                events.finish()
+                hooks.exit(0)
             }
-            // Stop the audio sources before the save prompt blocks, and let the engines
-            // finalize what they still hold, so the last sentence before Ctrl-C reaches
-            // the transcript. Capture stopping first also means the mic is off while
-            // the user reads the prompt.
-            let drainStarted = ContinuousClock.now
-            let drained = await pipeline.drain(timeout: Pipeline.drainTimeout)
-            emitTrace(String(format: "vo trace: drain=%.3f complete=%@", (ContinuousClock.now - drainStarted) / .seconds(1), drained ? "true" : "false"))
-            await pipeline.cancel()
-            await renderer.handle(.eof)
-            await renderer.flush()
-            let count = await renderer.utteranceCount
-            await finalizeSession(
-                sessionLog: sessionLog,
-                savePolicy: savePolicy,
-                prompt: prompt,
-                isTTY: isTTY,
-                count: count,
-                duration: Date().timeIntervalSince(startedAt),
-                summarizer: summarizer,
-                isSummaryView: isSummaryView
-            )
-            Foundation.exit(0)
-        }
     }
-    signal(SIGINT, SIG_IGN)
-    signalSource.resume()
 
     var runError: Error?
     do {
@@ -324,7 +365,8 @@ func runListen(
     if await finalizeGate.claim() {
         if let runError { throw runError }
         let count = await renderer.utteranceCount
-        await finalizeSession(
+        let outcome = await finalizeSession(
+            events: events,
             sessionLog: sessionLog,
             savePolicy: savePolicy,
             prompt: prompt,
@@ -334,17 +376,138 @@ func runListen(
             summarizer: summarizer,
             isSummaryView: isSummaryView
         )
+        events.report(.end(.inputEnded, drained: true, transcript: outcome.path, transcriptNotice: outcome.notice))
+        events.finish()
+        withExtendedLifetime(signalSources) {}
     } else {
-        // The SIGINT handler claimed finalization and will exit the process.
+        // The signal handler claimed finalization and will exit the process.
         // Returning or throwing here would tear it down mid-drain or mid-prompt, so
         // report a failure the drain surfaced and park until that exit.
-        if let error = errorToReportWhileParked(runError) { emitProgress(describeError(error)) }
+        if let error = errorToReportWhileParked(runError) { events.report(.failure(error)) }
         // The handler calls Foundation.exit long before one interval elapses, so
         // a long interval (rather than once per second) just avoids needless
         // wakeups while we wait. The loop reparks if the sleep is ever cancelled.
+        // Only a test cancels this task, after its exit hook ran.
         let parkInterval: UInt64 = 3600 * 1_000_000_000  // 1 hour
-        while true {
+        while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: parkInterval)
+        }
+        withExtendedLifetime(signalSources) {}
+    }
+}
+
+/// What a run does with the process, which is its signals, its exit and its config file. Tests
+/// replace it to interrupt a run without a signal and to see its exit status.
+struct RunHooks: Sendable {
+    /// Calls the handler with the signal number for every SIGINT and SIGTERM, and
+    /// returns what has to stay alive for that.
+    var installInterruptHandler: @Sendable (@escaping @Sendable (Int32) -> Void) -> [AnyObject]
+    /// Ends the process. Returns only in a test.
+    var exit: @Sendable (Int32) -> Void
+    /// The config file, nil for the user's (`EngineConfigFile.userPath`).
+    var configPath: String? = nil
+
+    static let process = RunHooks(
+        installInterruptHandler: { handler in
+            [SIGINT, SIGTERM].map { signalNumber in
+                let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+                source.setEventHandler { handler(signalNumber) }
+                // DispatchSource needs the default disposition ignored first.
+                signal(signalNumber, SIG_IGN)
+                source.resume()
+                return source
+            }
+        },
+        exit: { Foundation.exit($0) }
+    )
+}
+
+/// Drops the echo of one interrupt. The re-exec launcher forwards SIGINT and SIGTERM so
+/// that a signal to it drains too, and a terminal Ctrl-C or a group kill (`pkill vo`,
+/// where both processes are named vo) also reaches vo directly. So one interrupt can
+/// arrive twice within a few milliseconds. A signal counts again only `echoWindow` after
+/// the last one of the same number that counted, which is shorter than a person presses
+/// twice. A rejected echo does not restart the window, so repeated presses still get
+/// through.
+final class InterruptFilter: @unchecked Sendable {
+    static let echoWindow: Duration = .milliseconds(300)
+
+    private let lock = NSLock()
+    private var lastAccepted: [Int32: ContinuousClock.Instant] = [:]
+
+    func accept(_ signalNumber: Int32, at now: ContinuousClock.Instant = .now) -> Bool {
+        lock.withLock {
+            if let last = lastAccepted[signalNumber], now - last < Self.echoWindow { return false }
+            lastAccepted[signalNumber] = now
+            return true
+        }
+    }
+}
+
+/// The first record of a run, with what it is set up to do. It has no timeline origin, since
+/// `sessionStart` is taken after the downloads, so each `ready` carries it.
+func sessionEvent(
+    engine: String,
+    engineSource: EngineOptionSource,
+    options: EngineOptions,
+    channels: [AudioChannel],
+    sourceLocales: [Locale],
+    targetLocales: [Locale]?,
+    input: String?,
+    devices: (mic: CaptureDeviceLabel?, speaker: CaptureDeviceLabel?)?,
+    speakerApps: [String],
+    recording: AudioRecording?,
+    recordingNotice: Bool,
+    transcript: String?,
+    textFilter: String?
+) -> Event {
+    var optionFields: [String: EventValue] = [:]
+    for option in options.resolved {
+        optionFields[option.spec.key] = .object(["value": option.value.eventValue, "source": .string(option.source.rawValue)])
+    }
+    for option in options.passthrough {
+        optionFields[option.key] = .object(["value": .string(option.value), "source": .string(option.source.rawValue)])
+    }
+    var deviceFields: EventValue = .null
+    if let devices {
+        var object: [String: EventValue] = [:]
+        if let mic = devices.mic { object["mic"] = .object(["name": .string(mic.name), "pinned": .bool(mic.pinned)]) }
+        if let speaker = devices.speaker { object["speaker"] = .object(["name": .string(speaker.name), "pinned": .bool(speaker.pinned)]) }
+        deviceFields = .object(object)
+    }
+    var recordingFields: EventValue = .null
+    if let recording {
+        recordingFields = .object(Dictionary(uniqueKeysWithValues: recording.channels.map {
+            ($0.rawValue, EventValue.string(recording.url(for: $0).path))
+        }))
+    }
+    let fields: [String: EventValue] = [
+        "version": .string(Vo.configuration.version),
+        "engine": .string(engine),
+        "engine_source": .string(engineSource.rawValue),
+        "options": .object(optionFields),
+        "channels": .array(channels.map { .string($0.rawValue) }),
+        "src": .array(sourceLocales.map { .string($0.identifier(.bcp47)) }),
+        "dst": targetLocales.map { .array($0.map { .string($0.identifier(.bcp47)) }) } ?? .null,
+        "input": .optional(input),
+        "devices": deviceFields,
+        "speaker_apps": .array(speakerApps.map { .string($0) }),
+        "recording": recordingFields,
+        "transcript": .optional(transcript.map { ($0 as NSString).expandingTildeInPath }),
+        "text_filter": .optional(textFilter),
+    ]
+    var stderr: [StderrLine] = []
+    if recordingNotice, let recording { stderr.append(.notice(.info, recording.bannerLine, code: "recording")) }
+    return Event(type: .session, fields: fields, stderr: stderr)
+}
+
+extension EngineOptionValue {
+    var eventValue: EventValue {
+        switch self {
+        case .double(let value): .number(value, places: 6)
+        case .int(let value): .int(value)
+        case .bool(let value): .bool(value)
+        case .string(let value): .string(value)
         }
     }
 }
@@ -362,9 +525,32 @@ private actor FinalizeGate {
     }
 }
 
+/// Where the transcript ended up, for the `end` record, and the stderr line that says
+/// so when no other view does.
+struct TranscriptOutcome {
+    var path: String?
+    var notice: String?
+}
+
+/// The transcript of a run that ended with an error, kept for the `end` record.
+enum FailedRunTranscript {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var outcome = TranscriptOutcome()
+
+    static func set(_ value: TranscriptOutcome) { lock.withLock { outcome = value } }
+    /// Clears it, so a later run in the same process (a test) starts without one.
+    static func take() -> TranscriptOutcome {
+        lock.withLock {
+            defer { outcome = TranscriptOutcome() }
+            return outcome
+        }
+    }
+}
+
 /// Close the session log, run save/discard logic, then print the exit summary.
-/// Called from both the SIGINT handler and the natural-completion path.
-private func finalizeSession(
+/// Called from both the signal handler and the natural-completion path.
+func finalizeSession(
+    events: EventReporter,
     sessionLog: SessionLog?,
     savePolicy: TranscriptSavePolicy,
     prompt: PromptInput,
@@ -373,7 +559,8 @@ private func finalizeSession(
     duration: TimeInterval,
     summarizer: Summarizer?,
     isSummaryView: Bool = false
-) async {
+) async -> TranscriptOutcome {
+    var outcome = TranscriptOutcome()
     if let sessionLog {
         // The policy gates the save prompt on isTTY (renderer mode), not just on
         // canPromptForLog(). In isSummaryView it never prompts on STDOUT, to preserve
@@ -384,12 +571,13 @@ private func finalizeSession(
             prompt: prompt,
             keepUnasked: savePolicy == .keep
         )
+        outcome.path = sessionLog.finalPath
         if savePolicy == .keep, let status {
-            emitProgress(status)
+            outcome.notice = status
         } else if isTTY && !isSummaryView {
             if let status { print(status) }
         } else if let status, sessionLog.isExplicit {
-            FileHandle.standardError.write(Data((status + "\n").utf8))
+            outcome.notice = status
         }
     }
     if isTTY && summarizer == nil {
@@ -404,53 +592,52 @@ private func finalizeSession(
                 print("\u{001B}[38;5;244m(No utterances captured; skipping summary)\u{001B}[0m")
                 printSummary(count: count, duration: duration)
             }
-            return
+            return outcome
         }
 
         let notice = "Finalizing summary with Apple Intelligence..."
         if isTTY {
             print("\n\u{001B}[38;5;244m\(notice)\u{001B}[0m")
-        } else {
-            FileHandle.standardError.write(Data((notice + "\n").utf8))
         }
+        events.report(Event(
+            type: .summary,
+            fields: ["state": "finalizing"],
+            stderr: isTTY ? [] : [.notice(.info, notice, code: "summary-finalizing")]
+        ))
 
         do {
             let summaryMarkdown = try await summarizer.finalize()
 
             let summaryOut = summarizer.summaryOut
+            let resolved = summaryOut.map { ($0 as NSString).expandingTildeInPath }
             if isTTY {
                 print("\n\u{001B}[1;36mvo\u{001B}[0m \u{001B}[1m• Final Summary (Apple Intelligence)\u{001B}[0m")
                 print("\u{001B}[38;5;240m" + String(repeating: "─", count: 70) + "\u{001B}[0m\n")
                 print(summaryMarkdown)
                 print("\n\u{001B}[38;5;240m" + String(repeating: "─", count: 70) + "\u{001B}[0m")
                 printSummary(count: count, duration: duration)
-                if let summaryOut {
-                    let resolved = (summaryOut as NSString).expandingTildeInPath
-                    print("Saved summary: \(resolved)")
-                }
-            } else if let summaryOut {
-                let resolved = (summaryOut as NSString).expandingTildeInPath
-                let msg = "Saved summary: \(resolved)"
-                FileHandle.standardError.write(Data((msg + "\n").utf8))
-            } else {
-                let summaryObj: [String: Any] = [
-                    "type": "summary",
-                    "content": summaryMarkdown
-                ]
-                if let data = try? JSONSerialization.data(withJSONObject: summaryObj),
-                   let jsonString = String(data: data, encoding: .utf8) {
-                    print(jsonString)
-                }
+                if let resolved { print("Saved summary: \(resolved)") }
             }
+            // With a summary file the record names it, and without one it carries the
+            // Markdown, as the JSONL summary line did before.
+            var fields: [String: EventValue] = ["state": "done"]
+            if let resolved { fields["path"] = .string(resolved) } else { fields["content"] = .string(summaryMarkdown) }
+            events.report(Event(
+                type: .summary,
+                fields: fields,
+                stderr: !isTTY && resolved != nil ? [.notice(.info, "Saved summary: \(resolved!)", code: "summary-saved")] : []
+            ))
         } catch {
             let errorMsg = (error as? VoError)?.description ?? "Failed to generate summary: \(error.localizedDescription)"
             if isTTY {
                 print("\u{001B}[31m\(errorMsg)\u{001B}[0m")
-            } else {
-                FileHandle.standardError.write(Data((errorMsg + "\n").utf8))
             }
+            var event = Event.warning("summary-failed", errorMsg)
+            if isTTY { event.stderr = [] }
+            events.report(event)
         }
     }
+    return outcome
 }
 
 // MARK: - Banner / Summary

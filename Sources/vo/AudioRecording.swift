@@ -150,7 +150,7 @@ actor WAVRecorder {
         guard !bytes.isEmpty else { return }
         guard dataBytes + UInt64(bytes.count) <= maxDataBytes else {
             stopped = true
-            notice("vo: the recording \(url.path) reached the 4 GB limit of a WAV file and stopped. Transcription goes on.")
+            notice("The recording \(url.path) reached the 4 GB limit of a WAV file and stopped. The transcription goes on.")
             return
         }
         do {
@@ -181,7 +181,7 @@ actor WAVRecorder {
 
     private func stop(after error: Error) {
         stopped = true
-        notice("vo: the recording \(url.path) stopped: \(error.localizedDescription). Transcription goes on.")
+        notice("The recording \(url.path) stopped (\(error.localizedDescription)). The transcription goes on.")
         closeDescriptor()
     }
 

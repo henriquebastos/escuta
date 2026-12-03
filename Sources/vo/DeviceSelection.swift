@@ -87,7 +87,7 @@ func selectDevicesInteractively(mic: Bool, speaker: Bool) throws -> SelectedDevi
 /// run in a terminal keeps stdout pure JSONL. Input is read from stdin.
 private func promptForDevice(label: String, devices: [AudioDeviceInfo]) -> AudioDeviceInfo? {
     guard !devices.isEmpty else {
-        promptWrite("vo: no \(label) devices found; using system default.\n")
+        promptWrite("\(toolName): no \(label) devices found, so the system default is used.\n")
         return nil
     }
 

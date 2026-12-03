@@ -162,7 +162,8 @@ private func pipeline(
     inputURL: URL?,
     recording: AudioRecording?,
     speaker: Bool = false,
-    progress: @escaping @Sendable (String) -> Void = { _ in }
+    progress: @escaping @Sendable (String) -> Void = { _ in },
+    stderr: @escaping @Sendable (String) -> Void = { _ in }
 ) -> Pipeline {
     var pipeline = Pipeline(
         engine: engine,
@@ -177,8 +178,10 @@ private func pipeline(
         inputURL: inputURL
     )
     pipeline.recordAudio = recording
-    pipeline.trace = { _ in }
-    pipeline.progress = progress
+    pipeline.events = { event in
+        if !event.text.isEmpty { progress(event.text) }
+        for line in event.stderr { if let text = line.rendered(gates: .none) { stderr(text) } }
+    }
     return pipeline
 }
 
@@ -457,14 +460,17 @@ struct AudioRecordingTests {
         let engine = OnsetEngine()
         let output = JSONLCapture()
         let notices = Lines()
-        try await pipeline(engine: engine, renderer: output.renderer, inputURL: input, recording: recording, progress: { notices.append($0) }).run()
+        try await pipeline(engine: engine, renderer: output.renderer, inputURL: input, recording: recording, stderr: { notices.append($0) }).run()
 
         #expect(engine.received.of(.file).count == original.count)
         #expect(output.audioRanges().count == 1)
         let wav = try WAVContents(url: folder.appendingPathComponent("file.wav"))
         #expect(!wav.samples.isEmpty && wav.samples.count <= 8000)
         #expect(wav.samples == Array(original.prefix(wav.samples.count)))
-        #expect(notices.all.filter { $0.contains("limit") }.count == 1)
+        let path = folder.appendingPathComponent("file.wav").path
+        #expect(notices.all == [
+            "vo: warning: The recording \(path) reached the 4 GB limit of a WAV file and stopped. The transcription goes on. [recording-stopped]",
+        ])
     }
 
     /// A live run with both channels writes one file per channel, each with the

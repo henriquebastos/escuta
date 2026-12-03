@@ -289,3 +289,45 @@ struct UtteranceSegmenterTests {
         #expect((utterances.first?.endSample ?? .max) <= 16000 * 14)
     }
 }
+
+@Suite("UtteranceSegmenter openings")
+struct UtteranceOpeningTests {
+    /// Feed a script frame by frame and keep the openings and the closed utterances.
+    private func boundaries(_ script: [Double], settings: UtteranceSegmenter.Settings = tenthSettings()) async -> (openings: [UtteranceOpening], utterances: [Utterance]) {
+        let detector = ScriptedDetector(script)
+        var segmenter = UtteranceSegmenter(settings: settings)
+        var openings: [UtteranceOpening] = []
+        var utterances: [Utterance] = []
+        let total = script.count * settings.frameSize
+        var offset = 0
+        while offset < total {
+            utterances += await segmenter.append(ramp(offset..<(offset + settings.frameSize))) { detector.detect($0) }
+            openings += segmenter.takeOpenings()
+            offset += settings.frameSize
+        }
+        utterances += await segmenter.finish { detector.detect($0) }
+        openings += segmenter.takeOpenings()
+        #expect(segmenter.takeOpenings().isEmpty)
+        return (openings, utterances)
+    }
+
+    @Test func anOpeningHasTheStartTheUtteranceWillHave() async {
+        let (openings, utterances) = await boundaries(silence(5) + speech(10) + silence(10))
+        #expect(openings.count == 1)
+        #expect(openings.first?.startSample == utterances.first?.startSample)
+        #expect(openings.first?.startSample == 20)
+        // Decided at the end of the first speech frame.
+        #expect(openings.first?.decidedAtSample == 60)
+        #expect(openings.first?.start == 0.2)
+    }
+
+    @Test func aForcedCutInSpeechOpensTheNextUtteranceAtTheCut() async {
+        var settings = tenthSettings()
+        settings.minSilenceFloorSeconds = 0.5
+        let (openings, utterances) = await boundaries(speech(90), settings: settings)
+        #expect(utterances.map(\.cut) == [.maxLength, .endOfInput])
+        #expect(openings.map(\.startSample) == utterances.map(\.startSample))
+        // The second opening is decided with the forced cut, not before it.
+        #expect(openings[1].decidedAtSample == utterances[0].decidedAtSample)
+    }
+}

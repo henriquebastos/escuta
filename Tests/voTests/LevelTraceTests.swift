@@ -157,10 +157,9 @@ private func makePipeline(engine: some TranscriptionEngine, inputURL: URL?, leve
         speakerDeviceUID: nil,
         inputURL: inputURL
     )
-    pipeline.trace = { _ in }
-    pipeline.progress = { _ in }
+    pipeline.events = { _ in }
     if let levels {
-        pipeline.levelTrace = { levels.append($0) }
+        pipeline.levelTrace = { levels.append($0.text) }
     } else {
         pipeline.levelTrace = nil
     }

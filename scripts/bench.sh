@@ -36,6 +36,9 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$WORK"
 export VO_CONFIG="$WORK/no-config.json"
+# stdout carries typed records. Only the segments count, and a record from before the
+# types has none.
+SEGMENTS='select((.type // "segment") == "segment")'
 rm -f "$VO_CONFIG"
 
 # Sentences per WAV. A run that finalizes more segments split a sentence, and one
@@ -123,7 +126,7 @@ if [ -n "$SWEEP" ]; then
             env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine parakeet --src "$lang" \
                 ${PARAKEET_OPTS[@]+"${PARAKEET_OPTS[@]}"} --engine-option "$key=$value" \
                 --input "$WORK/$lang.wav" --json > "$WORK/$tag.jsonl" 2> "$WORK/$tag.err"
-            segments=$(wc -l < "$WORK/$tag.jsonl" | tr -d ' ')
+            segments=$(jq -c "$SEGMENTS" "$WORK/$tag.jsonl" | wc -l | tr -d ' ')
             latency=$(grep 'realtime' "$WORK/$tag.err" | grep 'eof=false' | field latency | stats | sed 's| | / |g')
             eof=$(grep 'realtime' "$WORK/$tag.err" | grep -c 'eof=true' || true)
             wait=$(grep 'cut=silence' "$WORK/$tag.err" | field silence_wait | stats | awk '{print $2}')
@@ -139,7 +142,7 @@ if [ -n "$SWEEP" ]; then
             if [ "$segments" -ne "$SENTENCES" ]; then
                 details="$details
 - $key=$value $lang:
-$(jq -r '"  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.jsonl")"
+$(jq -r "$SEGMENTS"' | "  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.jsonl")"
             fi
         done
     done
@@ -168,7 +171,7 @@ for lang in en-US pt-BR; do
         done
 
         echo "- text:"
-        jq -r '"  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
+        jq -r "$SEGMENTS"' | "  - [\(.audio.start // "?")-\(.audio.end // "?")] \(.src.text)"' "$WORK/$tag.1.jsonl"
 
         env VO_TRACE=1 VO_TRACE_REALTIME=1 "$VO" --engine "$engine" --src "$lang" \
             ${opts[@]+"${opts[@]}"} --input "$WORK/$lang.wav" --json > "$WORK/$tag.paced.jsonl" 2> "$WORK/$tag.paced.err"

@@ -114,9 +114,15 @@ Translation lines are shown in dim text under the source. Pairs are emitted in s
 
 `--json` forces JSONL. When STDOUT is not a TTY, JSONL is selected automatically.
 
+stdout then carries one JSON record per line. Every record has `"v":1` and a `type`. A finalized chunk is a `segment`:
+
 ```jsonl
-{"seq":0,"engine":"parakeet","channel":"mic","timestamp":"2026-06-10T08:34:56.234+09:00","audio":{"start":0.124,"end":1.582},"src":{"lang":"en-US","text":"Hey, Tim.","confidence":{"mean":0.83,"min":0.62}},"dst":{"lang":"ja-JP","text":"ねえ、ティム。"}}
+{"audio":{"end":1.582,"start":0.124},"channel":"mic","dst":{"lang":"ja-JP","text":"ねえ、ティム。"},"engine":"parakeet","seq":0,"src":{"confidence":{"mean":0.83,"min":0.62},"lang":"en-US","text":"Hey, Tim."},"timestamp":"2026-06-10T08:34:56.234+09:00","type":"segment","v":1}
 ```
+
+The first record is `session`, which says how the run is set up, and the last record is always `end`, with `reason` `input-ended`, `interrupted` or `error`. A stdout without `end` means that `vo` crashed. Between them come `download`, `prepared`, `ready`, `capture`, `speaker-app`, `speech`, `segment`, `summary`, `warning` and `error` records. `--events` selects the types, for example `--events segment` for segments only, or `--events default,level` to add the level of each 32 ms window. The opt-in types are `level`, `partial` (`apple` previews), `utterance`, `vad`, `latency`, `log` (the stderr lines of an external engine or text filter) and `trace`. A reader should read only the types it knows, and only `type == "segment"` for the transcript. The keys are sorted. The full contract and the codes of the `warning` and `error` records are in [docs/componentization.md](docs/componentization.md#727-the-event-contract).
+
+stderr stays the human view. A notice is one line, `vo: <level>: <message> [<code>]`. The `--transcript` file keeps the segment records only. SIGTERM ends a run as Ctrl-C does, with the last segments and the `end` record.
 
 `dst` is present only when `--dst` is given. `seq` is monotonic across both channels. `engine` names the transcription engine that produced the line (see Transcription engines). `audio.start` / `audio.end` come from the engine's segment times (`SpeechTranscriber.Result.range` for `apple`, token timings for `parakeet`, word timings for `whisperkit`).
 
@@ -206,7 +212,7 @@ Set `VO_TRACE_LEVEL=1` to get the audio level of each channel on stderr, with ev
 vo trace level: engine=parakeet channel=mic start=12.320 rms=0.02134
 ```
 
-`start` is the start of the window in seconds, on the same timeline as `audio.start` in the JSONL. `rms` is the linear RMS level, from 0 to 1. The lines go to stderr only, so the JSONL on stdout does not change. Live, the lines start after the engine has loaded its models. The audio captured while it loads then comes as a burst of lines with earlier `start` values.
+`start` is the start of the window in seconds, on the same timeline as `audio.start` in the JSONL. `rms` is the linear RMS level, from 0 to 1. The lines go to stderr, so the JSONL on stdout does not change. To get the level on stdout instead, as `level` records, run with `--json --events default,level`. If the reader falls behind, `vo` drops the oldest level records, never a segment. Live, the lines start after the engine has loaded its models. The audio captured while it loads then comes as a burst of lines with earlier `start` values.
 
 ### Recording the engine input
 
@@ -435,7 +441,8 @@ $ vo --text-filter /bin/cat   # answers every segment unchanged
 | `--text-filter <cmd>` | (none) | Pass every finalized segment through `<cmd>` before translation and output. It can change or drop the text (see Text filter) |
 | `--record-audio <dir>` | (none) | Save the audio each channel feeds the engine as `<dir>/mic.wav`, `<dir>/speaker.wav`, or `<dir>/file.wav` with `--input`. 16-bit PCM mono WAV at the engine input rate. Never overwrites a file (see Recording the engine input) |
 | `--json` | | Force JSONL output |
-| `--transcript <path>` | (none; prompts at exit in TTY) | Stream finalized chunks as JSONL to `<path>` incrementally. Skips the interactive save prompt |
+| `--events <list>` | `default` | The record types of the JSONL output, comma-separated (see JSONL output) |
+| `--transcript <path>` | (none; prompts at exit in TTY) | Stream the segment records as JSONL to `<path>` incrementally. Skips the interactive save prompt |
 | `--summary [path]` | (none) | Generate on-device AI summary at exit using Apple Intelligence Foundation Models. Optionally save to `<path>` (Markdown) |
 | `--summary-prompt <prompt>` | (none) | Custom prompt or instructions for the AI summary |
 | `--doctor` | | Print full environment diagnostics and exit |

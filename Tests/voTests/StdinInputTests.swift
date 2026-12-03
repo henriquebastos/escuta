@@ -424,7 +424,7 @@ private func runPipeline(
     )
     pipeline.rawPCMDescriptor = rawPCMDescriptor
     pipeline.recordAudio = recording
-    pipeline.progress = { _ in }
+    pipeline.events = { _ in }
     let running = pipeline
     let concurrent = duringRun.map { action in Task { await action(running) } }
     var thrown: Error?

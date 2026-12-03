@@ -22,8 +22,8 @@ final class TextFilter: @unchecked Sendable {
     /// As typed, so an error names what the user gave.
     let command: String
     private let searchPath: String?
-    private let log: @Sendable (String) -> Void
-    private let trace: @Sendable (String) -> Void
+    private let log: @Sendable (Event) -> Void
+    private let trace: @Sendable (Event) -> Void
 
     private let lock = NSLock()
     private var process: ExternalEngineProcess?
@@ -51,8 +51,8 @@ final class TextFilter: @unchecked Sendable {
     init(
         command: String,
         searchPath: String? = ProcessInfo.processInfo.environment["PATH"],
-        log: @escaping @Sendable (String) -> Void = emitProgress,
-        trace: @escaping @Sendable (String) -> Void = emitTrace
+        log: @escaping @Sendable (Event) -> Void = { report($0) },
+        trace: @escaping @Sendable (Event) -> Void = { report($0) }
     ) {
         self.command = command
         self.searchPath = searchPath
@@ -200,7 +200,7 @@ final class TextFilter: @unchecked Sendable {
         async let stderrDone: Void = process.pumpLines(from: process.stderrFD) { line in
             let text = String(decoding: line, as: UTF8.self)
             stderrTail.append(text)
-            log("[text-filter] \(text)")
+            log(.childLine(source: "text-filter", channel: nil, prefix: "[text-filter]", line: text))
         }
         let (replies, replySink) = AsyncStream<Data>.makeStream()
         @Sendable func pumpStdout() async {
@@ -276,10 +276,14 @@ final class TextFilter: @unchecked Sendable {
             return
         }
 
-        trace(String(
-            format: "vo trace: text-filter id=%d channel=%@ time=%.3f dropped=%@",
-            entry.id, entry.channel.rawValue, (ContinuousClock.now - entry.sent) / .seconds(1),
-            text.isEmpty ? "true" : "false"))
+        let seconds = (ContinuousClock.now - entry.sent) / .seconds(1)
+        trace(.trace(
+            "text-filter",
+            channel: entry.channel,
+            fields: ["id": .int(entry.id), "seconds": .seconds(seconds), "dropped": .bool(text.isEmpty)],
+            line: String(
+                format: "vo trace: text-filter id=%d channel=%@ time=%.3f dropped=%@",
+                entry.id, entry.channel.rawValue, seconds, text.isEmpty ? "true" : "false")))
         guard let continuation = entry.continuation else { return }
         if !text.isEmpty { await entry.commit(text) }
         continuation.resume()

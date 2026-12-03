@@ -287,15 +287,14 @@ struct Pipeline {
     /// Opens a live channel's capture and starts it, calling `onChange` when it has to be
     /// rebuilt. Nil opens the real device. Tests pass a fake.
     var openCapture: (@Sendable (_ channel: AudioChannel, _ onChange: @escaping @Sendable (CaptureChange) -> Void) async throws -> LiveCapture)? = nil
-    /// Where the `VO_TRACE` startup lines go. Tests read them to check when they come.
-    var trace: @Sendable (String) -> Void = emitTrace
-    /// Where the download notice goes.
-    var progress: @Sendable (String) -> Void = emitProgress
+    /// Where the pipeline reports its events (downloads, `prepared`, `ready`, `capture`,
+    /// recording warnings). Tests read them to check what comes when.
+    var events: @Sendable (Event) -> Void = { report($0) }
     /// `--text-filter`. Every finalized segment passes through it before `seq`,
     /// translation and output.
     var textFilter: TextFilter? = nil
-    /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
-    var levelTrace: (@Sendable (String) -> Void)? = levelTraceEnabled ? emitProgress : nil
+    /// Where the `level` records go, nil when no one reads them, so nothing is framed.
+    var levelTrace: (@Sendable (Event) -> Void)? = Events.current.wants(.level, trace: .level) ? reportLevel : nil
 
     func run() async throws {
         let counter = SeqCounter()
@@ -331,13 +330,16 @@ struct Pipeline {
         // translation model only System Settings installs) fails it before any download.
         try await resolveDependencies(
             engine.dependencies + translationDependencies + (textFilter.map { [$0.dependency] } ?? []),
-            notify: progress)
+            notify: events)
 
         // Opened after the dependencies, so a run that stops on one leaves no file, and
         // before any capture, so the first sample is recorded. A WAV is valid after
         // every write, so closing it here and in cancel() releases it, and removes a
         // file that never got a format because the engine got no audio.
-        let recordings = try await recordAudio?.open(notice: progress) ?? [:]
+        let events = events
+        let recordings = try await recordAudio?.open(notice: {
+            events(.warning("recording-stopped", $0, hint: "Free disk space, or record a shorter run."))
+        }) ?? [:]
         await recorders.register(recordings.values)
         do {
             if let textFilter {
@@ -399,18 +401,19 @@ struct Pipeline {
         // input to this one instant and the leading silence it pads covers only the
         // capture open.
         let sessionStart = hostTimeNowSeconds()
+        let sessionStartDate = Date()
         let preparation = Task { try await prepareRun() }
         defer { preparation.cancel() }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             if enableMic {
                 group.addTask {
-                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.mic])
+                    try await self.runChannel(channel: .mic, counter: counter, sessionStart: sessionStart, sessionStartDate: sessionStartDate, preparation: preparation, recorder: recordings[.mic])
                 }
             }
             if enableSpeaker {
                 group.addTask {
-                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, preparation: preparation, recorder: recordings[.speaker])
+                    try await self.runChannel(channel: .speaker, counter: counter, sessionStart: sessionStart, sessionStartDate: sessionStartDate, preparation: preparation, recorder: recordings[.speaker])
                 }
             }
             for try await _ in group {}
@@ -433,7 +436,7 @@ struct Pipeline {
     private func prepareRun() async throws {
         let prepareStarted = ContinuousClock.now
         try await engine.prepare()
-        trace(String(format: "vo trace: engine=%@ prepare=%.3f", engine.name, (ContinuousClock.now - prepareStarted) / .seconds(1)))
+        events(.prepared(engine: engine.name, seconds: (ContinuousClock.now - prepareStarted) / .seconds(1)))
     }
 
     /// How long Ctrl-C waits for the engines to finalize the speech they hold. Parakeet
@@ -476,6 +479,7 @@ struct Pipeline {
         channel: AudioChannel,
         counter: SeqCounter,
         sessionStart: Double,
+        sessionStartDate: Date,
         preparation: Task<Void, Error>,
         recorder: WAVRecorder?
     ) async throws {
@@ -533,7 +537,13 @@ struct Pipeline {
 
         // Every sample from here on reaches the engine, so this is when the channel is
         // ready for speech, whether or not the engine is prepared yet.
-        trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - channelStarted) / .seconds(1)))
+        let readySeconds = (ContinuousClock.now - channelStarted) / .seconds(1)
+        events(Event(type: .capture, channel: channel, fields: ["state": "opened"]))
+        events(.ready(
+            channel: channel,
+            seconds: readySeconds,
+            sessionStart: sessionStartDate,
+            trace: String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, readySeconds)))
 
         let inputFormat = Task {
             try await preparation.value
@@ -641,6 +651,12 @@ struct Pipeline {
 
         let sessionStarted = ContinuousClock.now
         for try await event in events {
+            // A speech boundary is only a record. It comes before the segment, so it
+            // must not start the translation or the pacer early.
+            if case .speech(let boundary) = event {
+                self.events(.speech(channel: channel, boundary))
+                continue
+            }
             // Translation warm-up waits for the engine's own warm-up, so the two do not
             // compete at startup. An engine that never says `.ready` still gets its
             // lanes before the first segment needs one.
@@ -652,8 +668,11 @@ struct Pipeline {
                 // audio queues from then on. A file has no capture, so its ready line is
                 // the engine's.
                 if channel == .file {
-                    trace(String(format: "vo trace: engine=%@ channel=%@ ready=%.3f", engine.name, channel.rawValue, (ContinuousClock.now - sessionStarted) / .seconds(1)))
+                    let seconds = (ContinuousClock.now - sessionStarted) / .seconds(1)
+                    self.events(.engineReady(engine: engine.name, channel: channel, seconds: seconds))
                 }
+                continue
+            case .speech:
                 continue
             case .volatile(let text):
                 await renderer.handle(.volatile(channel: channel, text: text))
@@ -664,7 +683,7 @@ struct Pipeline {
                 let start = segment.start.flatMap { $0.isFinite ? $0 : nil }
                 let end = segment.end.flatMap { $0.isFinite ? $0 : nil }
                 if let pacer, let end, let (latency, eof) = pacer.latency(segmentEnd: end) {
-                    emitProgress(String(format: "vo trace: engine=%@ channel=%@ realtime end=%.3f latency=%.3f eof=%@ text=%@", engine.name, channel.rawValue, end, latency, eof ? "true" : "false", segment.text.debugDescription))
+                    self.events(.latency(engine: engine.name, channel: channel, end: end, latency: latency, eof: eof, text: segment.text))
                 }
                 // With --dst set, a segment in a language that has no lane (an engine
                 // that reports a language other than --src) never gets a translation.
@@ -775,7 +794,7 @@ struct Pipeline {
         recorder: WAVRecorder?,
         makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
     ) -> Task<Void, Never> {
-        let progress = progress
+        let events = events
         let makeAnalysis = inputAnalysisFactory(channel: channel)
         return Task.detached {
             guard let inputFormat = try? await inputFormat.value else { return }
@@ -826,7 +845,7 @@ struct Pipeline {
                 guard !Task.isCancelled, let change = rebind.takeRebindRequest() else { break }
                 // The new stream's first buffer bridges the reopen gap from
                 // fedEndHostTime automatically, so no extra state is needed here.
-                guard let reopened = await reopenCapture(channel: channel, change: change, progress: progress, makeCapture: makeCapture) else { break }
+                guard let reopened = await reopenCapture(channel: channel, change: change, events: events, makeCapture: makeCapture) else { break }
                 stream = reopened
             }
             analysis?.finish()
@@ -862,7 +881,7 @@ struct Pipeline {
         let worker = TranslationWorker(
             makeBackend: { SessionTranslationBackend(source: sourceLang, target: targetLang) },
             onResult: { await renderer.handle(.translated(seq: $0.seq, target: $0.text)) },
-            onNotice: { emitProgress($0) }
+            onNotice: { report(.warning("translation-stalled", $0)) }
         )
         return Task { await worker.run(chunks: chunkSeq) }
     }
@@ -911,6 +930,9 @@ struct Pipeline {
         } else {
             preconditionFailure("file mode needs inputURL or rawPCMDescriptor")
         }
+        // The file is open and nothing is fed yet, so every record of the channel comes
+        // after this one. The engine's warm-up has its own `engine-ready` trace.
+        events(.ready(channel: .file, seconds: 0, sessionStart: fileTimelineAnchor(), trace: nil))
         // After the file opens, so a wrong path leaves no file to block the next run.
         await recorder?.begin(format: inputFormat)
 
@@ -981,11 +1003,7 @@ struct Pipeline {
         // round-trip stays consistent against the same TZ database the
         // formatter uses. Computed once outside the loop so a mid-run TZ
         // change cannot drift the anchor.
-        let localEpoch: Date = {
-            var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = .current
-            return cal.date(from: DateComponents(year: 1970, month: 1, day: 1)) ?? Date(timeIntervalSince1970: 0)
-        }()
+        let localEpoch = fileTimelineAnchor()
 
         // Stopping the source ends the input through the resampler, after the buffer it
         // is feeding, as at EOF.
@@ -1091,37 +1109,56 @@ func reopenBackoffDelay(attempt: Int) -> Duration {
 /// that would make the tap install fail) for seconds at a time, and giving up on the
 /// first refusal silently drops that channel for the rest of the session while vo still
 /// looks healthy. Returns nil when the channel should end.
-private func reopenCapture(
+func reopenCapture(
     channel: AudioChannel,
     change: CaptureChange,
-    progress: @Sendable (String) -> Void,
+    events: @Sendable (Event) -> Void,
+    maxAttempts: Int = maxReopenAttempts,
+    backoff: (Int) -> Duration = reopenBackoffDelay(attempt:),
     makeCapture: @escaping @Sendable () async throws -> AsyncStream<TimedBuffer>
 ) async -> AsyncStream<TimedBuffer>? {
     let notices = ReopenNotices(channel: channel, change: change)
+    let changeName = change == .device ? "device" : "speaker-app"
     var lastError: Error?
-    for attempt in 0..<maxReopenAttempts {
-        let delay = reopenBackoffDelay(attempt: attempt)
+    for attempt in 0..<maxAttempts {
+        let delay = backoff(attempt)
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { return nil }
         }
         if Task.isCancelled { return nil }
+        // One stderr notice per outage, not per attempt, so a long retry streak does
+        // not bury the transcript's own stderr output. The record comes every attempt.
+        events(Event(
+            type: .capture,
+            channel: channel,
+            fields: ["state": "reopening", "change": .string(changeName), "attempt": .int(attempt + 1)],
+            stderr: attempt == 1 ? [.notice(.warning, notices.retrying, code: "capture-reopening")] : []
+        ))
         do {
             let stream = try await makeCapture()
-            if let notice = attempt == 0 ? notices.reopened : notices.back { progress(notice) }
+            let notice = attempt == 0 ? notices.reopened : notices.back
+            events(Event(
+                type: .capture,
+                channel: channel,
+                fields: ["state": "opened", "change": .string(changeName), "attempt": .int(attempt + 1)],
+                stderr: notice.map { [.notice(.info, $0, code: "capture-reopened")] } ?? []
+            ))
             return stream
         } catch is CancellationError {
             return nil
         } catch {
-            // One notice per outage, not per attempt, so a long retry streak does not
-            // bury the transcript's own stderr output.
-            if attempt == 0 { progress(notices.retrying) }
             lastError = error
         }
     }
     // Flattened because a VoError description spans several lines, and this notice shares
     // stderr with a JSONL consumer's own logging, where one event has to stay one line.
-    let reason = lastError.map { " (\(singleLine(describeError($0))))" } ?? ""
-    progress(notices.gaveUp(reason: reason))
+    let reason = lastError.map { singleLine(describeError($0)) }
+    events(Event(
+        type: .capture,
+        channel: channel,
+        fields: ["state": "lost", "change": .string(changeName), "reason": .optional(reason)],
+        stderr: [.notice(.warning, notices.gaveUp(reason: reason.map { " (\($0))" } ?? ""), code: "capture-lost")]
+    ))
     return nil
 }
 
@@ -1133,29 +1170,29 @@ struct ReopenNotices {
 
     var reopened: String? {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) changed. Following the new default."
+        case .device: "The \(channel.deviceDescription) changed. Following the new default."
         case .speakerApps: nil
         }
     }
 
     var back: String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) is back. Following the new default."
-        case .speakerApps: "vo: the speaker tap is rebuilt."
+        case .device: "The \(channel.deviceDescription) is back. Following the new default."
+        case .speakerApps: "The speaker tap is rebuilt."
         }
     }
 
     var retrying: String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…"
-        case .speakerApps: "vo: the speaker tap could not be rebuilt yet. Retrying…"
+        case .device: "The \(channel.deviceDescription) changed but the new default could not be opened yet. Retrying…"
+        case .speakerApps: "The speaker tap could not be rebuilt yet. Retrying…"
         }
     }
 
     func gaveUp(reason: String) -> String {
         switch change {
-        case .device: "vo: the \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
-        case .speakerApps: "vo: the speaker tap could not be rebuilt after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        case .device: "The \(channel.deviceDescription) could not be reopened after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
+        case .speakerApps: "The speaker tap could not be rebuilt after \(maxReopenAttempts) attempts\(reason). Stopping this channel."
         }
     }
 }
@@ -1172,25 +1209,21 @@ func describeError(_ error: Error) -> String {
     }
 }
 
+@Sendable private func reportLevel(_ event: Event) { report(event) }
+
+/// The wall clock that file mode puts at offset 0: local 1970-01-01T00:00:00, so two
+/// runs of a file in the same time zone give the same timestamps.
+func fileTimelineAnchor() -> Date {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    return cal.date(from: DateComponents(year: 1970, month: 1, day: 1)) ?? Date(timeIntervalSince1970: 0)
+}
+
 /// Collapse a multi-line message into one line, for the stderr notices that are read as
 /// one event per line. The multi-line form stays the right shape where the message is the
 /// whole output (a startup failure), so it is flattened at the notice, not at the source.
 func singleLine(_ text: String) -> String {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-}
-
-/// Write a one-line status to stderr. Stays off stdout so it never corrupts the
-/// JSONL stream a downstream reader may be consuming.
-func emitProgress(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
-}
-
-/// `VO_TRACE=1` writes startup and per-utterance timing to stderr. File mode runs
-/// faster than real time, so these lines are how its latency is broken down.
-let traceEnabled = ProcessInfo.processInfo.environment["VO_TRACE"] == "1"
-
-func emitTrace(_ line: String) {
-    if traceEnabled { emitProgress(line) }
 }
 
 /// `VO_TRACE_REALTIME=1` feeds `--input` at real time and traces, per segment, the
@@ -1480,5 +1513,106 @@ enum VoError: Error, CustomStringConvertible {
             SpeechTranscriber does not support locale \(id). Run `vo --doctor` to see all supported locales.
             """
         }
+    }
+}
+
+extension VoError: ReportableError {
+    /// The stable code, the message without advice, and the advice as `hint`, for the
+    /// `error` record. `description` keeps the full text for the human views.
+    var errorReport: ErrorReport {
+        switch self {
+        case .noCompatibleAudioFormat:
+            return ErrorReport(code: "no-compatible-audio-format", message: "No audio format compatible with the transcription engine is available on this device.", hint: "Use another device or engine.")
+        case .unsupportedSpeechLocale(let locale, let supported):
+            let languageCode = locale.language.languageCode?.identifier ?? ""
+            let nearby = supported.filter { $0.hasPrefix(languageCode + "-") }.sorted()
+            return ErrorReport(
+                code: "unsupported-speech-locale",
+                message: "SpeechTranscriber does not support locale \(locale.identifier(.bcp47)).",
+                hint: nearby.isEmpty
+                    ? "Run vo --doctor to see all supported locales."
+                    : "Try one of these regional variants: \(nearby.joined(separator: ", ")).")
+        case .translationModelNotInstalled(let source, let target):
+            return ErrorReport(
+                code: "translation-model-not-installed",
+                message: "Translation model for \(source.identifier(.bcp47)) → \(target.identifier(.bcp47)) is not installed.",
+                hint: "macOS does not allow downloading it from a CLI. Install it once in System Settings > General > Language & Region > Translation Languages, then run vo again. vo --doctor lists the translation languages of this device.")
+        case .unsupportedTranslationPair(let source, let target):
+            return ErrorReport(
+                code: "unsupported-translation-pair",
+                message: "Translation from \(source.identifier(.bcp47)) to \(target.identifier(.bcp47)) is not supported on this device.",
+                hint: "Run vo --doctor to see the available translation languages.")
+        case .inputFileOpenFailed(let url, let underlying):
+            return ErrorReport(code: "input-file-open-failed", message: "Could not open input file \(displayPath(url)): \(underlying.localizedDescription)", hint: "Check the path and the format.")
+        case .inputFileReadFailed(let url, let underlying):
+            return ErrorReport(code: "input-file-read-failed", message: "Read failure on input file \(displayPath(url)): \(underlying.localizedDescription)", hint: "The file may be corrupt or truncated, or its volume may have disconnected.")
+        case .standardInputReadFailed(let underlying):
+            return ErrorReport(code: "stdin-read-failed", message: "Could not read raw PCM from stdin (--input -): \(underlying.localizedDescription)", hint: "Check the program that writes to stdin.")
+        case .standardInputSetupFailed(let underlying):
+            return ErrorReport(code: "stdin-setup-failed", message: "Could not start reading stdin (--input -): \(underlying)", hint: "Run vo again.")
+        case .audioDeviceNotReady(let channel, let format):
+            return ErrorReport(
+                code: "audio-device-not-ready",
+                message: "The \(channel.deviceDescription) is not ready yet (it reports \(format)).",
+                hint: "It is probably still switching format, which Bluetooth headsets do when they move between their playback and headset profiles. Retry in a moment.")
+        case .audioTapInstallFailed(let channel, let underlying):
+            return ErrorReport(code: "audio-tap-install-failed", message: "Could not start capturing from the \(channel.deviceDescription): \(underlying.localizedDescription)", hint: "Check the device and the permissions.")
+        case .foundationModelNotAvailable(let reason):
+            return ErrorReport(
+                code: "foundation-model-unavailable",
+                message: "Foundation Models (Apple Intelligence) is not available: \(reason)",
+                hint: "Check System Settings > Apple Intelligence & Siri. vo --doctor shows diagnostics.")
+        case .summarizationFailed(let reason):
+            return ErrorReport(code: "summarization-failed", message: "Failed to generate summary: \(reason)")
+        case .invalidConfigFile(let path, let reason):
+            return ErrorReport(code: "invalid-config-file", message: "Config file \(path): \(reason)", hint: "Correct the file. vo --doctor lists every engine's options.")
+        case .externalEngineNotFound(let command, let searchedPATH):
+            return ErrorReport(
+                code: "external-engine-not-found",
+                message: searchedPATH ? "External engine \(command) was not found in PATH." : "External engine \(command) does not exist.",
+                hint: searchedPATH ? "Give its path, as external:/path/to/\(command)." : "Check the path.")
+        case .externalEngineNotExecutable(let path):
+            return ErrorReport(code: "external-engine-not-executable", message: "External engine \(path) is not an executable file.", hint: "Try chmod +x.")
+        case .externalEngineStartFailed(let path, let reason):
+            return ErrorReport(code: "external-engine-start-failed", message: "Could not start external engine \(path): \(reason)")
+        case .externalEngineFailed(let engine, let channel, let reason, let stderrTail):
+            return ErrorReport(
+                code: "external-engine-failed",
+                message: "Engine \(engine) on the \(channel.rawValue) channel \(reason).",
+                hint: stderrTail.isEmpty ? "It wrote nothing to stderr." : "Its last stderr lines are in the stderr field and on stderr.",
+                childStderr: stderrTail)
+        case .dependencyUnreachable(let name, let underlying):
+            return ErrorReport(
+                code: "dependency-unreachable",
+                message: "Could not download \(name): \(underlying.localizedDescription)",
+                hint: "vo needs one online run to download it, or to check a cache left by an earlier vo against its pinned revision. Later runs need no network.")
+        case .dependencyUnavailable(let name, let reason):
+            return ErrorReport(code: "dependency-unavailable", message: "Could not download \(name): \(reason)", hint: "Run vo again.")
+        case .textFilterNotFound(let command, let searchedPATH):
+            return ErrorReport(
+                code: "text-filter-not-found",
+                message: searchedPATH ? "Text filter \(command) was not found in PATH." : "Text filter \(command) does not exist.",
+                hint: searchedPATH ? "Give its path, as --text-filter /path/to/\(command)." : "Check the path.")
+        case .textFilterNotExecutable(let path):
+            return ErrorReport(code: "text-filter-not-executable", message: "Text filter \(path) is not an executable file.", hint: "Try chmod +x.")
+        case .textFilterFailed(let filter, let reason, let stderrTail):
+            return ErrorReport(
+                code: "text-filter-failed",
+                message: "Text filter \(filter) \(reason).",
+                hint: stderrTail.isEmpty ? "It wrote nothing to stderr." : "Its last stderr lines are in the stderr field and on stderr.",
+                childStderr: stderrTail)
+        case .audioRecordingFailed(let path, let reason):
+            return ErrorReport(code: "audio-recording-failed", message: "Could not record the engine input to \(path): \(reason)", hint: "Check the folder and its permissions.")
+        }
+    }
+}
+
+private func displayPath(_ url: URL) -> String {
+    url.isFileURL ? url.path : url.absoluteString
+}
+
+extension CoreAudioError: ReportableError {
+    var errorReport: ErrorReport {
+        ErrorReport(code: "core-audio-failed", message: description, hint: "Check the device and the Audio Recording permission.")
     }
 }

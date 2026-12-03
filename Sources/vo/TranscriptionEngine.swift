@@ -24,6 +24,15 @@ enum EngineEvent: Sendable {
     /// In-progress text for the channel's live region. Never reaches JSONL.
     case volatile(text: String)
     case finalized(TranscriptSegment)
+    /// The segmenter of an utterance engine opened or closed an utterance. It produces
+    /// a `speech` record and nothing else.
+    case speech(SpeechBoundary)
+}
+
+/// An utterance's start or end, in seconds on the engine input timeline.
+enum SpeechBoundary: Sendable, Equatable {
+    case started(start: Double)
+    case ended(start: Double, end: Double, cut: Utterance.Cut)
 }
 
 /// A speech-to-text backend behind the capture pipeline.
