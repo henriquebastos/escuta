@@ -618,7 +618,7 @@ Opt-in types:
 - A notice is `vo: <level>: <message> [<code>]`, with level `error`, `warning` or `info`. The prefix `vo` is one constant (`toolName`), because item B renames vo to escuta.
 - A trace keeps its `vo trace` line byte for byte, and the `VO_TRACE*` variables select which traces stderr shows. `VO_TRACE=1` shows `prepared`, `ready`, `utterance`, `trace` and the drain line of `end`. `VO_TRACE_VAD=1` shows `vad`, `VO_TRACE_LEVEL=1` shows `level`, and `VO_TRACE_REALTIME=1` shows `latency`. The bench scripts and vo-dictate still read these lines.
 - A child's stderr line keeps its prefix, `[engine <channel>] <line>` or `[text-filter] <line>`, because it is the child's text and not a vo notice.
-- Only humans use the device picker of `--select-device` and the save and overwrite prompts. They stay outside the events.
+- Only humans use the device picker of `--select-device` and the save and overwrite prompts. They stay outside the events. Without a TTY on stdout, the overwrite question goes to stderr, because stdout carries the records.
 - The re-exec launcher is a thin parent. Its child owns stdout and writes every record. The parent forwards SIGINT and SIGTERM to the child, so a signal to either process drains. If the parent loses track of its child, it says so on stderr only. That is the one notice that is not an event, because the child may still write to stdout.
 
 ##### Signals
@@ -653,6 +653,9 @@ Each `warning` and `error` record has a stable code, and each stderr notice ends
 | `text-filter-not-found` | error | The `--text-filter` command does not exist or is not in `PATH`. | Give its path. |
 | `text-filter-not-executable` | error | The `--text-filter` command is not executable. | `chmod +x` it. |
 | `text-filter-failed` | error | The filter crashed, exited early, or gave a bad answer. | Read its last stderr lines in `stderr`. |
+| `transcript-path-is-directory` | error | `--transcript` names a directory. | Give a file path. |
+| `transcript-create-failed` | error | vo could not create the `--transcript` file. | Check that its folder exists and is writable. |
+| `transcript-exists` | error | The `--transcript` file exists, and the answer to the overwrite question was no. | Answer y, or give another path. |
 | `audio-recording-failed` | error | `--record-audio` could not create its folder or a file. | Check the folder and its permissions. |
 | `foundation-model-unavailable` | error | `--summary` needs Apple Intelligence, and it is not available. | Turn it on in System Settings > Apple Intelligence & Siri. |
 | `unexpected-error` | error | Any other error. | Read the message. |

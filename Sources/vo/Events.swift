@@ -405,3 +405,96 @@ extension EventValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, E
     init(integerLiteral value: Int) { self = .int(value) }
     init(booleanLiteral value: Bool) { self = .bool(value) }
 }
+
+// MARK: - The run's reporter
+
+/// The reporter of the run. Code with no reporter of its own reports here. Until the
+/// run installs its own, it reports on stderr only.
+enum Events {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var reporter = EventReporter(output: nil, holdsUntilSession: false)
+
+    static var current: EventReporter {
+        get { lock.withLock { reporter } }
+        set { lock.withLock { reporter = newValue } }
+    }
+}
+
+/// Report to the run's reporter.
+func report(_ event: Event) {
+    Events.current.report(event)
+}
+
+// MARK: - Errors and the end
+
+/// What an `error` record and its stderr line say about an error.
+struct ErrorReport: Sendable, Equatable {
+    let code: String
+    let message: String
+    var hint: String? = nil
+    /// The last stderr lines of a child process that failed.
+    var childStderr: [String] = []
+}
+
+/// An error that names its own code and advice.
+protocol ReportableError: Error {
+    var errorReport: ErrorReport { get }
+}
+
+func errorReport(for error: Error) -> ErrorReport {
+    switch error {
+    case let reportable as ReportableError:
+        return reportable.errorReport
+    case let validation as ValidationError:
+        return ErrorReport(code: "invalid-arguments", message: validation.message, hint: "Run vo --help.")
+    default:
+        return ErrorReport(code: "unexpected-error", message: describeError(error))
+    }
+}
+
+/// Why the run ended.
+enum EndReason: String, Sendable {
+    case inputEnded = "input-ended"
+    case interrupted
+    case error
+}
+
+extension Event {
+    static func failure(_ error: Error) -> Event {
+        failure(errorReport(for: error))
+    }
+
+    static func failure(_ report: ErrorReport) -> Event {
+        var fields: [String: EventValue] = ["code": .string(report.code), "message": .string(report.message)]
+        if let hint = report.hint { fields["hint"] = .string(hint) }
+        if !report.childStderr.isEmpty { fields["stderr"] = .array(report.childStderr.map { .string($0) }) }
+        let line = [report.message, report.hint].compactMap { $0 }.joined(separator: " ")
+        return Event(type: .error, fields: fields, stderr: [.notice(.error, line, code: report.code)])
+    }
+
+    /// `drainSeconds` is set when a drain ran to its end or its timeout, and nil after a
+    /// second interrupt. `transcript` is where the transcript was saved or kept, and
+    /// `transcriptNotice` the stderr line that says so when no other view shows it.
+    static func end(
+        _ reason: EndReason,
+        drained: Bool,
+        drainSeconds: Double? = nil,
+        transcript: String? = nil,
+        transcriptNotice: String? = nil
+    ) -> Event {
+        var fields: [String: EventValue] = [
+            "reason": .string(reason.rawValue),
+            "drained": .bool(drained),
+            "transcript": .optional(transcript),
+        ]
+        var stderr: [StderrLine] = []
+        if let transcriptNotice { stderr.append(.notice(.info, transcriptNotice, code: "transcript")) }
+        if reason == .interrupted {
+            fields["drain_seconds"] = drainSeconds.map { .seconds($0) } ?? .null
+            if let drainSeconds {
+                stderr.append(.trace(.trace, String(format: "vo trace: drain=%.3f complete=%@", drainSeconds, drained ? "true" : "false")))
+            }
+        }
+        return Event(type: .end, fields: fields, stderr: stderr)
+    }
+}

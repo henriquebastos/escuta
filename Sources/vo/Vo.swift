@@ -87,6 +87,17 @@ struct Vo: AsyncParsableCommand {
             return
         }
 
+        // In JSONL mode stdout carries the records. The TTY view writes its own stdout,
+        // and its events go to stderr only.
+        let reporter = EventReporter(
+            output: detectRenderMode(jsonForced: json) == .jsonl ? FileDescriptorEventOutput() : nil,
+            selection: try events.map(EventType.parseSelection) ?? EventType.defaultSelection
+        )
+        Events.current = reporter
+        try await runReportingFailure(reporter) { try await runListenWithEvents() }
+    }
+
+    private func runListenWithEvents() async throws {
         let summaryEnabled = summary != nil || summaryPrompt != nil
         let resolvedSummaryOut: String?
         if let summary, !summary.isEmpty {
@@ -101,7 +112,6 @@ struct Vo: AsyncParsableCommand {
             src: src,
             dst: dst,
             json: json,
-            events: try events.map(EventType.parseSelection) ?? EventType.defaultSelection,
             mic: !noMic,
             speaker: !noSpeaker,
             speakerApps: speakerApp,
@@ -115,6 +125,21 @@ struct Vo: AsyncParsableCommand {
             summaryOut: resolvedSummaryOut,
             summaryPrompt: summaryPrompt
         )
+    }
+}
+
+/// Run `body`, and end stdout with `error`, then `end`, when it throws. Every error
+/// after the arguments are parsed comes here, and the exit status stays the one
+/// ArgumentParser would give it.
+func runReportingFailure(_ reporter: EventReporter, _ body: () async throws -> Void) async throws {
+    do {
+        try await body()
+    } catch {
+        reporter.report(.failure(error))
+        let transcript = FailedRunTranscript.take()
+        reporter.report(.end(.error, drained: false, transcript: transcript.path, transcriptNotice: transcript.notice))
+        reporter.finish()
+        throw error is ValidationError ? ExitCode.validationFailure : ExitCode.failure
     }
 }
 

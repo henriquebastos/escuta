@@ -99,12 +99,14 @@ enum Responsibility {
         }
 
         // Keep the launcher alive to reap the child and report its status, but make
-        // a kill aimed at this pid still reach the capturing child. SIGTERM/SIGQUIT
-        // are not delivered to the process group by a terminal, so forward those so
-        // `kill <pid>` / a process manager stops the child. SIGINT is left ignored,
-        // not forwarded: a terminal Ctrl-C already reaches the child directly via
-        // the shared process group, and a forwarded second SIGINT would trip the
-        // child's repeat-Ctrl-C hard abort and skip its save prompt.
+        // a signal aimed at this pid still reach the capturing child, so `kill <pid>`
+        // or a process manager drains it. SIGTERM/SIGQUIT are not delivered to the
+        // process group by a terminal, and `kill -INT <pid>` reaches only this pid, so
+        // all three are forwarded. A terminal Ctrl-C reaches the child directly too,
+        // through the shared process group, so the child counts a SIGINT that comes
+        // within a few hundred milliseconds of the last one as the same press
+        // (`InterruptFilter` in Listen.swift) rather than as the second Ctrl-C that
+        // aborts.
         //
         // The forwarders run through DispatchSource (handlers fire on a dispatch
         // queue, not in async-signal-unsafe handler context), mirroring how
@@ -114,7 +116,7 @@ enum Responsibility {
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         signal(SIGQUIT, SIG_IGN)
-        let forwarders: [DispatchSourceSignal] = [SIGTERM, SIGQUIT].map { sig in
+        let forwarders: [DispatchSourceSignal] = [SIGINT, SIGTERM, SIGQUIT].map { sig in
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .global())
             source.setEventHandler {
                 if disclaimedChildPID > 0 { kill(disclaimedChildPID, sig) }
