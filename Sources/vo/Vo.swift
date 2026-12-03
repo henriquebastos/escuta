@@ -57,6 +57,9 @@ struct Vo: AsyncParsableCommand {
     @Flag(name: .long, help: "Force machine-readable JSON output. Without this, auto-detects based on whether STDOUT is a TTY.")
     var json: Bool = false
 
+    @Option(name: .long, help: ArgumentHelp("The record types that JSONL output carries, comma-separated. The list replaces the default. default names the default types (session, download, prepared, ready, capture, speaker-app, speech, segment, summary, warning, error, end) and all names every type. The opt-in types are level, partial, utterance, vad, latency, log and trace. end is always written. For example default,level.", valueName: "list"))
+    var events: String?
+
     @Option(name: .long, help: "Stream finalized chunks as JSONL to this path (written incrementally so you can `tail -f` it; memory stays bounded for long sessions). Skips the interactive save prompt.")
     var transcript: String?
 
@@ -73,6 +76,10 @@ struct Vo: AsyncParsableCommand {
     var summaryPrompt: String?
 
     // MARK: - Run
+
+    func validate() throws {
+        if let events { _ = try EventType.parseSelection(events) }
+    }
 
     func run() async throws {
         if doctor {
@@ -94,6 +101,7 @@ struct Vo: AsyncParsableCommand {
             src: src,
             dst: dst,
             json: json,
+            events: try events.map(EventType.parseSelection) ?? EventType.defaultSelection,
             mic: !noMic,
             speaker: !noSpeaker,
             speakerApps: speakerApp,

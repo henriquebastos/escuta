@@ -11,6 +11,7 @@ func runListen(
     src: String?,
     dst: String?,
     json: Bool,
+    events: Set<EventType> = EventType.defaultSelection,
     mic: Bool,
     speaker: Bool,
     speakerApps speakerAppArguments: [String] = [],

@@ -115,6 +115,12 @@ struct EventTests {
         }
     }
 
+    @Test func theFlagIsCheckedWhenTheArgumentsAreParsed() throws {
+        #expect(try Vo.parse(["--events", "default,level"]).events == "default,level")
+        #expect(try Vo.parse([]).events == nil)
+        #expect(throws: (any Error).self) { try Vo.parse(["--events", "segments"]) }
+    }
+
     // MARK: Stderr
 
     @Test func aNoticeIsOneLineWithItsLevelAndCode() {
