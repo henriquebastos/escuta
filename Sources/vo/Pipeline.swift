@@ -293,7 +293,6 @@ struct Pipeline {
     /// `--text-filter`. Every finalized segment passes through it before `seq`,
     /// translation and output.
     var textFilter: TextFilter? = nil
-    /// Where the `VO_TRACE_LEVEL` lines go, nil when it is off. Tests read them.
     /// Where the `level` records go, nil when no one reads them, so nothing is framed.
     var levelTrace: (@Sendable (Event) -> Void)? = Events.current.wants(.level, trace: .level) ? reportLevel : nil
 

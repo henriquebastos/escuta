@@ -1,6 +1,5 @@
 import Foundation
 
-/// One stretch of speech cut from the input, ready for an offline recognizer.
 /// The segmenter opened an utterance.
 struct UtteranceOpening: Sendable, Equatable {
     /// Absolute start, pre-roll included, as the utterance will have it.
@@ -12,6 +11,7 @@ struct UtteranceOpening: Sendable, Equatable {
     var start: Double { Double(startSample) / Double(sampleRate) }
 }
 
+/// One stretch of speech cut from the input, ready for an offline recognizer.
 struct Utterance: Sendable {
     enum Cut: Equatable, Sendable {
         /// A pause after speech lasted long enough.

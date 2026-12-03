@@ -305,22 +305,20 @@ func runUtteranceSession(
     }
 
     func transcribe(_ utterance: Utterance) async throws {
-        do {
-            let started = ContinuousClock.now
-            let recognized = try await recognize(utterance)
-            let elapsed = ContinuousClock.now - started
-            let segment = transcriptSegment(for: utterance, recognized: recognized)
-            if let segment { events.yield(.finalized(segment)) }
-            // An utterance without text is traced too, with empty text, because it is
-            // how a false start (the VAD opening on noise) shows up.
-            if let trace {
-                trace(UtteranceTrace(
-                    utterance: utterance,
-                    speechEnd: segment?.end ?? utterance.end,
-                    recognizeSeconds: elapsed / .seconds(1),
-                    text: segment?.text ?? ""
-                ))
-            }
+        let started = ContinuousClock.now
+        let recognized = try await recognize(utterance)
+        let elapsed = ContinuousClock.now - started
+        let segment = transcriptSegment(for: utterance, recognized: recognized)
+        if let segment { events.yield(.finalized(segment)) }
+        // An utterance without text is traced too, with empty text, because it is
+        // how a false start (the VAD opening on noise) shows up.
+        if let trace {
+            trace(UtteranceTrace(
+                utterance: utterance,
+                speechEnd: segment?.end ?? utterance.end,
+                recognizeSeconds: elapsed / .seconds(1),
+                text: segment?.text ?? ""
+            ))
         }
     }
 
